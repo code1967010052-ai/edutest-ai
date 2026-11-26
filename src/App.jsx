@@ -73,7 +73,7 @@ export default function App() {
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [geminiModel, setGeminiModel] = useState('gemini-3-flash-preview');
   const [adminMsg, setAdminMsg] = useState('');
 
   // State Không gian làm việc
@@ -130,7 +130,7 @@ export default function App() {
             passwordHash: defaultHash,
             displayName: 'Quản trị viên Hệ thống',
             geminiApiKey: '',
-            geminiModel: 'gemini-2.5-flash',
+            geminiModel: 'gemini-3-flash-preview',
             updatedAt: new Date().toISOString()
           });
         } else {
@@ -1144,11 +1144,25 @@ Hãy tạo mới một đề kiểm tra môn ${examSubject} gồm ${aiNumQuestio
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">Mô hình AI ưu tiên</label>
                     <select
-                      value={geminiModel}
+  value={geminiModel}
+  onChange={e => setGeminiModel(e.target.value)}
+  className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-sm outline-none"
+>
+  <option value="gemini-3-flash-preview">Gemini 3 Flash (Nhanh, đọc Word/PDF/Ảnh chuẩn xác)</option>
+  <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (Chuyên sâu cho đề khó, Toán/Lý/IELTS)</option>
+  <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite (Tiết kiệm hạn mức API)</option>
+</select>
+<input
+  type="text"
+  value={geminiModel}
+  onChange={e => setGeminiModel(e.target.value)}
+  placeholder="Hoặc tự gõ mã mô hình khác..."
+  className="mt-2 w-full px-3 py-1.5 bg-white border border-blue-200 rounded-xl text-xs font-mono outline-none"
+/>    
                       onChange={e => setGeminiModel(e.target.value)}
                       className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-sm outline-none"
                     >
-                      <option value="gemini-2.5-flash">Gemini 2.5 Flash (Nhanh, đọc Word/PDF/Ảnh chuẩn xác)</option>
+                      <option value="gemini-3-flash-preview">Gemini 2.5 Flash (Nhanh, đọc Word/PDF/Ảnh chuẩn xác)</option>
                       <option value="gemini-2.5-pro">Gemini 2.5 Pro (Chuyên sâu cho đề khó, Toán/Lý/IELTS)</option>
                     </select>
                   </div>
