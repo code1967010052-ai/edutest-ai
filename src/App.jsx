@@ -1,23 +1,37 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   LayoutDashboard, Users, BookOpen, PlusCircle, Send, BarChart3,
-  Sparkles, Settings, ShieldCheck, LogOut, Menu, X, Bell, Search,
-  CheckCircle2, Clock, AlertTriangle, FileText, Trash2, Edit3,
-  Eye, KeyRound, Building2, UserPlus, Play, CheckSquare, Award,
-  ArrowRight, Lock, RefreshCw, HelpCircle, ChevronDown
+  Sparkles, Settings, ShieldCheck, LogOut, Menu, X,
+  CheckCircle2, Clock, AlertTriangle, FileText, Trash2,
+  KeyRound, Building2, UserPlus, Play, Award,
+  RefreshCw, Upload, FileUp, Check, Wand2, Eye
 } from 'lucide-react';
 import {
-  collection, doc, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, query, addDoc, serverTimestamp
+  collection, doc, getDoc, setDoc, updateDoc,
+  onSnapshot, addDoc
 } from 'firebase/firestore';
+import mammoth from 'mammoth';
 import { db, appId, ensureAuth } from './firebase';
 
-// Băm mật khẩu SHA-256 an toàn
+// Băm mật khẩu SHA-256
 async function sha256(message) {
   const msgBuffer = new TextEncoder().encode(message);
   const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Chuyển File sang Base64 để gửi Gemini AI (hỗ trợ PDF, Ảnh)
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const base64 = reader.result.split(',')[1];
+      resolve(base64);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }
 
 const ADMIN_DOC_REF = () => doc(db, 'artifacts', appId, 'public', 'data', 'system_config', 'admin_credentials');
@@ -31,18 +45,18 @@ const SUBMISSIONS_COL = () => collection(db, 'artifacts', appId, 'public', 'data
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [initError, setInitError] = useState('');
-  const [currentUser, setCurrentUser] = useState(null); // { role: 'admin'|'teacher'|'student', id, name, username, studentCode, workspaceId }
-  const [loginMode, setLoginMode] = useState('staff'); // 'staff' | 'student'
+  const [currentUser, setCurrentUser] = useState(null);
+  const [loginMode, setLoginMode] = useState('staff');
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loadingLogin, setLoadingLogin] = useState(false);
 
-  // Kích hoạt lần đầu cho học sinh
+  // Kích hoạt lần đầu học sinh
   const [activatingStudent, setActivatingStudent] = useState(null);
   const [newStudentPass, setNewStudentPass] = useState('');
 
-  // Dữ liệu Firestore realtime (khởi tạo hoàn toàn trống)
+  // Dữ liệu Firestore realtime
   const [workspaces, setWorkspaces] = useState([]);
   const [classes, setClasses] = useState([]);
   const [students, setStudents] = useState([]);
@@ -55,29 +69,39 @@ export default function App() {
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  // State đổi mật khẩu Admin
+  // Cấu hình Admin & Gemini API Key
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
   const [adminMsg, setAdminMsg] = useState('');
 
-  // State tạo Không gian làm việc
+  // State Không gian làm việc
   const [wsName, setWsName] = useState('');
   const [wsType, setWsType] = useState('Trung tâm ngoại ngữ');
 
-  // State tạo Lớp & Học sinh
+  // State Lớp & Học sinh
   const [className, setClassName] = useState('');
   const [classSubject, setClassSubject] = useState('Tiếng Anh');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [bulkStudentsText, setBulkStudentsText] = useState('');
 
-  // State Tạo đề
+  // State Tạo đề & Nhập đề AI từ Word / PDF / Ảnh / Prompt
   const [examTitle, setExamTitle] = useState('');
   const [examSubject, setExamSubject] = useState('Tiếng Anh');
   const [examDuration, setExamDuration] = useState(45);
   const [examTotalScore, setExamTotalScore] = useState(10);
   const [questions, setQuestions] = useState([]);
+
+  const [createMode, setCreateMode] = useState('ai_file'); // 'ai_file' | 'ai_prompt' | 'manual'
   const [aiPrompt, setAiPrompt] = useState('');
-  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiNumQuestions, setAiNumQuestions] = useState(10);
+  const [uploadedFile, setUploadedFile] = useState(null);
+  const [rawPasteText, setRawPasteText] = useState('');
+  const [aiProcessing, setAiProcessing] = useState(false);
+  const [aiStatusText, setAiStatusText] = useState('');
+  const [aiErrorMsg, setAiErrorMsg] = useState('');
+  const [aiPreviewList, setAiPreviewList] = useState([]); // Danh sách câu AI trích xuất chờ giáo viên duyệt
 
   // State Giao bài
   const [assignExamId, setAssignExamId] = useState('');
@@ -92,7 +116,7 @@ export default function App() {
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [receiptCode, setReceiptCode] = useState('');
 
-  // Khởi tạo Firebase Auth & Tài khoản Admin mặc định (Admin / CodeHarry10@)
+  // Khởi tạo Auth & đọc cấu hình Admin + Gemini Key
   useEffect(() => {
     let unsubscribes = [];
     (async () => {
@@ -105,12 +129,25 @@ export default function App() {
             username: 'Admin',
             passwordHash: defaultHash,
             displayName: 'Quản trị viên Hệ thống',
+            geminiApiKey: '',
+            geminiModel: 'gemini-2.5-flash',
             updatedAt: new Date().toISOString()
           });
+        } else {
+          const d = adminSnap.data();
+          if (d.geminiApiKey) setGeminiApiKey(d.geminiApiKey);
+          if (d.geminiModel) setGeminiModel(d.geminiModel);
         }
         setAuthReady(true);
 
         unsubscribes = [
+          onSnapshot(ADMIN_DOC_REF(), snap => {
+            if (snap.exists()) {
+              const d = snap.data();
+              if (d.geminiApiKey !== undefined) setGeminiApiKey(d.geminiApiKey);
+              if (d.geminiModel) setGeminiModel(d.geminiModel);
+            }
+          }),
           onSnapshot(WORKSPACES_COL(), snap => setWorkspaces(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
@@ -132,7 +169,6 @@ export default function App() {
     }
   }, [workspaces, selectedWorkspaceId]);
 
-  // Đồng hồ đếm ngược khi học sinh làm bài
   useEffect(() => {
     if (!takingAssignment || timeLeft <= 0) return;
     const timer = setInterval(() => {
@@ -148,7 +184,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [takingAssignment, timeLeft]);
 
-  // Xử lý đăng nhập
+  // Đăng nhập
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoginError('');
@@ -209,7 +245,6 @@ export default function App() {
     setLoadingLogin(false);
   };
 
-  // Học sinh đặt mật khẩu mới lần đầu
   const handleActivateStudent = async (e) => {
     e.preventDefault();
     if (newStudentPass.trim().length < 6) {
@@ -235,22 +270,31 @@ export default function App() {
     setActiveTab('student_home');
   };
 
-  // Đổi tài khoản & mật khẩu Quản trị viên
-  const handleUpdateAdminCredentials = async (e) => {
+  // Lưu cấu hình Admin & Gemini API Key
+  const handleSaveSystemConfig = async (e) => {
     e.preventDefault();
-    if (!newAdminUser.trim() || newAdminPass.trim().length < 6) {
-      setAdminMsg('Tên đăng nhập không được trống và mật khẩu mới phải từ 6 ký tự trở lên.');
-      return;
-    }
-    const newHash = await sha256(newAdminPass.trim());
-    await updateDoc(ADMIN_DOC_REF(), {
-      username: newAdminUser.trim(),
-      passwordHash: newHash,
+    setAdminMsg('');
+    const updates = {
+      geminiApiKey: geminiApiKey.trim(),
+      geminiModel: geminiModel,
       updatedAt: new Date().toISOString()
-    });
-    setCurrentUser(prev => ({ ...prev, username: newAdminUser.trim() }));
+    };
+    if (newAdminUser.trim()) {
+      updates.username = newAdminUser.trim();
+    }
+    if (newAdminPass.trim()) {
+      if (newAdminPass.trim().length < 6) {
+        setAdminMsg('Lỗi: Mật khẩu mới phải từ 6 ký tự trở lên.');
+        return;
+      }
+      updates.passwordHash = await sha256(newAdminPass.trim());
+    }
+    await updateDoc(ADMIN_DOC_REF(), updates);
+    if (updates.username) {
+      setCurrentUser(prev => ({ ...prev, username: updates.username }));
+    }
     setNewAdminPass('');
-    setAdminMsg('Đã cập nhật Tên đăng nhập và Mật khẩu Quản trị viên thành công!');
+    setAdminMsg('Đã lưu cấu hình Hệ thống & Gemini AI thành công!');
   };
 
   // Tạo Không gian làm việc
@@ -281,7 +325,7 @@ export default function App() {
     setClassName('');
   };
 
-  // Nhập danh sách học sinh hàng loạt
+  // Nhập học sinh hàng loạt
   const handleBulkAddStudents = async (e) => {
     e.preventDefault();
     if (!bulkStudentsText.trim() || !selectedClassId) return;
@@ -303,7 +347,7 @@ export default function App() {
     setBulkStudentsText('');
   };
 
-  // Thêm câu hỏi mới & chia điểm tự động
+  // Chia điểm tự động
   const recalcScores = (qList, total) => {
     if (qList.length === 0) return [];
     const base = Math.floor((total / qList.length) * 100) / 100;
@@ -327,35 +371,171 @@ export default function App() {
     setQuestions(recalcScores([...questions, newQ], Number(examTotalScore) || 10));
   };
 
-  // Tạo câu hỏi mẫu bằng trợ lý AI (cấu trúc chuẩn theo yêu cầu giáo viên)
-  const handleAiGenerateQuestions = () => {
-    if (!aiPrompt.trim()) return;
-    setAiGenerating(true);
-    setTimeout(() => {
-      const generated = [
-        {
-          id: 'q_ai_1_' + Date.now(),
-          type: 'mcq',
-          prompt: `[AI - ${aiPrompt.trim()}] Chọn đáp án đúng nhất hoàn thành câu sau: She _____ to school every morning.`,
-          options: ['go', 'goes', 'going', 'went'],
-          answer: '1',
-          explanation: 'Chủ ngữ ngôi thứ 3 số ít (She) ở thì hiện tại đơn chia động từ thêm -es (goes).',
-          points: 1
-        },
-        {
-          id: 'q_ai_2_' + Date.now(),
-          type: 'short',
-          prompt: `[AI - ${aiPrompt.trim()}] Viết dạng quá khứ đơn của động từ "study":`,
-          options: [],
-          answer: 'studied',
-          explanation: 'Động từ tận cùng bằng phụ âm + y đổi y thành i rồi thêm -ed.',
-          points: 1
+  // HÀM GỌI GEMINI AI THẬT ĐỂ BÓC TÁCH WORD / PDF / ẢNH / VĂN BẢN HOẶC TẠO ĐỀ MỚI
+  const callGeminiExtractOrGenerate = async ({ mode }) => {
+    setAiErrorMsg('');
+    const activeKey = geminiApiKey.trim() || import.meta.env.VITE_GEMINI_API_KEY || '';
+    if (!activeKey) {
+      setAiErrorMsg('Chưa có Gemini API Key. Hãy vào mục "Quản trị hệ thống" ở menu trái để dán Gemini API Key miễn phí của bạn.');
+      return;
+    }
+
+    setAiProcessing(true);
+    setAiPreviewList([]);
+
+    try {
+      const systemInstruction = `Bạn là trợ lý khảo thí giáo dục EduTest AI. Nhiệm vụ của bạn là trích xuất hoặc tạo bộ câu hỏi kiểm tra chuẩn xác và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong markdown \`\`\`json, không thêm lời giải thích ngoài JSON).
+Cấu trúc JSON bắt buộc:
+{
+  "suggestedTitle": "Tên đề gợi ý",
+  "questions": [
+    {
+      "type": "mcq" | "short" | "essay",
+      "prompt": "Nội dung câu hỏi đầy đủ (nếu có đoạn văn đọc hiểu chung hãy gộp ngữ cảnh vào đầu câu hoặc giữ nguyên mạch văn)",
+      "options": ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],
+      "answer": "Với mcq: chỉ số đáp án đúng dạng chuỗi '0', '1', '2', hoặc '3' (nếu đề gốc không có đáp án sẵn, hãy tự giải chính xác để chọn đáp án đúng). Với short: đáp án ngắn chuẩn, nhiều đáp án ngăn cách bởi |. Với essay: gợi ý chấm điểm/rubric.",
+      "explanation": "Lời giải thích ngắn gọn vì sao đúng",
+      "selected": true
+    }
+  ]
+}
+Lưu ý:
+- Với câu trắc nghiệm (mcq), loại bỏ các tiền tố A., B., C., D. ở đầu mỗi chuỗi trong mảng options.
+- Giữ nguyên công thức toán học, ký hiệu hóa học, tiếng Anh hoặc tiếng Việt của đề gốc.`;
+
+      const parts = [];
+
+      if (mode === 'file') {
+        if (!uploadedFile && !rawPasteText.trim()) {
+          setAiErrorMsg('Vui lòng chọn tệp Word (.docx), PDF, Ảnh đề thi hoặc dán nội dung văn bản đề vào ô bên dưới.');
+          setAiProcessing(false);
+          return;
         }
-      ];
-      setQuestions(recalcScores([...questions, ...generated], Number(examTotalScore) || 10));
-      setAiPrompt('');
-      setAiGenerating(false);
-    }, 600);
+
+        if (uploadedFile) {
+          const fileName = uploadedFile.name.toLowerCase();
+          if (fileName.endsWith('.docx')) {
+            setAiStatusText('Đang đọc nội dung tệp Word (.docx)...');
+            const arrayBuffer = await uploadedFile.arrayBuffer();
+            const result = await mammoth.extractRawText({ arrayBuffer });
+            parts.push({
+              text: `${systemInstruction}
+
+Hãy nhận diện toàn bộ câu hỏi, phương án lựa chọn, đáp án (hoặc tự giải đáp án nếu đề chưa đánh dấu) từ nội dung file Word dưới đây:
+
+${result.value}`
+            });
+          } else if (fileName.endsWith('.pdf') || uploadedFile.type.startsWith('image/')) {
+            setAiStatusText('Đang tải tệp PDF/Ảnh lên Gemini AI để nhận diện...');
+            const base64Data = await fileToBase64(uploadedFile);
+            parts.push({ text: `${systemInstruction}
+
+Hãy đọc toàn bộ tệp đề thi đính kèm, trích xuất chính xác từng câu hỏi, các lựa chọn A/B/C/D và xác định đáp án đúng + lời giải.` });
+            parts.push({
+              inlineData: {
+                mimeType: uploadedFile.type || (fileName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+                data: base64Data
+              }
+            });
+          } else {
+            const textContent = await uploadedFile.text();
+            parts.push({
+              text: `${systemInstruction}
+
+Trích xuất câu hỏi và đáp án từ nội dung sau:
+
+${textContent}`
+            });
+          }
+        } else if (rawPasteText.trim()) {
+          setAiStatusText('Gemini AI đang phân tích văn bản đề thi...');
+          parts.push({
+            text: `${systemInstruction}
+
+Hãy tách toàn bộ câu hỏi, các đáp án A/B/C/D và xác định đáp án đúng từ đoạn văn bản đề thi sau:
+
+${rawPasteText.trim()}`
+          });
+        }
+      } else if (mode === 'prompt') {
+        if (!aiPrompt.trim()) {
+          setAiErrorMsg('Vui lòng nhập chủ đề hoặc ma trận yêu cầu tạo đề.');
+          setAiProcessing(false);
+          return;
+        }
+        setAiStatusText(`Gemini AI đang soạn ${aiNumQuestions} câu hỏi theo yêu cầu...`);
+        parts.push({
+          text: `${systemInstruction}
+
+Hãy tạo mới một đề kiểm tra môn ${examSubject} gồm ${aiNumQuestions} câu hỏi theo yêu cầu sau: "${aiPrompt.trim()}". Đảm bảo câu hỏi rõ ràng, chuẩn kiến thức, có đáp án và giải thích chi tiết.`
+        });
+      }
+
+      setAiStatusText('AI đang xử lý dữ liệu và cấu trúc câu hỏi...');
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(activeKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: {
+              temperature: 0.2,
+              responseMimeType: 'application/json'
+            }
+          })
+        }
+      );
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData?.error?.message || `Mã lỗi HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      const parsed = JSON.parse(cleanJson);
+
+      if (!parsed.questions || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+        throw new Error('AI không tìm thấy câu hỏi nào trong tài liệu. Hãy thử tệp rõ nét hơn.');
+      }
+
+      if (!examTitle.trim() && parsed.suggestedTitle) {
+        setExamTitle(parsed.suggestedTitle);
+      }
+
+      const formatted = parsed.questions.map((q, idx) => ({
+        id: 'q_ai_' + Date.now() + '_' + idx,
+        type: ['mcq', 'short', 'essay'].includes(q.type) ? q.type : 'mcq',
+        prompt: q.prompt || '',
+        options: q.type === 'mcq' ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', '']) : [],
+        answer: q.answer !== undefined ? String(q.answer) : (q.type === 'mcq' ? '0' : ''),
+        explanation: q.explanation || '',
+        selected: true
+      }));
+
+      setAiPreviewList(formatted);
+    } catch (err) {
+      console.error(err);
+      setAiErrorMsg('Lỗi xử lý AI: ' + err.message);
+    } finally {
+      setAiProcessing(false);
+      setAiStatusText('');
+    }
+  };
+
+  // Duyệt và thêm các câu từ AI vào đề chính thức
+  const handleApproveAiQuestions = () => {
+    const approved = aiPreviewList
+      .filter(q => q.selected)
+      .map(({ selected, ...rest }) => rest);
+    if (approved.length === 0) return;
+    const merged = [...questions, ...approved];
+    setQuestions(recalcScores(merged, Number(examTotalScore) || 10));
+    setAiPreviewList([]);
+    setUploadedFile(null);
+    setRawPasteText('');
   };
 
   // Lưu Đề kiểm tra
@@ -411,7 +591,7 @@ export default function App() {
     setReceiptCode('');
   };
 
-  // Học sinh xác nhận nộp bài
+  // Học sinh nộp bài
   const handleConfirmSubmit = async (autoTimeout = false) => {
     if (!takingAssignment) return;
     const qs = takingAssignment.exam.questions || [];
@@ -453,11 +633,9 @@ export default function App() {
     setReceiptCode(receipt);
   };
 
-  // Lọc dữ liệu theo Không gian làm việc hiện tại
   const wsClasses = useMemo(() => classes.filter(c => c.workspaceId === selectedWorkspaceId), [classes, selectedWorkspaceId]);
   const wsStudents = useMemo(() => students.filter(s => s.workspaceId === selectedWorkspaceId), [students, selectedWorkspaceId]);
   const wsExams = useMemo(() => exams.filter(e => e.workspaceId === selectedWorkspaceId), [exams, selectedWorkspaceId]);
-  const wsAssignments = useMemo(() => assignments.filter(a => a.workspaceId === selectedWorkspaceId), [assignments, selectedWorkspaceId]);
   const wsSubmissions = useMemo(() => submissions.filter(s => s.workspaceId === selectedWorkspaceId), [submissions, selectedWorkspaceId]);
 
   if (initError) {
@@ -502,7 +680,7 @@ export default function App() {
             {activatingStudent ? (
               <form onSubmit={handleActivateStudent} className="space-y-4">
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-800">
-                  Xin chào <strong>{activatingStudent.fullName}</strong> ({activatingStudent.studentCode}). Đây là lần đăng nhập đầu tiên, vui lòng đặt mật khẩu mới để bảo vệ tài khoản.
+                  Xin chào <strong>{activatingStudent.fullName}</strong> ({activatingStudent.studentCode}). Đây là lần đăng nhập đầu tiên, vui lòng đặt mật khẩu mới.
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Mật khẩu mới (tối thiểu 6 ký tự)</label>
@@ -590,7 +768,7 @@ export default function App() {
     );
   }
 
-  // GIAO DIỆN LÀM BÀI THI CỦA HỌC SINH (ẨN HOÀN TOÀN MENU TRÁI, 2 CỘT 75% / 25%)
+  // GIAO DIỆN LÀM BÀI THI CỦA HỌC SINH (ẨN MENU TRÁI, 2 CỘT 75% / 25% STICKY)
   if (currentUser.role === 'student' && takingAssignment) {
     const qs = takingAssignment.exam.questions || [];
     const answeredCount = qs.filter(q => (studentAnswers[q.id] ?? '').toString().trim() !== '').length;
@@ -622,21 +800,17 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-slate-100 flex flex-col">
-        {/* Thanh trên cố định */}
         <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between shadow-sm">
           <div>
             <h1 className="font-bold text-slate-900 text-base md:text-lg">{takingAssignment.examTitle}</h1>
             <span className="text-xs text-slate-500">Môn: {takingAssignment.subject} • Thí sinh: {currentUser.name}</span>
           </div>
-          <div className="flex items-center gap-4">
-            <div className={`px-3 py-1.5 rounded-lg font-mono font-bold text-sm flex items-center gap-1.5 ${timeLeft < 300 ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
-              <Clock className="w-4 h-4" />
-              {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
-            </div>
+          <div className={`px-3 py-1.5 rounded-lg font-mono font-bold text-sm flex items-center gap-1.5 ${timeLeft < 300 ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
+            <Clock className="w-4 h-4" />
+            {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
           </div>
         </header>
 
-        {/* Nội dung 2 cột: Trái 75% câu hỏi liên tiếp, Phải 25% bảng câu sticky + Nộp bài */}
         <div className="flex-1 w-full max-w-[1600px] mx-auto p-3 md:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div className="lg:col-span-9 space-y-4">
             {qs.map((q, idx) => (
@@ -704,7 +878,6 @@ export default function App() {
             ))}
           </div>
 
-          {/* Cột phải sticky */}
           <aside className="lg:col-span-3 lg:sticky lg:top-20 bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
             <div>
               <div className="flex justify-between text-sm font-semibold text-slate-700 mb-2">
@@ -745,7 +918,6 @@ export default function App() {
           </aside>
         </div>
 
-        {/* Hộp xác nhận nộp bài */}
         {submitModalOpen && (
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl">
@@ -776,7 +948,7 @@ export default function App() {
     );
   }
 
-  // GIAO DIỆN QUẢN LÝ CHÍNH (ADMIN / GIÁO VIÊN / HỌC SINH)
+  // GIAO DIỆN QUẢN LÝ CHÍNH
   const navItems = currentUser.role === 'student'
     ? [
         { id: 'student_home', label: 'Bài tập & Kiểm tra', icon: BookOpen },
@@ -786,16 +958,15 @@ export default function App() {
         { id: 'dashboard', label: 'Trang chủ', icon: LayoutDashboard },
         { id: 'classes', label: 'Lớp học', icon: Users },
         { id: 'exams', label: 'Kho đề', icon: BookOpen },
-        { id: 'create_exam', label: 'Tạo đề', icon: PlusCircle },
+        { id: 'create_exam', label: 'Tạo đề (AI)', icon: Sparkles },
         { id: 'assign', label: 'Giao bài', icon: Send },
         { id: 'results', label: 'Kết quả', icon: BarChart3 },
         { id: 'settings', label: 'Cài đặt đơn vị', icon: Settings },
-        { id: 'admin_panel', label: 'Quản trị hệ thống', icon: ShieldCheck }
+        { id: 'admin_panel', label: 'Quản trị & API AI', icon: ShieldCheck }
       ];
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      {/* Menu dọc màu xanh bên trái */}
       <aside className={`fixed inset-y-0 left-0 z-40 w-64 bg-blue-900 text-white flex flex-col transition-transform lg:static lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-5 flex items-center justify-between border-b border-blue-800">
           <div className="flex items-center gap-2.5">
@@ -839,9 +1010,7 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Khu vực nội dung chính */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Thanh trên */}
         <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button onClick={() => setSidebarOpen(true)} className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100">
@@ -881,25 +1050,23 @@ export default function App() {
           </div>
         </header>
 
-        {/* Thân trang */}
         <main className="flex-1 p-4 lg:p-6 space-y-6">
-          {/* Cảnh báo khởi tạo không gian nếu chưa có */}
-          {currentUser.role !== 'student' && workspaces.length === 0 && activeTab !== 'admin_panel' && activeTab !== 'settings' && (
-            <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <h3 className="font-bold text-blue-900">Hệ thống đang trống dữ liệu</h3>
-                <p className="text-sm text-blue-700 mt-0.5">Hãy tạo Trường học, Trung tâm ngoại ngữ hoặc Lớp độc lập đầu tiên để bắt đầu quản lý.</p>
+          {/* Cảnh báo nếu chưa gắn Gemini API Key */}
+          {currentUser.role !== 'student' && !geminiApiKey && activeTab === 'create_exam' && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+              <div className="text-sm text-amber-900">
+                <strong>Lưu ý:</strong> Bạn chưa nhập <strong>Gemini API Key</strong> nên tính năng AI đọc file Word/PDF sẽ chưa chạy. Hãy dán API Key miễn phí từ Google AI Studio vào mục Quản trị.
               </div>
               <button
-                onClick={() => setActiveTab('settings')}
-                className="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 shrink-0"
+                onClick={() => setActiveTab('admin_panel')}
+                className="px-3.5 py-2 bg-amber-600 text-white text-xs font-bold rounded-xl hover:bg-amber-700 shrink-0"
               >
-                + Tạo không gian làm việc
+                Nhập Gemini API Key
               </button>
             </div>
           )}
 
-          {/* TAB: TRANG CHỦ QUẢN LÝ */}
+          {/* TAB: TRANG CHỦ */}
           {activeTab === 'dashboard' && currentUser.role !== 'student' && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -925,7 +1092,7 @@ export default function App() {
                 <h2 className="text-base font-bold text-slate-800 mb-3">Thao tác nhanh</h2>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <button onClick={() => setActiveTab('create_exam')} className="p-4 bg-blue-600 text-white rounded-xl font-semibold text-sm flex items-center gap-2 hover:bg-blue-700 shadow-sm">
-                    <PlusCircle className="w-5 h-5" /> Tạo đề mới
+                    <Sparkles className="w-5 h-5" /> Tạo đề bằng AI / Word / PDF
                   </button>
                   <button onClick={() => setActiveTab('assign')} className="p-4 bg-white border border-slate-200 text-slate-800 rounded-xl font-semibold text-sm flex items-center gap-2 hover:bg-slate-50">
                     <Send className="w-5 h-5 text-blue-600" /> Giao bài kiểm tra
@@ -934,51 +1101,431 @@ export default function App() {
                     <UserPlus className="w-5 h-5 text-emerald-600" /> Tạo lớp & Nhập HS
                   </button>
                   <button onClick={() => setActiveTab('admin_panel')} className="p-4 bg-white border border-slate-200 text-slate-800 rounded-xl font-semibold text-sm flex items-center gap-2 hover:bg-slate-50">
-                    <KeyRound className="w-5 h-5 text-amber-600" /> Đổi mật khẩu Admin
+                    <KeyRound className="w-5 h-5 text-amber-600" /> Cấu hình Gemini API & Admin
                   </button>
                 </div>
               </div>
             </div>
           )}
 
-          {/* TAB: QUẢN TRỊ HỆ THỐNG (ĐỔI TÀI KHOẢN & MẬT KHẨU ADMIN) */}
+          {/* TAB: QUẢN TRỊ & CẤU HÌNH GEMINI AI */}
           {activeTab === 'admin_panel' && (
-            <div className="max-w-xl bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+            <div className="max-w-2xl bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
               <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
                 <ShieldCheck className="w-6 h-6 text-blue-600" />
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900">Quản trị hệ thống & Bảo mật</h2>
-                  <p className="text-xs text-slate-500">Thay đổi tên đăng nhập và mật khẩu của chính Quản trị viên</p>
+                  <h2 className="text-lg font-bold text-slate-900">Quản trị hệ thống & Cấu hình Gemini AI</h2>
+                  <p className="text-xs text-slate-500">Quản lý tài khoản Quản trị viên và khóa API trí tuệ nhân tạo</p>
                 </div>
               </div>
 
-              <form onSubmit={handleUpdateAdminCredentials} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Tên đăng nhập Quản trị viên</label>
-                  <input
-                    type="text"
-                    required
-                    value={newAdminUser}
-                    onChange={e => setNewAdminUser(e.target.value)}
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+              <form onSubmit={handleSaveSystemConfig} className="space-y-5">
+                <div className="p-4 bg-blue-50/60 border border-blue-200 rounded-xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-bold text-blue-900 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-blue-600" /> Gemini API Key (Dùng để đọc Word/PDF & tạo đề)
+                    </label>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-blue-600 underline font-semibold"
+                    >
+                      Lấy API Key miễn phí tại Google AI Studio
+                    </a>
+                  </div>
                   <input
                     type="password"
-                    required
-                    value={newAdminPass}
-                    onChange={e => setNewAdminPass(e.target.value)}
-                    placeholder="Nhập mật khẩu mới..."
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                    value={geminiApiKey}
+                    onChange={e => setGeminiApiKey(e.target.value)}
+                    placeholder="Dán mã AIzaSy... của bạn vào đây"
+                    className="w-full px-3.5 py-2 bg-white border border-blue-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-sm font-mono"
                   />
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Mô hình AI ưu tiên</label>
+                    <select
+                      value={geminiModel}
+                      onChange={e => setGeminiModel(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-blue-200 rounded-xl text-sm outline-none"
+                    >
+                      <option value="gemini-2.5-flash">Gemini 2.5 Flash (Nhanh, đọc Word/PDF/Ảnh chuẩn xác)</option>
+                      <option value="gemini-2.5-pro">Gemini 2.5 Pro (Chuyên sâu cho đề khó, Toán/Lý/IELTS)</option>
+                    </select>
+                  </div>
                 </div>
-                {adminMsg && <p className="text-sm text-emerald-600 font-medium">{adminMsg}</p>}
+
+                <div className="space-y-3 pt-2">
+                  <h3 className="text-sm font-bold text-slate-800">Tài khoản Quản trị viên</h3>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Tên đăng nhập Quản trị viên</label>
+                    <input
+                      type="text"
+                      required
+                      value={newAdminUser}
+                      onChange={e => setNewAdminUser(e.target.value)}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Đổi mật khẩu mới (để trống nếu giữ nguyên mật khẩu cũ)</label>
+                    <input
+                      type="password"
+                      value={newAdminPass}
+                      onChange={e => setNewAdminPass(e.target.value)}
+                      placeholder="Nhập mật khẩu mới nếu muốn đổi..."
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                </div>
+
+                {adminMsg && <p className="text-sm text-emerald-600 font-semibold">{adminMsg}</p>}
                 <button type="submit" className="px-5 py-2.5 bg-blue-600 text-white font-semibold rounded-xl hover:bg-blue-700">
-                  Lưu thông tin đăng nhập mới
+                  Lưu cấu hình hệ thống
                 </button>
               </form>
+            </div>
+          )}
+
+          {/* TAB: TẠO ĐỀ KIỂM TRA (TÍCH HỢP AI WORD / PDF / ẢNH / PROMPT + CHỈNH THỦ CÔNG) */}
+          {activeTab === 'create_exam' && (
+            <div className="max-w-5xl space-y-6">
+              {/* Thông tin chung đề thi */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <h2 className="text-lg font-bold text-slate-900">1. Thông tin chung đề kiểm tra</h2>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <input
+                    type="text"
+                    value={examTitle}
+                    onChange={e => setExamTitle(e.target.value)}
+                    placeholder="Tên đề kiểm tra (AI có thể tự điền)..."
+                    className="md:col-span-2 px-3.5 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={examSubject}
+                    onChange={e => setExamSubject(e.target.value)}
+                    placeholder="Môn học (VD: Tiếng Anh, Toán)"
+                    className="px-3.5 py-2 border border-slate-300 rounded-xl outline-none"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      value={examDuration}
+                      onChange={e => setExamDuration(e.target.value)}
+                      className="w-1/2 px-3 py-2 border border-slate-300 rounded-xl outline-none"
+                      title="Thời gian làm bài (phút)"
+                    />
+                    <input
+                      type="number"
+                      value={examTotalScore}
+                      onChange={e => {
+                        setExamTotalScore(e.target.value);
+                        setQuestions(recalcScores(questions, Number(e.target.value) || 10));
+                      }}
+                      className="w-1/2 px-3 py-2 border border-slate-300 rounded-xl outline-none"
+                      title="Tổng thang điểm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Khu vực Nhập đề bằng AI (Word, PDF, Ảnh, Prompt) */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-blue-600" /> 2. Nhập đề tự động bằng Gemini AI
+                  </h2>
+                  <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('ai_file')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${createMode === 'ai_file' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600'}`}
+                    >
+                      Từ File Word / PDF / Ảnh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('ai_prompt')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${createMode === 'ai_prompt' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600'}`}
+                    >
+                      AI tự soạn theo chủ đề
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('manual')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${createMode === 'manual' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600'}`}
+                    >
+                      Soạn tay thủ công
+                    </button>
+                  </div>
+                </div>
+
+                {createMode === 'ai_file' && (
+                  <div className="space-y-4">
+                    <div className="border-2 border-dashed border-blue-300 bg-blue-50/40 rounded-2xl p-6 text-center space-y-3">
+                      <FileUp className="w-10 h-10 text-blue-600 mx-auto" />
+                      <div>
+                        <p className="text-sm font-bold text-slate-800">
+                          Tải lên đề thi file Word (.docx), PDF hoặc Ảnh chụp đề thi
+                        </p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          AI tự động tách câu hỏi, phương án A-B-C-D, tự giải tìm đáp án đúng và tạo lời giải chi tiết
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-blue-300 text-blue-700 font-semibold text-sm rounded-xl cursor-pointer hover:bg-blue-50 shadow-sm">
+                        <Upload className="w-4 h-4" />
+                        <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh...'}</span>
+                        <input
+                          type="file"
+                          accept=".docx,.pdf,.txt,image/*"
+                          className="hidden"
+                          onChange={e => {
+                            if (e.target.files?.[0]) {
+                              setUploadedFile(e.target.files[0]);
+                              setAiErrorMsg('');
+                            }
+                          }}
+                        />
+                      </label>
+                      {uploadedFile && (
+                        <div className="text-xs text-emerald-700 font-semibold">
+                          Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Hoặc dán trực tiếp nội dung đề thi từ Word vào đây (nếu không tải tệp):
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={rawPasteText}
+                        onChange={e => setRawPasteText(e.target.value)}
+                        placeholder="Ví dụ:&#10;Question 1: She _____ to school every day.&#10;A. go   B. goes   C. going   D. gone&#10;Đáp án: B"
+                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={aiProcessing}
+                      onClick={() => callGeminiExtractOrGenerate({ mode: 'file' })}
+                      className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl flex items-center gap-2 shadow-sm disabled:opacity-50"
+                    >
+                      <Wand2 className="w-4 h-4" />
+                      {aiProcessing ? aiStatusText : 'Phân tích & Chuyển thành đề online'}
+                    </button>
+                  </div>
+                )}
+
+                {createMode === 'ai_prompt' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-col md:flex-row gap-3">
+                      <input
+                        type="text"
+                        value={aiPrompt}
+                        onChange={e => setAiPrompt(e.target.value)}
+                        placeholder="Nhập yêu cầu tạo đề (VD: Đề kiểm tra 15 phút Tiếng Anh lớp 5 Unit 3, gồm trắc nghiệm và viết lại câu)..."
+                        className="flex-1 px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-600">Số câu:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={aiNumQuestions}
+                          onChange={e => setAiNumQuestions(Number(e.target.value) || 10)}
+                          className="w-20 px-3 py-2.5 border border-slate-300 rounded-xl text-sm outline-none"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={aiProcessing}
+                      onClick={() => callGeminiExtractOrGenerate({ mode: 'prompt' })}
+                      className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl flex items-center gap-2 shadow-sm disabled:opacity-50"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      {aiProcessing ? aiStatusText : 'AI tạo bộ câu hỏi ngay'}
+                    </button>
+                  </div>
+                )}
+
+                {aiErrorMsg && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
+                    {aiErrorMsg}
+                  </div>
+                )}
+
+                {/* KHUNG XEM TRƯỚC & DUYỆT CÂU HỎI TỪ AI (ĐÚNG ĐẶC TẢ: GIÁO VIÊN RÀ SOÁT TRƯỚC KHI LƯU) */}
+                {aiPreviewList.length > 0 && (
+                  <div className="mt-4 p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-bold text-emerald-900">
+                          AI đã nhận diện {aiPreviewList.length} câu hỏi — Vui lòng kiểm tra trước khi duyệt vào đề
+                        </h3>
+                        <p className="text-xs text-emerald-700">Bạn có thể bỏ tick câu không muốn lấy hoặc chỉnh sửa trực tiếp sau khi duyệt.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleApproveAiQuestions}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
+                      >
+                        <Check className="w-4 h-4" /> Duyệt & Thêm {aiPreviewList.filter(q => q.selected).length} câu vào đề
+                      </button>
+                    </div>
+
+                    <div className="max-h-96 overflow-y-auto space-y-3 pr-1">
+                      {aiPreviewList.map((q, idx) => (
+                        <div key={q.id} className="bg-white p-4 rounded-xl border border-emerald-200 space-y-2 text-sm">
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={q.selected}
+                              onChange={() => {
+                                const copy = [...aiPreviewList];
+                                copy[idx].selected = !copy[idx].selected;
+                                setAiPreviewList(copy);
+                              }}
+                              className="mt-1 w-4 h-4 text-emerald-600"
+                            />
+                            <div className="flex-1 space-y-1.5">
+                              <div className="font-bold text-slate-900">
+                                Câu {idx + 1}: {q.prompt}
+                              </div>
+                              {q.type === 'mcq' && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pl-2">
+                                  {q.options.map((opt, oIdx) => (
+                                    <div
+                                      key={oIdx}
+                                      className={`px-2.5 py-1 rounded-lg text-xs ${String(oIdx) === q.answer ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-slate-50 text-slate-700'}`}
+                                    >
+                                      {String.fromCharCode(65 + oIdx)}. {opt}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              {q.type !== 'mcq' && (
+                                <div className="text-xs text-emerald-700 font-semibold">Đáp án / Gợi ý: {q.answer}</div>
+                              )}
+                              {q.explanation && (
+                                <div className="text-xs text-slate-500 italic">Giải thích: {q.explanation}</div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* DANH SÁCH CÂU HỎI CHÍNH THỨC TRONG ĐỀ */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-lg font-bold text-slate-900">
+                    3. Danh sách câu hỏi chính thức của đề ({questions.length} câu)
+                  </h2>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => addQuestion('mcq')} className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold hover:bg-slate-50">
+                      + Trắc nghiệm
+                    </button>
+                    <button type="button" onClick={() => addQuestion('short')} className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold hover:bg-slate-50">
+                      + Trả lời ngắn
+                    </button>
+                    <button type="button" onClick={() => addQuestion('essay')} className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold hover:bg-slate-50">
+                      + Tự luận
+                    </button>
+                  </div>
+                </div>
+
+                {questions.map((q, idx) => (
+                  <div key={q.id} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-sm">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-blue-600 text-sm">
+                        Câu {idx + 1} ({q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'short' ? 'Trả lời ngắn' : 'Tự luận'}) — {q.points} điểm
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQuestions(recalcScores(questions.filter((_, i) => i !== idx), Number(examTotalScore) || 10))}
+                        className="text-red-500 hover:text-red-700"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      value={q.prompt}
+                      onChange={e => {
+                        const copy = [...questions];
+                        copy[idx].prompt = e.target.value;
+                        setQuestions(copy);
+                      }}
+                      placeholder="Nhập nội dung câu hỏi..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm outline-none"
+                    />
+
+                    {q.type === 'mcq' && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {q.options.map((opt, oIdx) => (
+                          <div key={oIdx} className="flex items-center gap-2">
+                            <input
+                              type="radio"
+                              name={`ans_${q.id}`}
+                              checked={q.answer === String(oIdx)}
+                              onChange={() => {
+                                const copy = [...questions];
+                                copy[idx].answer = String(oIdx);
+                                setQuestions(copy);
+                              }}
+                            />
+                            <span className="text-xs font-bold text-slate-500">{String.fromCharCode(65 + oIdx)}.</span>
+                            <input
+                              type="text"
+                              value={opt}
+                              onChange={e => {
+                                const copy = [...questions];
+                                copy[idx].options[oIdx] = e.target.value;
+                                setQuestions(copy);
+                              }}
+                              placeholder={`Đáp án ${String.fromCharCode(65 + oIdx)}`}
+                              className={`flex-1 px-3 py-1.5 border rounded-lg text-sm outline-none ${q.answer === String(oIdx) ? 'border-emerald-500 bg-emerald-50/40 font-medium' : 'border-slate-200'}`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {q.type !== 'mcq' && (
+                      <input
+                        type="text"
+                        value={q.answer}
+                        onChange={e => {
+                          const copy = [...questions];
+                          copy[idx].answer = e.target.value;
+                          setQuestions(copy);
+                        }}
+                        placeholder={q.type === 'short' ? 'Đáp án đúng (nhiều đáp án ngăn cách bởi dấu |)...' : 'Gợi ý đáp án / Rubric chấm tự luận...'}
+                        className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm outline-none"
+                      />
+                    )}
+                  </div>
+                ))}
+
+                {questions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSaveExam}
+                    className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm"
+                  >
+                    Lưu đề vào kho ({questions.length} câu — Tổng {examTotalScore} điểm)
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1134,168 +1681,6 @@ export default function App() {
                       ))}
                     </div>
                   </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB: TẠO ĐỀ KIỂM TRA */}
-          {activeTab === 'create_exam' && (
-            <div className="max-w-4xl space-y-6">
-              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-                <h2 className="text-lg font-bold text-slate-900">Thông tin đề kiểm tra</h2>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                  <input
-                    type="text"
-                    value={examTitle}
-                    onChange={e => setExamTitle(e.target.value)}
-                    placeholder="Tên đề kiểm tra..."
-                    className="md:col-span-2 px-3.5 py-2 border border-slate-300 rounded-xl outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={examSubject}
-                    onChange={e => setExamSubject(e.target.value)}
-                    placeholder="Môn học"
-                    className="px-3.5 py-2 border border-slate-300 rounded-xl outline-none"
-                  />
-                  <div className="flex gap-2">
-                    <input
-                      type="number"
-                      value={examDuration}
-                      onChange={e => setExamDuration(e.target.value)}
-                      className="w-1/2 px-3 py-2 border border-slate-300 rounded-xl outline-none"
-                      title="Thời gian (phút)"
-                    />
-                    <input
-                      type="number"
-                      value={examTotalScore}
-                      onChange={e => {
-                        setExamTotalScore(e.target.value);
-                        setQuestions(recalcScores(questions, Number(e.target.value) || 10));
-                      }}
-                      className="w-1/2 px-3 py-2 border border-slate-300 rounded-xl outline-none"
-                      title="Thang điểm"
-                    />
-                  </div>
-                </div>
-
-                {/* Trợ lý AI tạo câu hỏi nhanh */}
-                <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl flex flex-col md:flex-row gap-3">
-                  <input
-                    type="text"
-                    value={aiPrompt}
-                    onChange={e => setAiPrompt(e.target.value)}
-                    placeholder="Nhập chủ đề để AI tạo câu hỏi gợi ý (VD: Thì hiện tại đơn lớp 5)..."
-                    className="flex-1 px-3.5 py-2 bg-white border border-blue-200 rounded-xl text-sm outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAiGenerateQuestions}
-                    disabled={aiGenerating}
-                    className="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-xl flex items-center gap-2 hover:bg-blue-700 shrink-0"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    {aiGenerating ? 'Đang tạo...' : 'AI gợi ý câu hỏi'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Danh sách câu hỏi */}
-              <div className="space-y-4">
-                {questions.map((q, idx) => (
-                  <div key={q.id} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-blue-600 text-sm">
-                        Câu {idx + 1} ({q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'short' ? 'Trả lời ngắn' : 'Tự luận'}) — {q.points} điểm
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setQuestions(recalcScores(questions.filter((_, i) => i !== idx), Number(examTotalScore) || 10))}
-                        className="text-red-500 hover:text-red-700"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <textarea
-                      rows={2}
-                      value={q.prompt}
-                      onChange={e => {
-                        const copy = [...questions];
-                        copy[idx].prompt = e.target.value;
-                        setQuestions(copy);
-                      }}
-                      placeholder="Nhập nội dung câu hỏi..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm outline-none"
-                    />
-
-                    {q.type === 'mcq' && (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {q.options.map((opt, oIdx) => (
-                          <div key={oIdx} className="flex items-center gap-2">
-                            <input
-                              type="radio"
-                              name={`ans_${q.id}`}
-                              checked={q.answer === String(oIdx)}
-                              onChange={() => {
-                                const copy = [...questions];
-                                copy[idx].answer = String(oIdx);
-                                setQuestions(copy);
-                              }}
-                            />
-                            <input
-                              type="text"
-                              value={opt}
-                              onChange={e => {
-                                const copy = [...questions];
-                                copy[idx].options[oIdx] = e.target.value;
-                                setQuestions(copy);
-                              }}
-                              placeholder={`Đáp án ${String.fromCharCode(65 + oIdx)}`}
-                              className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-sm outline-none"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {q.type === 'short' && (
-                      <input
-                        type="text"
-                        value={q.answer}
-                        onChange={e => {
-                          const copy = [...questions];
-                          copy[idx].answer = e.target.value;
-                          setQuestions(copy);
-                        }}
-                        placeholder="Đáp án đúng (nhiều đáp án ngăn cách bởi dấu |)..."
-                        className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm outline-none"
-                      />
-                    )}
-                  </div>
-                ))}
-
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => addQuestion('mcq')} className="px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-semibold hover:bg-slate-50">
-                    + Thêm Trắc nghiệm
-                  </button>
-                  <button type="button" onClick={() => addQuestion('short')} className="px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-semibold hover:bg-slate-50">
-                    + Thêm Trả lời ngắn
-                  </button>
-                  <button type="button" onClick={() => addQuestion('essay')} className="px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-semibold hover:bg-slate-50">
-                    + Thêm Tự luận
-                  </button>
-                </div>
-
-                {questions.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleSaveExam}
-                    className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm"
-                  >
-                    Lưu đề vào kho ({questions.length} câu — Tổng {examTotalScore} điểm)
-                  </button>
                 )}
               </div>
             </div>
