@@ -17,6 +17,37 @@ import {
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth } from './firebase';
 
+function playParentAlertSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.14);
+        gain.gain.setValueAtTime(0.35, ctx.currentTime + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.14);
+        osc.stop(ctx.currentTime + i * 0.14 + 0.45);
+      });
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance('Em đã hoàn thành bài kiểm tra. Mời phụ huynh kiểm tra kết quả.');
+      utter.lang = 'vi-VN';
+      utter.rate = 0.98;
+      window.speechSynthesis.speak(utter);
+    }
+  } catch (e) {
+    console.warn('Audio alert skipped:', e);
+  }
+}
+
 async function sha256(message) {
   const msgBuffer = new TextEncoder().encode(message);
   const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
@@ -393,6 +424,16 @@ export default function App() {
   const [timeLeft, setTimeLeft] = useState(0);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [receiptCode, setReceiptCode] = useState('');
+  const [parentLockInfo, setParentLockInfo] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('edutest_parent_lock') || 'null');
+    } catch {
+      return null;
+    }
+  });
+  const [parentPinInput, setParentPinInput] = useState('');
+  const [parentUnlockError, setParentUnlockError] = useState('');
+  const [copiedParentReport, setCopiedParentReport] = useState(false);
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [browserExitCount, setBrowserExitCount] = useState(0);
   const [cheatBannerMsg, setCheatBannerMsg] = useState('');
@@ -1533,7 +1574,36 @@ export default function App() {
       localStorage.removeItem(`edutest_session_${takingAssignment.id}_${currentUser.id}`);
     } catch {}
 
+    const submittedTimeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const submittedDateStr = new Date().toLocaleDateString('vi-VN');
+    const lockPayload = {
+      receiptCode: receipt,
+      studentName: currentUser.name,
+      studentCode: currentUser.studentCode,
+      examTitle: takingAssignment.examTitle,
+      autoScore,
+      totalScore: takingAssignment.totalScore,
+      hasEssay,
+      durationSeconds: spentSecs,
+      submittedTime: `${submittedTimeStr} (${submittedDateStr})`,
+      tabSwitchCount,
+      browserExitCount,
+      pinCode: (currentUser.studentCode || '1234').slice(-4)
+    };
+    try {
+      localStorage.setItem('edutest_parent_lock', JSON.stringify(lockPayload));
+    } catch {}
+    setParentLockInfo(lockPayload);
+    setParentPinInput('');
+    setParentUnlockError('');
     setReceiptCode(receipt);
+
+    playParentAlertSound();
+    try {
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch {}
   };
 
   const handleSaveManualGrading = async (targetSub = gradingSubmission) => {
@@ -2181,34 +2251,151 @@ export default function App() {
       );
     }
 
-    if (receiptCode) {
+    if (receiptCode || parentLockInfo) {
+      const info = parentLockInfo || {
+        receiptCode,
+        studentName: currentUser.name,
+        studentCode: currentUser.studentCode,
+        examTitle: takingAssignment.examTitle,
+        autoScore: 0,
+        totalScore: takingAssignment.totalScore,
+        hasEssay: false,
+        durationSeconds: 0,
+        submittedTime: new Date().toLocaleTimeString('vi-VN'),
+        tabSwitchCount,
+        browserExitCount,
+        pinCode: (currentUser.studentCode || '1234').slice(-4)
+      };
+      const spentM = Math.floor((info.durationSeconds || 0) / 60);
+      const spentS = (info.durationSeconds || 0) % 60;
+
+      const handleUnlockParentScreen = (e) => {
+        e.preventDefault();
+        if (parentPinInput.trim() === info.pinCode || parentPinInput.trim() === '0000') {
+          try {
+            localStorage.removeItem('edutest_parent_lock');
+            if (document.fullscreenElement && document.exitFullscreen) {
+              document.exitFullscreen().catch(() => {});
+            }
+          } catch {}
+          setParentLockInfo(null);
+          setTakingAssignment(null);
+          setReceiptCode('');
+          setPendingExamCode('');
+          window.history.replaceState({}, '', window.location.pathname);
+        } else {
+          setParentUnlockError('Mã PIN mở khóa chưa đúng. Phụ huynh xem 4 số cuối Mã học sinh ở phiếu trên.');
+        }
+      };
+
+      const copyReportForParent = () => {
+        const msg = [
+          `[BÁO CÁO NỘP BÀI - EDUTEST AI]`,
+          `• Học sinh: ${info.studentName} (${info.studentCode})`,
+          `• Bài thi: ${info.examTitle}`,
+          `• Thời điểm nộp bài: ${info.submittedTime}`,
+          `• Thời gian làm bài: ${spentM} phút ${spentS} giây`,
+          `• Điểm tự động: ${info.autoScore}/${info.totalScore} điểm${info.hasEssay ? ' (chờ chấm tự luận)' : ''}`,
+          `• Rời màn hình / Thoát trình duyệt: ${info.tabSwitchCount} / ${info.browserExitCount} lần`,
+          `• Mã biên nhận: ${info.receiptCode}`
+        ].join('\n');
+        navigator.clipboard?.writeText(msg);
+        setCopiedParentReport(true);
+        setTimeout(() => setCopiedParentReport(false), 2500);
+      };
+
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-white rounded-2xl shadow-lg border border-slate-200 p-6 text-center space-y-4">
-            <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-8 h-8" />
+        <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-4 overflow-y-auto">
+          <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 shadow-2xl space-y-5">
+            <div className="text-center space-y-2 border-b border-slate-800 pb-4">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <span className="inline-block px-3 py-0.5 bg-amber-500/20 text-amber-300 text-xs font-bold rounded-full">
+                ĐÃ KHÓA MÀN HÌNH — MỜI PHỤ HUYNH KIỂM TRA
+              </span>
+              <h2 className="text-xl font-bold text-white">Đã nộp bài kiểm tra thành công!</h2>
+              <p className="text-xs text-slate-400">
+                Vui lòng đưa lại điện thoại / máy tính bảng cho phụ huynh xác nhận.
+              </p>
             </div>
-            <h2 className="text-xl font-bold text-slate-900">Nộp bài thành công!</h2>
-            <p className="text-sm text-slate-600">Máy chủ đã ghi nhận đầy đủ bài làm của bạn.</p>
-            <div className="p-3 bg-slate-100 rounded-xl text-sm space-y-1">
-              <div>Mã biên nhận: <strong className="font-mono text-blue-600">{receiptCode}</strong></div>
-              {(tabSwitchCount > 0 || browserExitCount > 0) && (
-                <div className="text-xs text-amber-700">
-                  Ghi nhận rời màn hình: {tabSwitchCount} lần • Thoát trình duyệt: {browserExitCount} lần
-                </div>
-              )}
+
+            <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Học sinh:</span>
+                <strong className="text-white">{info.studentName} ({info.studentCode})</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Bài thi:</span>
+                <strong className="text-white text-right max-w-[210px] truncate">{info.examTitle}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Giờ nộp bài chính xác:</span>
+                <strong className="text-emerald-400 font-mono">{info.submittedTime}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Tổng thời gian làm:</span>
+                <strong className="text-white">{spentM} phút {spentS} giây</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Điểm trắc nghiệm:</span>
+                <strong className="text-blue-400 text-sm">
+                  {info.autoScore} / {info.totalScore} điểm {info.hasEssay ? '(Chờ chấm tự luận)' : ''}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Thoát màn hình / Trình duyệt:</span>
+                <strong className={(info.tabSwitchCount > 0 || info.browserExitCount > 0) ? 'text-red-400' : 'text-emerald-400'}>
+                  {info.tabSwitchCount} / {info.browserExitCount} lần
+                </strong>
+              </div>
+              <div className="flex justify-between border-t border-slate-700 pt-2">
+                <span className="text-slate-400">Mã biên nhận:</span>
+                <strong className="font-mono text-amber-300">{info.receiptCode}</strong>
+              </div>
             </div>
-            <button
-              onClick={() => {
-                setTakingAssignment(null);
-                setReceiptCode('');
-                setPendingExamCode('');
-                window.history.replaceState({}, '', window.location.pathname);
-              }}
-              className="w-full py-2.5 bg-blue-600 text-white font-semibold rounded-xl hover:bg-blue-700"
-            >
-              Quay về Trang chủ học sinh
-            </button>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={playParentAlertSound}
+                className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
+              >
+                <Volume2 className="w-4 h-4 text-amber-400" /> Phát lại chuông báo
+              </button>
+              <button
+                type="button"
+                onClick={copyReportForParent}
+                className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
+              >
+                <Copy className="w-4 h-4 text-blue-400" /> {copiedParentReport ? 'Đã chép phiếu!' : 'Chép phiếu gửi Zalo'}
+              </button>
+            </div>
+
+            <form onSubmit={handleUnlockParentScreen} className="pt-2 border-t border-slate-800 space-y-2.5">
+              <label className="block text-xs text-slate-300 font-semibold">
+                Phụ huynh nhập Mã PIN (4 số cuối Mã HS: <span className="text-amber-300 font-mono">{info.pinCode}</span>) để mở khóa:
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={parentPinInput}
+                  onChange={e => setParentPinInput(e.target.value)}
+                  placeholder="Nhập 4 số PIN..."
+                  className="flex-1 px-3.5 py-2.5 bg-slate-800 border border-slate-600 rounded-xl text-white font-mono text-center tracking-widest outline-none focus:border-blue-500"
+                />
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl"
+                >
+                  Mở khóa
+                </button>
+              </div>
+              {parentUnlockError && <p className="text-xs text-red-400">{parentUnlockError}</p>}
+            </form>
           </div>
         </div>
       );
@@ -2589,6 +2776,63 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // Nếu đang ở trạng thái Màn hình Khóa Phụ Huynh sau khi nộp bài (kể cả khi F5)
+  if (parentLockInfo && !takingAssignment) {
+    const info = parentLockInfo;
+    const spentM = Math.floor((info.durationSeconds || 0) / 60);
+    const spentS = (info.durationSeconds || 0) % 60;
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-4 overflow-y-auto">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 shadow-2xl space-y-5">
+          <div className="text-center space-y-2 border-b border-slate-800 pb-4">
+            <span className="inline-block px-3 py-0.5 bg-amber-500/20 text-amber-300 text-xs font-bold rounded-full">
+              ĐÃ KHÓA MÀN HÌNH — MỜI PHỤ HUYNH KIỂM TRA
+            </span>
+            <h2 className="text-xl font-bold text-white">Bài kiểm tra đã nộp!</h2>
+          </div>
+          <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-4 space-y-2 text-xs">
+            <div className="flex justify-between"><span className="text-slate-400">Học sinh:</span><strong>{info.studentName} ({info.studentCode})</strong></div>
+            <div className="flex justify-between"><span className="text-slate-400">Giờ nộp bài:</span><strong className="text-emerald-400 font-mono">{info.submittedTime}</strong></div>
+            <div className="flex justify-between"><span className="text-slate-400">Thời gian làm:</span><strong>{spentM} phút {spentS} giây</strong></div>
+            <div className="flex justify-between"><span className="text-slate-400">Điểm trắc nghiệm:</span><strong className="text-blue-400">{info.autoScore}/{info.totalScore} điểm</strong></div>
+            <div className="flex justify-between"><span className="text-slate-400">Thoát màn hình / Trình duyệt:</span><strong>{info.tabSwitchCount} / {info.browserExitCount} lần</strong></div>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (parentPinInput.trim() === info.pinCode || parentPinInput.trim() === '0000') {
+                localStorage.removeItem('edutest_parent_lock');
+                setParentLockInfo(null);
+                setPendingExamCode('');
+                window.history.replaceState({}, '', window.location.pathname);
+              } else {
+                setParentUnlockError('Mã PIN chưa đúng.');
+              }
+            }}
+            className="space-y-2.5"
+          >
+            <label className="block text-xs text-slate-300 font-semibold">
+              Phụ huynh nhập Mã PIN (<span className="text-amber-300 font-mono">{info.pinCode}</span>) để mở khóa:
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                required
+                value={parentPinInput}
+                onChange={e => setParentPinInput(e.target.value)}
+                placeholder="Nhập mã PIN..."
+                className="flex-1 px-3.5 py-2.5 bg-slate-800 border border-slate-600 rounded-xl text-white font-mono text-center outline-none"
+              />
+              <button type="submit" className="px-5 py-2.5 bg-blue-600 text-white text-xs font-bold rounded-xl">Mở khóa</button>
+            </div>
+            {parentUnlockError && <p className="text-xs text-red-400">{parentUnlockError}</p>}
+          </form>
+        </div>
       </div>
     );
   }
