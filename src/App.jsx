@@ -386,6 +386,22 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('edutest_voice_enabled', String(voiceEnabled));
   }, [voiceEnabled]);
+
+  // Khóa cuộn trang nền phía sau khi mở thanh điều hướng trên điện thoại
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [sidebarOpen]);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileSubView, setProfileSubView] = useState('main');
 
@@ -2116,26 +2132,28 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => { setLoginMode('staff'); setLoginError(''); }}
-                    className={`py-3 px-4 text-[14.5px] font-bold rounded-full flex items-center justify-center gap-2 transition-all duration-200 whitespace-nowrap ${
+                    className={`py-3 px-2.5 sm:px-4 text-[13.5px] sm:text-[14.5px] font-bold rounded-full flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-200 whitespace-nowrap min-w-0 ${
                       loginMode === 'staff'
                         ? 'bg-gradient-to-r from-[#22B0FF] via-[#0D6EFD] to-[#0B57D0] text-white shadow-[0_8px_22px_-4px_rgba(13,110,253,0.52)] ring-1 ring-white/40'
                         : 'text-[#0F265C] hover:text-[#0B57D0]'
                     }`}
                   >
-                    <User className="w-[18px] h-[18px] shrink-0" strokeWidth={2.3} />
-                    <span>Giáo viên / Quản trị</span>
+                    <User className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px] shrink-0" strokeWidth={2.3} />
+                    <span className="truncate">
+                      Giáo viên / <span className="sm:hidden">QT</span><span className="hidden sm:inline">Quản trị</span>
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => { setLoginMode('student'); setLoginError(''); }}
-                    className={`py-3 px-4 text-[14.5px] font-bold rounded-full flex items-center justify-center gap-2 transition-all duration-200 whitespace-nowrap ${
+                    className={`py-3 px-2.5 sm:px-4 text-[13.5px] sm:text-[14.5px] font-bold rounded-full flex items-center justify-center gap-1.5 sm:gap-2 transition-all duration-200 whitespace-nowrap min-w-0 ${
                       loginMode === 'student'
                         ? 'bg-gradient-to-r from-[#22B0FF] via-[#0D6EFD] to-[#0B57D0] text-white shadow-[0_8px_22px_-4px_rgba(13,110,253,0.52)] ring-1 ring-white/40'
                         : 'text-[#0F265C] hover:text-[#0B57D0]'
                     }`}
                   >
-                    <GraduationCap className="w-5 h-5 shrink-0" strokeWidth={2.2} />
-                    <span>Học sinh</span>
+                    <GraduationCap className="w-[19px] h-[19px] sm:w-5 sm:h-5 shrink-0" strokeWidth={2.2} />
+                    <span className="truncate">Học sinh</span>
                   </button>
                 </div>
 
@@ -2919,18 +2937,19 @@ export default function App() {
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-30 lg:hidden"
+          className="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-30 lg:hidden touch-none overscroll-none"
         />
       )}
 
       {/* SIDEBAR XANH HOÀNG GIA GIỐNG ẢNH MẪU */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[256px] shrink-0 bg-gradient-to-b from-[#04246E] via-[#07338E] to-[#0B43B0] text-white flex flex-col shadow-[6px_0_32px_rgba(4,36,110,0.22)] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-[256px] h-[100dvh] max-h-[100dvh] shrink-0 bg-gradient-to-b from-[#04246E] via-[#07338E] to-[#0B43B0] text-white flex flex-col overflow-y-auto overscroll-contain touch-pan-y shadow-[6px_0_32px_rgba(4,36,110,0.22)] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-h-screen lg:overflow-hidden lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
+        style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {/* Brand Header */}
-        <div className="px-5 pt-6 pb-5 flex items-center justify-between">
+        <div className="px-5 pt-6 pb-5 flex items-center justify-between shrink-0 touch-pan-y">
           <EduTestBrandLogo size="md" />
           <button
             type="button"
@@ -2943,7 +2962,7 @@ export default function App() {
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-4 py-2 space-y-1.5 overflow-y-auto">
+        <nav className="flex-1 px-4 py-2 space-y-1.5 overscroll-contain touch-pan-y lg:min-h-0 lg:overflow-y-auto">
           {navItems.map(item => {
             const Icon = item.icon;
             const active = activeTab === item.id || (item.id === 'assign' && activeTab === 'assign_detail');
@@ -2974,7 +2993,7 @@ export default function App() {
         </nav>
 
         {/* Linh vật Robot đọc sách góc dưới Sidebar giống ảnh mẫu + nút Đăng xuất tinh gọn */}
-        <div className="relative mt-auto">
+        <div className="relative mt-auto shrink-0">
           <SidebarMascotRobot />
           <button
             type="button"
@@ -2991,35 +3010,44 @@ export default function App() {
       {/* MAIN VIEWPORT */}
       <div className="flex-1 flex flex-col min-w-0 relative z-10">
         {/* TOP HEADER BAR */}
-        <header className="sticky top-0 z-20 bg-[#F4F8FF]/85 backdrop-blur-md border-b border-[#DCE7FA]/80 px-5 lg:px-9 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-20 bg-[#F4F8FF]/85 backdrop-blur-md border-b border-[#DCE7FA]/80 px-4 sm:px-5 lg:px-9 py-3">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,auto)_minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 md:gap-x-4 gap-y-2.5">
+            {/* Nút mở menu trên Mobile & Tablet */}
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-xl text-[#0F1E3D] bg-white shadow-sm border border-blue-100 hover:bg-blue-50 transition"
+              className="lg:hidden col-start-1 row-start-1 p-2 rounded-xl text-[#0F1E3D] bg-white shadow-sm border border-blue-100 hover:bg-blue-50 transition justify-self-start"
               aria-label="Mở thanh điều hướng"
             >
               <Menu className="w-5 h-5" />
             </button>
 
+            {/* Bộ chọn Trường / Lớp: Trên điện thoại (<md) nằm ở hàng 2 ngay bên cạnh chuông thông báo; trên Tablet/PC (md+) ngang hàng với chuông và khung quản trị viên */}
             {currentUser.role !== 'student' && (
-              <div className="relative">
+              <div className="relative col-span-2 col-start-1 row-start-2 md:col-span-1 md:col-start-2 md:row-start-1 lg:col-span-1 lg:col-start-1 lg:row-start-1 min-w-0 justify-self-stretch md:justify-self-start">
                 <button
                   type="button"
-                  onClick={() => { setWsDropdownOpen(!wsDropdownOpen); setWsSearchQuery(''); }}
-                  className="flex items-center gap-2.5 text-[14px] font-semibold text-[#132240] bg-white hover:bg-white/95 border border-white shadow-[0_6px_22px_rgba(30,64,175,0.08)] hover:shadow-[0_8px_26px_rgba(30,64,175,0.12)] rounded-full pl-2.5 pr-4 py-2 transition-all whitespace-nowrap"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    setProfileMenuOpen(false);
+                    setWsDropdownOpen(!wsDropdownOpen);
+                    setWsSearchQuery('');
+                  }}
+                  className="w-full md:w-auto max-w-full flex items-center justify-between md:justify-start gap-2.5 text-[14px] font-semibold text-[#132240] bg-white hover:bg-white/95 border border-white shadow-[0_6px_22px_rgba(30,64,175,0.08)] hover:shadow-[0_8px_26px_rgba(30,64,175,0.12)] rounded-full pl-2.5 pr-3.5 py-2 transition-all"
                 >
-                  <span className="w-7 h-7 rounded-full bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shrink-0 shadow-sm">
-                    <Users className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="max-w-[180px] sm:max-w-[260px] md:max-w-[320px] truncate">
-                    {currentWorkspace ? `${currentWorkspace.name} (${currentWorkspace.type})` : 'Chọn Trường / Trung tâm...'}
+                  <span className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-initial">
+                    <span className="w-7 h-7 rounded-full bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Users className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1 md:flex-initial md:max-w-[260px] lg:max-w-[320px] truncate text-left">
+                      {currentWorkspace ? `${currentWorkspace.name} (${currentWorkspace.type})` : 'Chọn Trường / Trung tâm...'}
+                    </span>
                   </span>
                   <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
                 </button>
 
                 {wsDropdownOpen && (
-                  <div className="absolute left-0 mt-2.5 w-80 bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
+                  <div className="absolute left-0 mt-2.5 w-[min(20rem,calc(100vw-2rem))] bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
                     <div className="relative">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
@@ -3040,13 +3068,13 @@ export default function App() {
                             key={w.id}
                             type="button"
                             onClick={() => { setSelectedWorkspaceId(w.id); setClassWorkspaceId(w.id); setWsDropdownOpen(false); }}
-                            className={`w-full text-left px-3 py-2.5 rounded-xl text-sm flex items-center justify-between hover:bg-blue-50 transition ${selectedWorkspaceId === w.id ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700'}`}
+                            className={`w-full text-left px-3 py-2.5 rounded-xl text-sm flex items-center justify-between gap-2 hover:bg-blue-50 transition ${selectedWorkspaceId === w.id ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700'}`}
                           >
-                            <div>
-                              <div>{w.name}</div>
-                              <div className="text-xs text-slate-400">{w.type} • {w.code}</div>
+                            <div className="min-w-0">
+                              <div className="truncate">{w.name}</div>
+                              <div className="text-xs text-slate-400 truncate">{w.type} • {w.code}</div>
                             </div>
-                            {selectedWorkspaceId === w.id && <Check className="w-4 h-4 text-blue-600" />}
+                            {selectedWorkspaceId === w.id && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
                           </button>
                         ))
                       )}
@@ -3062,46 +3090,162 @@ export default function App() {
                 )}
               </div>
             )}
-          </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {/* Nút Bật / Tắt Giọng nói AI tinh gọn */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !voiceEnabled;
-                setVoiceEnabled(next);
-                if (next) speakAiVoice('Đã bật trợ lý giọng nói EduTest AI.', true);
-              }}
-              title={voiceEnabled ? 'Đang bật Giọng nói AI (Bấm để tắt)' : 'Đang tắt Giọng nói AI (Bấm để bật)'}
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition ${
-                voiceEnabled
-                  ? 'text-[#1D63ED] hover:bg-white/80'
-                  : 'text-slate-400 hover:bg-white/70'
-              }`}
-            >
-              {voiceEnabled ? <Volume2 className="w-[19px] h-[19px]" /> : <VolumeX className="w-[19px] h-[19px]" />}
-            </button>
-
-            {/* Chuông thông báo nổi gọn giống ảnh mẫu */}
-            {currentUser.role !== 'student' && (
+            {/* Khung Quản trị viên (Profile Capsule & Răng cưa) */}
+            <div className="col-start-3 row-start-1 md:col-start-4 lg:col-start-3 justify-self-end flex items-center shrink-0">
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setNotifOpen(!notifOpen)}
-                  className="w-10 h-10 rounded-full hover:bg-white/80 text-[#0F1E3D] relative flex items-center justify-center transition"
-                  aria-label="Thông báo"
+                  onClick={() => {
+                    setWsDropdownOpen(false);
+                    setNotifOpen(false);
+                    setProfileMenuOpen(!profileMenuOpen);
+                    setProfileSubView('main');
+                  }}
+                  className="flex items-center gap-2.5 sm:gap-3 pl-1.5 pr-3.5 sm:pr-4 py-1.5 rounded-full bg-white/95 hover:bg-white border border-white shadow-[0_6px_22px_rgba(30,64,175,0.07)] hover:shadow-[0_10px_28px_rgba(30,64,175,0.12)] transition-all"
                 >
-                  <Bell className="w-[22px] h-[22px]" strokeWidth={1.9} />
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-[#1A78FF] to-[#1554D1] text-white flex items-center justify-center font-bold text-base shadow-[0_4px_12px_rgba(26,120,255,0.32)] shrink-0">
+                    {currentUser.name.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="hidden sm:block text-left pr-1">
+                    <div className="text-[14px] font-bold text-[#0F1E3D] leading-tight whitespace-nowrap">{currentUser.name}</div>
+                    <div className="text-[12px] text-slate-500 leading-tight mt-0.5 whitespace-nowrap">Cài đặt & Cỡ chữ</div>
+                  </div>
+                  <Settings className="w-5 h-5 text-slate-600 shrink-0" strokeWidth={1.8} />
+                </button>
+
+                {profileMenuOpen && (
+                  <div className="absolute right-0 mt-2.5 w-[min(20rem,calc(100vw-2rem))] bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50">
+                    {profileSubView === 'main' && (
+                      <div className="space-y-1.5">
+                        <div className="p-3 bg-slate-50 rounded-xl flex items-center gap-3 mb-2">
+                          <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#1A78FF] to-[#1554D1] text-white flex items-center justify-center font-bold text-lg">
+                            {currentUser.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <div className="font-bold text-slate-900">{currentUser.name}</div>
+                            <div className="text-xs text-slate-500">
+                              {currentUser.role !== 'student' ? `Tài khoản: ${currentUser.username}` : `Mã HS: ${currentUser.studentCode}`}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setProfileSubView('display')}
+                          className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center"><Type className="w-4 h-4" /></span>
+                            Hiển thị & Cỡ chữ ({fontScale}%)
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400" />
+                        </button>
+
+                        {currentUser.role !== 'student' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => { setProfileMenuOpen(false); setAdminDisplayName(currentUser.name); setActiveTab('admin_panel'); }}
+                              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
+                            >
+                              <span className="flex items-center gap-2.5">
+                                <span className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center"><User className="w-4 h-4" /></span>
+                                Thông tin cá nhân & Mật khẩu
+                              </span>
+                              <ChevronRight className="w-4 h-4 text-slate-400" />
+                            </button>
+
+                            {currentUser.role === 'admin' && (
+                              <button
+                                type="button"
+                                onClick={() => { setProfileMenuOpen(false); setActiveTab('admin_panel'); }}
+                                className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
+                              >
+                                <span className="flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center"><KeyRound className="w-4 h-4" /></span>
+                                  Danh sách API Key dự phòng
+                                </span>
+                                <ChevronRight className="w-4 h-4 text-slate-400" />
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        <div className="border-t border-slate-100 pt-1.5 mt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => { setProfileMenuOpen(false); setCurrentUser(null); }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-red-50 text-sm font-semibold text-red-600 transition"
+                          >
+                            <span className="w-8 h-8 rounded-full bg-red-100 text-red-600 flex items-center justify-center"><LogOut className="w-4 h-4" /></span>
+                            Đăng xuất
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {profileSubView === 'display' && (
+                      <div className="space-y-3 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setProfileSubView('main')}
+                          className="flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-blue-600"
+                        >
+                          <ArrowLeft className="w-4 h-4" /> Cỡ chữ toàn trang web
+                        </button>
+                        <p className="text-xs text-slate-500">
+                          Tăng cỡ chữ giúp các thầy cô dễ đọc trên cả máy tính và máy tính bảng.
+                        </p>
+                        <div className="space-y-2">
+                          {[
+                            { label: 'Tiêu chuẩn (100%)', val: 100 },
+                            { label: 'To rõ dễ đọc (112%)', val: 112 },
+                            { label: 'Rất to cho người lớn tuổi (125%)', val: 125 },
+                            { label: 'Siêu lớn (138%)', val: 138 }
+                          ].map(opt => (
+                            <button
+                              key={opt.val}
+                              type="button"
+                              onClick={() => setFontScale(opt.val)}
+                              className={`w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold flex items-center justify-between border transition ${fontScale === opt.val ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                            >
+                              <span>{opt.label}</span>
+                              {fontScale === opt.val && <Check className="w-4 h-4 text-blue-600" />}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Chuông thông báo: Trên điện thoại (<md) nằm bên cạnh khung chọn lớp; trên Tablet/PC (md+) nằm ngang hàng gần khung Quản trị viên với khoảng cách thoáng */}
+            {currentUser.role !== 'student' && (
+              <div className="relative col-start-3 row-start-2 justify-self-end md:col-start-3 md:row-start-1 md:justify-self-end lg:col-start-2 lg:row-start-1 lg:justify-self-end md:mr-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWsDropdownOpen(false);
+                    setProfileMenuOpen(false);
+                    setNotifOpen(!notifOpen);
+                  }}
+                  className="w-10 h-10 rounded-full bg-white hover:bg-blue-50/90 border border-blue-100/90 shadow-[0_4px_14px_rgba(30,64,175,0.09)] text-[#0F1E3D] relative flex items-center justify-center transition"
+                  aria-label="Thông báo"
+                  title="Thông báo bài thi"
+                >
+                  <Bell className="w-[20px] h-[20px]" strokeWidth={1.95} />
                   {notifCount > 0 && (
-                    <span className="absolute top-0.5 right-0.5 min-w-[20px] h-[20px] px-1 rounded-full bg-[#EF4444] text-white text-[11px] font-bold flex items-center justify-center shadow-sm ring-2 ring-[#F4F8FF] tabular-nums">
+                    <span className="absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-[#EF4444] text-white text-[11px] font-bold flex items-center justify-center shadow-sm ring-2 ring-white tabular-nums">
                       {notifCount}
                     </span>
                   )}
                 </button>
 
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2.5 w-80 bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
+                  <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-2rem))] bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                       <span className="text-xs font-bold text-slate-800">Thông báo bài thi ({wsSubmissions.length} bài nộp)</span>
                       <button type="button" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
@@ -3126,130 +3270,6 @@ export default function App() {
                 )}
               </div>
             )}
-
-            {/* Profile Capsule giống ảnh mẫu */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => { setProfileMenuOpen(!profileMenuOpen); setProfileSubView('main'); }}
-                className="flex items-center gap-3 pl-1.5 pr-4 py-1.5 rounded-full bg-white/95 hover:bg-white border border-white shadow-[0_6px_22px_rgba(30,64,175,0.07)] hover:shadow-[0_10px_28px_rgba(30,64,175,0.12)] transition-all"
-              >
-                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#1A78FF] to-[#1554D1] text-white flex items-center justify-center font-bold text-base shadow-[0_4px_12px_rgba(26,120,255,0.32)] shrink-0">
-                  {currentUser.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="hidden sm:block text-left pr-1">
-                  <div className="text-[14px] font-bold text-[#0F1E3D] leading-tight whitespace-nowrap">{currentUser.name}</div>
-                  <div className="text-[12px] text-slate-500 leading-tight mt-0.5 whitespace-nowrap">Cài đặt & Cỡ chữ</div>
-                </div>
-                <Settings className="w-5 h-5 text-slate-600 shrink-0" strokeWidth={1.8} />
-              </button>
-
-              {profileMenuOpen && (
-                <div className="absolute right-0 mt-2.5 w-80 bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50">
-                  {profileSubView === 'main' && (
-                    <div className="space-y-1.5">
-                      <div className="p-3 bg-slate-50 rounded-xl flex items-center gap-3 mb-2">
-                        <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#1A78FF] to-[#1554D1] text-white flex items-center justify-center font-bold text-lg">
-                          {currentUser.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <div className="font-bold text-slate-900">{currentUser.name}</div>
-                          <div className="text-xs text-slate-500">
-                            {currentUser.role !== 'student' ? `Tài khoản: ${currentUser.username}` : `Mã HS: ${currentUser.studentCode}`}
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setProfileSubView('display')}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <span className="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center"><Type className="w-4 h-4" /></span>
-                          Hiển thị & Cỡ chữ ({fontScale}%)
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      </button>
-
-                      {currentUser.role !== 'student' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => { setProfileMenuOpen(false); setAdminDisplayName(currentUser.name); setActiveTab('admin_panel'); }}
-                            className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
-                          >
-                            <span className="flex items-center gap-2.5">
-                              <span className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center"><User className="w-4 h-4" /></span>
-                              Thông tin cá nhân & Mật khẩu
-                            </span>
-                            <ChevronRight className="w-4 h-4 text-slate-400" />
-                          </button>
-
-                          {currentUser.role === 'admin' && (
-                            <button
-                              type="button"
-                              onClick={() => { setProfileMenuOpen(false); setActiveTab('admin_panel'); }}
-                              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
-                            >
-                              <span className="flex items-center gap-2.5">
-                                <span className="w-8 h-8 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center"><KeyRound className="w-4 h-4" /></span>
-                                Danh sách API Key dự phòng
-                              </span>
-                              <ChevronRight className="w-4 h-4 text-slate-400" />
-                            </button>
-                          )}
-                        </>
-                      )}
-
-                      <div className="border-t border-slate-100 pt-1.5 mt-1.5">
-                        <button
-                          type="button"
-                          onClick={() => { setProfileMenuOpen(false); setCurrentUser(null); }}
-                          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-red-50 text-sm font-semibold text-red-600 transition"
-                        >
-                          <span className="w-8 h-8 rounded-full bg-red-100 text-red-600 flex items-center justify-center"><LogOut className="w-4 h-4" /></span>
-                          Đăng xuất
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {profileSubView === 'display' && (
-                    <div className="space-y-3 p-1">
-                      <button
-                        type="button"
-                        onClick={() => setProfileSubView('main')}
-                        className="flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-blue-600"
-                      >
-                        <ArrowLeft className="w-4 h-4" /> Cỡ chữ toàn trang web
-                      </button>
-                      <p className="text-xs text-slate-500">
-                        Tăng cỡ chữ giúp các thầy cô dễ đọc trên cả máy tính và máy tính bảng.
-                      </p>
-                      <div className="space-y-2">
-                        {[
-                          { label: 'Tiêu chuẩn (100%)', val: 100 },
-                          { label: 'To rõ dễ đọc (112%)', val: 112 },
-                          { label: 'Rất to cho người lớn tuổi (125%)', val: 125 },
-                          { label: 'Siêu lớn (138%)', val: 138 }
-                        ].map(opt => (
-                          <button
-                            key={opt.val}
-                            type="button"
-                            onClick={() => setFontScale(opt.val)}
-                            className={`w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold flex items-center justify-between border transition ${fontScale === opt.val ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
-                          >
-                            <span>{opt.label}</span>
-                            {fontScale === opt.val && <Check className="w-4 h-4 text-blue-600" />}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
           </div>
         </header>
 
