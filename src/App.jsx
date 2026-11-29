@@ -706,6 +706,8 @@ export default function App() {
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-3.5-flash-lite');
+  const [geminiAutoFallback, setGeminiAutoFallback] = useState(true);
   const [adminMsg, setAdminMsg] = useState('');
 
   // State Đơn vị / Trường
@@ -874,13 +876,16 @@ export default function App() {
             passwordHash: defaultHash,
             displayName: 'Quản trị viên Hệ thống',
             geminiApiKey: '',
-            geminiModel: 'gemini-3-flash-preview',
+            geminiModel: 'gemini-3.5-flash-lite',
+            geminiAutoFallback: true,
             updatedAt: new Date().toISOString()
           });
         } else {
           const d = adminSnap.data();
           if (d.displayName) setAdminDisplayName(d.displayName);
           if (d.geminiApiKey) setGeminiApiKey(d.geminiApiKey);
+          if (d.geminiModel) setGeminiModel(d.geminiModel);
+          if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
         }
         setAuthReady(true);
 
@@ -890,6 +895,8 @@ export default function App() {
               const d = snap.data();
               if (d.displayName) setAdminDisplayName(d.displayName);
               if (d.geminiApiKey !== undefined) setGeminiApiKey(d.geminiApiKey);
+              if (d.geminiModel) setGeminiModel(d.geminiModel);
+              if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
             }
           }),
           onSnapshot(TEACHERS_COL(), snap => setTeachers(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
@@ -1268,7 +1275,8 @@ export default function App() {
     const updates = {
       displayName: adminDisplayName.trim() || 'Quản trị viên Hệ thống',
       geminiApiKey: geminiApiKey.trim(),
-      geminiModel: 'gemini-3-flash-preview',
+      geminiModel,
+      geminiAutoFallback,
       updatedAt: new Date().toISOString()
     };
     if (newAdminUser.trim()) {
@@ -1595,90 +1603,102 @@ export default function App() {
       return;
     }
 
-    const targetModel = overrideModel || 'gemini-3-flash-preview';
+    // Chọn mô hình ưu tiên và tự dự phòng theo hạn mức thực tế, không gọi Pro (free tier = 0).
+    const primaryModel = overrideModel || geminiModel || 'gemini-3.5-flash-lite';
+    const modelPool = geminiAutoFallback
+      ? [...new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'])]
+      : [primaryModel];
+    const modelLabels = {
+      'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
+      'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite',
+      'gemini-3-flash-preview': 'Gemini 3 Flash',
+    };
     setAiProcessing(true);
     setAiPreviewList([]);
 
+    let successfulModel = null;
     let preferredKeyIdx = 0;
-    const exhaustedKeyIndices = new Set();
-
-    const isQuotaOrKeyExhaustedError = (statusCode, errMsg = '') => {
-      if (statusCode === 429 || statusCode === 403) return true;
-      const lower = String(errMsg).toLowerCase();
-      return (
-        lower.includes('quota') ||
-        lower.includes('rate limit') ||
-        lower.includes('resource_exhausted') ||
-        lower.includes('limit: 0') ||
-        lower.includes('api key not valid') ||
-        lower.includes('billing')
-      );
+    // Theo dõi cặp key/model không dùng được trong lần phân tích này.
+    const blockedCombinations = new Set();
+    const isModelUnavailable = (code, msg = '') => {
+      const t = String(msg).toLowerCase();
+      return code === 429 || code === 404 || code === 503 ||
+        t.includes('resource_exhausted') || t.includes('quota exceeded') ||
+        t.includes('rate limit') || t.includes('limit: 0') ||
+        t.includes('model is not found') || t.includes('not supported for generatecontent');
+    };
+    const friendlyGeminiError = (code, msg = '') => {
+      if (isModelUnavailable(code, msg)) return 'Mô hình đã hết hạn mức hoặc hiện không khả dụng.';
+      if (code === 401 || code === 403 || /api key not valid|permission denied/i.test(msg)) {
+        return 'API Key không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra trong Google AI Studio.';
+      }
+      if (code === 400) return 'Yêu cầu AI không hợp lệ hoặc tệp quá lớn. Hãy kiểm tra tệp và thử lại.';
+      return 'Không thể kết nối hoặc xử lý kết quả Gemini.';
     };
 
     const callSingleGeminiBatch = async (partsPayload, statusLabel) => {
       let lastError = null;
-      const orderedIndices = [];
-      for (let i = preferredKeyIdx; i < keyPool.length; i++) {
-        if (!exhaustedKeyIndices.has(i)) orderedIndices.push(i);
-      }
-      for (let i = 0; i < preferredKeyIdx; i++) {
-        if (!exhaustedKeyIndices.has(i)) orderedIndices.push(i);
-      }
-      if (orderedIndices.length === 0) {
-        for (let i = 0; i < keyPool.length; i++) orderedIndices.push(i);
-      }
-
-      for (let attempt = 0; attempt < orderedIndices.length; attempt++) {
-        const kIdx = orderedIndices[attempt];
-        const currentKey = keyPool[kIdx];
-        setAiStatusText(`${statusLabel} (Key ${kIdx + 1}/${keyPool.length})...`);
-        try {
-          const response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(currentKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ parts: partsPayload }],
-                generationConfig: {
-                  temperature: 0.15,
-                  responseMimeType: 'application/json'
-                }
-              })
-            }
-          );
-
-          if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            const msg = errData?.error?.message || `Mã lỗi HTTP ${response.status}`;
-            lastError = new Error(msg);
-            if (isQuotaOrKeyExhaustedError(response.status, msg)) {
-              exhaustedKeyIndices.add(kIdx);
-              if (attempt < orderedIndices.length - 1) {
-                setAiStatusText(`Key ${kIdx + 1} hết hạn mức, đang tự động chuyển sang Key dự phòng tiếp theo...`);
-                continue;
+      const orderedModelPool = successfulModel
+        ? [successfulModel, ...modelPool.filter(m => m !== successfulModel)]
+        : modelPool;
+      for (const model of orderedModelPool) {
+        const keyIndices = [...Array(keyPool.length).keys()];
+        keyIndices.sort((a, b) => (a === preferredKeyIdx ? -1 : b === preferredKeyIdx ? 1 : a - b));
+        for (const kIdx of keyIndices) {
+          const combo = `${model}:${kIdx}`;
+          if (blockedCombinations.has(combo)) continue;
+          setAiStatusText(`${statusLabel} — ${modelLabels[model] || model} (Key ${kIdx + 1}/${keyPool.length})`);
+          try {
+            const response = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': keyPool[kIdx] },
+                body: JSON.stringify({
+                  contents: [{ parts: partsPayload }],
+                  generationConfig: { temperature: 0.15, responseMimeType: 'application/json' }
+                })
               }
+            );
+            if (!response.ok) {
+              const errData = await response.json().catch(() => ({}));
+              const msg = errData?.error?.message || `HTTP ${response.status}`;
+              const err = new Error(friendlyGeminiError(response.status, msg));
+              lastError = err;
+              // Lỗi quota/model: thử key khác, rồi chuyển mô hình. Lỗi sai key: thử key khác.
+              if (isModelUnavailable(response.status, msg) || response.status === 401 || response.status === 403) {
+                blockedCombinations.add(combo);
+                  continue;
+              }
+              throw err;
             }
-            throw lastError;
-          }
-
-          preferredKeyIdx = kIdx;
-          const data = await response.json();
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-          return JSON.parse(cleanJson);
-        } catch (err) {
-          lastError = err;
-          if (attempt < orderedIndices.length - 1 && isQuotaOrKeyExhaustedError(0, err?.message || '')) {
-            exhaustedKeyIndices.add(kIdx);
-            continue;
-          }
-          if (attempt === orderedIndices.length - 1) {
+            const data = await response.json();
+            const rawText = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+            if (!rawText.trim()) throw new Error('Gemini chưa trả về nội dung đề; hãy thử lại hoặc chọn mô hình khác.');
+            const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+            const parsed = JSON.parse(cleanJson);
+            successfulModel = model;
+            preferredKeyIdx = kIdx;
+            return parsed;
+          } catch (err) {
+            lastError = err;
+            // Lỗi kết nối nhất thời cũng có thể thử mô hình/key khác.
+            if (/Failed to fetch|NetworkError|network request failed/i.test(err?.message || '')) {
+              blockedCombinations.add(combo);
+              continue;
+            }
             throw lastError;
           }
         }
+        if (model !== orderedModelPool[orderedModelPool.length - 1]) {
+          setAiStatusText(`Đang thử mô hình dự phòng sau ${modelLabels[model] || model}...`);
+        }
       }
-      throw lastError || new Error('Không gọi được Gemini API');
+      throw new Error(
+        geminiAutoFallback
+          ? 'Các mô hình hoặc API Key đã chọn đều hết hạn mức / không khả dụng. Hãy kiểm tra Rate limits trên Google AI Studio hoặc thử lại khi hạn mức được cấp lại.'
+          : (lastError?.message || 'Mô hình đang chọn không khả dụng. Hãy bật tự chuyển mô hình dự phòng trong Cài đặt tài khoản.')
+      );
     };
 
     try {
@@ -1911,9 +1931,7 @@ export default function App() {
     } catch (err) {
       console.error(err);
       setAiErrorMsg('Lỗi khi phân tích đề: ' + err.message);
-      if (targetModel !== 'gemini-3.1-pro-preview') {
-        setSuggestProRetry(true);
-      }
+      setSuggestProRetry(false);
     } finally {
       setAiProcessing(false);
       setAiStatusText('');
@@ -5426,16 +5444,7 @@ useEffect(() => {
                     {aiErrorMsg && (
                       <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-sm text-red-800 space-y-2.5">
                         <div>{aiErrorMsg}</div>
-                        {suggestProRetry && (
-                          <button
-                            type="button"
-                            disabled={aiProcessing}
-                            onClick={() => callGeminiExtractOrGenerate({ mode: createMode === 'ai_prompt' ? 'prompt' : 'file', overrideModel: 'gemini-3.1-pro-preview' })}
-                            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
-                          >
-                            <Sparkles className="w-4 h-4" /> Đề khó — Thử phân tích lại bằng Gemini 3.1 Pro (Chuyên sâu)
-                          </button>
-                        )}
+
                       </div>
                     )}
 
@@ -7533,6 +7542,20 @@ useEffect(() => {
                           placeholder={"Dán 1 hoặc nhiều mã AIzaSy... (mỗi dòng 1 mã để tự động chuyển dự phòng khi nhiều giáo viên dùng cùng lúc)"}
                           className="w-full px-3.5 py-2 bg-white border border-blue-200 rounded-xl outline-none text-xs font-mono"
                         />
+                        <div className="pt-3 border-t border-blue-200 space-y-2">
+                          <label htmlFor="gemini-model" className="block text-sm font-bold text-blue-900">3. Mô hình Gemini ưu tiên</label>
+                          <select id="gemini-model" value={geminiModel} onChange={e => setGeminiModel(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-blue-200 text-sm">
+                            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite — ưu tiên miễn phí</option>
+                            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite — dự phòng</option>
+                            <option value="gemini-3-flash-preview">Gemini 3 Flash — hạn mức thấp hơn</option>
+                          </select>
+                          <label className="flex items-start gap-2 text-sm text-blue-900 cursor-pointer">
+                            <input type="checkbox" checked={geminiAutoFallback} onChange={e => setGeminiAutoFallback(e.target.checked)}
+                              className="mt-1 w-4 h-4 accent-blue-600" />
+                            <span><b>Tự chuyển mô hình khi hết hạn mức</b><span className="block text-xs text-blue-700 mt-1">Thứ tự dự phòng: 3.5 Flash Lite → 3.1 Flash Lite → 3 Flash. Hệ thống cũng thử các API Key dự phòng đã lưu. Không tự bật thanh toán.</span></span>
+                          </label>
+                        </div>
                       </div>
                     )}
 
