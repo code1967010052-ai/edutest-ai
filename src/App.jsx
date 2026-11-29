@@ -28,6 +28,80 @@ import {
   LoginCardBottomWave
 } from './components/EduTestVisuals';
 
+// Helper tải PDF.js động để tách từng trang PDF thành ảnh nét cao cho AI đọc & cắt hình
+async function ensurePdfJsLib() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    script.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      resolve(window.pdfjsLib);
+    };
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+}
+
+// Chuyển tệp PDF thành mảng DataURL ảnh từng trang
+async function renderPdfToPageDataUrls(file, maxPages = 12, scale = 1.65) {
+  const pdfjsLib = await ensurePdfJsLib();
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const count = Math.min(pdf.numPages, maxPages);
+  const pages = [];
+  for (let i = 1; i <= count; i++) {
+    const page = await pdf.getPage(i);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    pages.push(canvas.toDataURL('image/jpeg', 0.85));
+  }
+  return pages;
+}
+
+// Cắt vùng ảnh theo tọa độ chuẩn hóa [ymin, xmin, ymax, xmax] (thang 0..1000) từ Gemini
+function cropRegionFromDataUrl(pageDataUrl, box) {
+  return new Promise((resolve) => {
+    if (!pageDataUrl || !Array.isArray(box) || box.length !== 4) {
+      resolve('');
+      return;
+    }
+    const [ymin, xmin, ymax, xmax] = box.map(Number);
+    if (isNaN(ymin) || isNaN(xmin) || isNaN(ymax) || isNaN(xmax) || ymax <= ymin || xmax <= xmin) {
+      resolve('');
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const pad = 12;
+      const sx = Math.max(0, Math.floor((xmin / 1000) * img.width) - pad);
+      const sy = Math.max(0, Math.floor((ymin / 1000) * img.height) - pad);
+      const sw = Math.min(img.width - sx, Math.ceil(((xmax - xmin) / 1000) * img.width) + pad * 2);
+      const sh = Math.min(img.height - sy, Math.ceil(((ymax - ymin) / 1000) * img.height) + pad * 2);
+      if (sw < 15 || sh < 15) {
+        resolve('');
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = sw;
+      canvas.height = sh;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, sw, sh);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      resolve(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => resolve('');
+    img.src = pageDataUrl;
+  });
+}
+
 // Helper tải SheetJS động nếu chưa có để xuất file .xlsx chuẩn
 async function ensureXlsxLib() {
   if (window.XLSX) return window.XLSX;
@@ -667,11 +741,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (workspaces.length > 0 && !selectedWorkspaceId) {
-      setSelectedWorkspaceId(workspaces[0].id);
-      setClassWorkspaceId(workspaces[0].id);
+    if (!currentUser || currentUser.role === 'student') return;
+    if (visibleWorkspaces.length === 0) {
+      setSelectedWorkspaceId('');
+      setClassWorkspaceId('');
+      return;
     }
-  }, [workspaces, selectedWorkspaceId]);
+    if (!selectedWorkspaceId || !visibleWorkspaces.some(w => w.id === selectedWorkspaceId)) {
+      setSelectedWorkspaceId(visibleWorkspaces[0].id);
+      setClassWorkspaceId(visibleWorkspaces[0].id);
+    }
+  }, [visibleWorkspaces, selectedWorkspaceId, currentUser]);
 
   useEffect(() => {
     if (!takingAssignment || timeLeft <= 0 || previewResultData || receiptCode) return;
@@ -1056,13 +1136,22 @@ export default function App() {
 
   const handleCreateWorkspace = async (e) => {
     e.preventDefault();
-    if (!wsName.trim()) return;
+    if (!wsName.trim() || !currentUser) return;
     const ref = await addDoc(WORKSPACES_COL(), {
       name: wsName.trim(),
       type: wsType,
       code: 'WS-' + Math.random().toString(36).substring(2, 7).toUpperCase(),
+      createdBy: currentUser.id,
+      ownerName: currentUser.name,
       createdAt: new Date().toISOString()
     });
+    if (currentUser.role !== 'admin') {
+      const nextIds = Array.from(new Set([...(currentUser.workspaceIds || []), ref.id]));
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teachers', currentUser.id), {
+        workspaceIds: nextIds
+      }).catch(() => {});
+      setCurrentUser(prev => ({ ...prev, workspaceIds: nextIds }));
+    }
     setSelectedWorkspaceId(ref.id);
     setClassWorkspaceId(ref.id);
     setWsName('');
@@ -1300,6 +1389,8 @@ export default function App() {
     return raw.split(/[\n,;]+/).map(k => k.trim()).filter(Boolean);
   };
 
+  const [aiCropFullQuestion, setAiCropFullQuestion] = useState(false);
+
   const callGeminiExtractOrGenerate = async ({ mode, overrideModel = '' }) => {
     setAiErrorMsg('');
     setSuggestProRetry(false);
@@ -1313,105 +1404,20 @@ export default function App() {
     setAiProcessing(true);
     setAiPreviewList([]);
 
-    try {
-      const systemInstruction = [
-        'Bạn là chuyên gia khảo thí giáo dục EduTest AI. Nhiệm vụ của bạn là trích xuất hoặc tạo bộ câu hỏi kiểm tra chuẩn xác và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong markdown, không thêm lời giải thích ngoài JSON).',
-        'Hệ thống hỗ trợ 4 loại câu hỏi ("type"):',
-        '1. "mcq": Trắc nghiệm 4 lựa chọn A/B/C/D (kể cả câu phát âm có thẻ <u>...</u> gạch chân, câu ngữ pháp, và câu đọc hiểu điền từ theo đoạn văn). Nếu thuộc đoạn văn đọc hiểu chung, điền đoạn văn vào trường "passage" ở câu đầu tiên của nhóm đó.',
-        '2. "error_correction": Tìm và sửa lỗi sai. KHÔNG cần viết chữ A, B, C vào câu hỏi; chỉ cần bọc các từ/cụm từ xét lỗi trong thẻ <u>...</u>. Đặt chính xác từ/cụm từ gạch chân bị sai vào trường "answer", và từ sửa đúng vào trường "correctionText".',
-        '3. "short": Điền từ vào đoạn văn, chia động từ, cho dạng đúng của từ, hoặc viết lại câu có đáp án ngắn. Nếu câu viết lại đã cho sẵn đầu câu gợi ý, đặt phần đầu gợi ý vào "prefixText" và phần học sinh cần viết tiếp vào "answer".',
-        '4. "essay": Tự luận mở (Toán giải bài, viết đoạn văn).',
-        'Cấu trúc JSON bắt buộc:',
-        '{',
-        '  "suggestedTitle": "Tên đề gợi ý",',
-        '  "questions": [',
-        '    {',
-        '      "type": "mcq" | "error_correction" | "short" | "essay",',
-        '      "passage": "Đoạn văn chung ở câu đầu nhóm, nếu không có để chuỗi rỗng",',
-        '      "prompt": "Nội dung câu hỏi (giữ nguyên thẻ <u>...</u>)",',
-        '      "prefixText": "Đầu câu gợi ý sẵn nếu có",',
-        '      "options": ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],',
-        '      "answer": "Với mcq: chuỗi 0, 1, 2, hoặc 3. Với error_correction: từ gạch chân bị sai. Với short: đáp án đúng.",',
-        '      "correctionText": "Từ sửa đúng nếu là error_correction",',
-        '      "explanation": "Lời giải thích ngắn gọn",',
-        '      "selected": true',
-        '    }',
-        '  ]',
-        '}'
-      ].join('\n');
-
-      const parts = [];
-
-      if (mode === 'file') {
-        if (!uploadedFile && !rawPasteText.trim()) {
-          setAiErrorMsg('Vui lòng chọn tệp Word (.docx), PDF, Ảnh đề thi hoặc dán nội dung đề vào ô bên dưới.');
-          setAiProcessing(false);
-          return;
-        }
-
-        if (uploadedFile) {
-          const fileName = uploadedFile.name.toLowerCase();
-          if (fileName.endsWith('.docx')) {
-            setAiStatusText('Đang đọc cấu trúc & định dạng gạch chân trong tệp Word...');
-            const arrayBuffer = await uploadedFile.arrayBuffer();
-            const htmlResult = await mammoth.convertToHtml({ arrayBuffer });
-            parts.push({
-              text: systemInstruction + '\n\nHãy nhận diện toàn bộ câu hỏi, giữ nguyên thẻ <u>...</u> gạch chân và đối chiếu đáp án từ nội dung HTML của file Word dưới đây:\n\n' + htmlResult.value
-            });
-          } else if (fileName.endsWith('.pdf') || uploadedFile.type.startsWith('image/')) {
-            setAiStatusText('Đang tải tệp PDF/Ảnh lên Gemini AI...');
-            const base64Data = await fileToBase64(uploadedFile);
-            parts.push({ text: systemInstruction + '\n\nHãy đọc toàn bộ tệp đề thi đính kèm, trích xuất chính xác từng câu hỏi và đáp án.' });
-            parts.push({
-              inlineData: {
-                mimeType: uploadedFile.type || (fileName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
-                data: base64Data
-              }
-            });
-          } else {
-            const textContent = await uploadedFile.text();
-            parts.push({
-              text: systemInstruction + '\n\nTrích xuất câu hỏi và đáp án từ nội dung sau:\n\n' + textContent
-            });
-          }
-        } else if (rawPasteText.trim()) {
-          setAiStatusText('Gemini AI đang phân tích văn bản đề thi...');
-          parts.push({
-            text: systemInstruction + '\n\nHãy tách toàn bộ câu hỏi và xác định đáp án đúng từ đoạn văn bản đề thi sau:\n\n' + rawPasteText.trim()
-          });
-        }
-      } else if (mode === 'prompt') {
-        if (!aiPrompt.trim()) {
-          setAiErrorMsg('Vui lòng nhập chủ đề hoặc ma trận yêu cầu tạo đề.');
-          setAiProcessing(false);
-          return;
-        }
-        setAiStatusText(`AI đang soạn ${aiNumQuestions} câu hỏi...`);
-        parts.push({
-          text: `${systemInstruction}\n\nHãy tạo mới một đề kiểm tra môn ${examSubject} gồm ${aiNumQuestions} câu hỏi theo yêu cầu sau: "${aiPrompt.trim()}".`
-        });
-      }
-
+    const callSingleGeminiBatch = async (partsPayload, statusLabel) => {
       let lastError = null;
-      let parsed = null;
-
       for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
         const currentKey = keyPool[kIdx];
-        setAiStatusText(
-          targetModel === 'gemini-3.1-pro-preview'
-            ? `Đang dùng Gemini 3.1 Pro (Chuyên sâu) phân tích đề khó...`
-            : `Đang dùng Gemini 3 Flash phân tích đề (Key ${kIdx + 1}/${keyPool.length})...`
-        );
-
+        setAiStatusText(`${statusLabel} (Key ${kIdx + 1}/${keyPool.length})...`);
         const response = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(currentKey)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              contents: [{ parts }],
+              contents: [{ parts: partsPayload }],
               generationConfig: {
-                temperature: 0.2,
+                temperature: 0.15,
                 responseMimeType: 'application/json'
               }
             })
@@ -1430,44 +1436,170 @@ export default function App() {
         const data = await response.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-        parsed = JSON.parse(cleanJson);
-        break;
+        return JSON.parse(cleanJson);
+      }
+      throw lastError || new Error('Không gọi được Gemini API');
+    };
+
+    try {
+      const systemInstruction = [
+        'Bạn là chuyên gia khảo thí EduTest AI. Nhiệm vụ của bạn là trích xuất hoặc tạo bộ câu hỏi kiểm tra chuẩn xác, giải tìm đáp án đúng và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc markdown).',
+        'Hệ thống hỗ trợ 4 loại câu hỏi ("type"):',
+        '1. "mcq": Trắc nghiệm 4 lựa chọn A/B/C/D (kể cả câu phát âm có thẻ <u>...</u> gạch chân). Nếu thuộc đoạn văn đọc hiểu chung, điền đoạn văn vào "passage".',
+        '2. "error_correction": Tìm & sửa lỗi sai (bọc từ gạch chân trong <u>...</u>, "answer" là từ sai, "correctionText" là từ sửa đúng).',
+        '3. "short": Điền từ / Trả lời ngắn / Trắc nghiệm trả lời ngắn.',
+        '4. "essay": Tự luận mở hoặc câu trắc nghiệm Đúng/Sai nhiều ý a, b, c, d.',
+        'QUAN TRỌNG VỀ TỰ ĐỘNG CẮT ẢNH ĐỀ:',
+        aiCropFullQuestion
+          ? '- Người dùng chọn CẮT TOÀN BỘ TỪNG CÂU THÀNH ẢNH: Với mỗi câu hỏi trên ảnh trang đề, hãy trả về tọa độ khung bao trọn toàn bộ câu hỏi đó trong "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000).'
+          : '- Nếu câu hỏi có kèm HÌNH VẼ, ĐỒ THỊ, BẢNG BIẾN THIÊN hoặc BẢNG SỐ LIỆU minh họa trên trang ảnh, hãy trả về chính xác tọa độ khung bao quanh phần hình/bảng đó trong trường "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000). Nếu câu chỉ có chữ thuần túy thì để "imageBox": null.',
+        '- Hãy tự giải và điền đáp án chính xác nhất vào trường "answer" (với mcq là chuỗi "0", "1", "2" hoặc "3").',
+        'Cấu trúc JSON bắt buộc:',
+        '{',
+        '  "suggestedTitle": "Tên đề gợi ý",',
+        '  "questions": [',
+        '    {',
+        '      "type": "mcq" | "error_correction" | "short" | "essay",',
+        '      "passage": "",',
+        '      "prompt": "Nội dung câu hỏi đầy đủ",',
+        '      "prefixText": "",',
+        '      "options": ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],',
+        '      "answer": "0",',
+        '      "correctionText": "",',
+        '      "imageBox": [120, 450, 380, 920],',
+        '      "explanation": "Lời giải ngắn gọn",',
+        '      "selected": true',
+        '    }',
+        '  ]',
+        '}'
+      ].join('\n');
+
+      let allExtracted = [];
+      let detectedTitle = '';
+
+      if (mode === 'file') {
+        if (!uploadedFile && !rawPasteText.trim()) {
+          setAiErrorMsg('Vui lòng chọn tệp Word (.docx), PDF, Ảnh đề thi hoặc dán nội dung đề vào ô bên dưới.');
+          setAiProcessing(false);
+          return;
+        }
+
+        if (uploadedFile) {
+          const fileName = uploadedFile.name.toLowerCase();
+          if (fileName.endsWith('.docx')) {
+            setAiStatusText('Đang đọc cấu trúc & định dạng trong tệp Word...');
+            const arrayBuffer = await uploadedFile.arrayBuffer();
+            const htmlResult = await mammoth.convertToHtml({ arrayBuffer });
+            const parsed = await callSingleGeminiBatch(
+              [{ text: systemInstruction + '\n\nTrích xuất câu hỏi, giữ nguyên <u>...</u> và giải đáp án từ nội dung Word sau:\n\n' + htmlResult.value }],
+              'Đang phân tích đề Word'
+            );
+            detectedTitle = parsed?.suggestedTitle || '';
+            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+          } else if (fileName.endsWith('.pdf')) {
+            setAiStatusText('Đang tách từng trang PDF thành ảnh nét cao để AI đọc & cắt hình...');
+            const pageDataUrls = await renderPdfToPageDataUrls(uploadedFile, 12, 1.65);
+            for (let pIdx = 0; pIdx < pageDataUrls.length; pIdx++) {
+              const pageUrl = pageDataUrls[pIdx];
+              const base64Page = pageUrl.split(',')[1];
+              const parsedPage = await callSingleGeminiBatch(
+                [
+                  { text: systemInstruction + `\n\nĐây là TRANG ${pIdx + 1}/${pageDataUrls.length} của đề thi. Hãy bóc tách tất cả câu hỏi trọn vẹn có trên trang này, giải tìm đáp án đúng và trả về tọa độ imageBox của hình vẽ/bảng biểu (nếu có).` },
+                  { inlineData: { mimeType: 'image/jpeg', data: base64Page } }
+                ],
+                `Đang đọc & cắt hình Trang ${pIdx + 1}/${pageDataUrls.length}`
+              );
+              if (!detectedTitle && parsedPage?.suggestedTitle) {
+                detectedTitle = parsedPage.suggestedTitle;
+              }
+              const pageQs = (parsedPage?.questions || []).map(q => ({ ...q, _pageImg: pageUrl }));
+              allExtracted.push(...pageQs);
+            }
+          } else if (uploadedFile.type.startsWith('image/')) {
+            setAiStatusText('Đang tải ảnh đề thi lên Gemini AI...');
+            const imgDataUrl = await compressImageToDataUrl(uploadedFile, 1400, 0.85);
+            const base64Data = imgDataUrl.split(',')[1];
+            const parsed = await callSingleGeminiBatch(
+              [
+                { text: systemInstruction + '\n\nHãy đọc toàn bộ ảnh đề thi đính kèm, trích xuất câu hỏi, giải đáp án và trả về tọa độ imageBox của hình vẽ.' },
+                { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
+              ],
+              'Đang phân tích & cắt hình từ ảnh đề'
+            );
+            detectedTitle = parsed?.suggestedTitle || '';
+            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: imgDataUrl }));
+          } else {
+            const textContent = await uploadedFile.text();
+            const parsed = await callSingleGeminiBatch(
+              [{ text: systemInstruction + '\n\nTrích xuất câu hỏi và giải đáp án từ nội dung sau:\n\n' + textContent }],
+              'Đang phân tích văn bản đề'
+            );
+            detectedTitle = parsed?.suggestedTitle || '';
+            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+          }
+        } else if (rawPasteText.trim()) {
+          const parsed = await callSingleGeminiBatch(
+            [{ text: systemInstruction + '\n\nHãy tách toàn bộ câu hỏi và xác định đáp án đúng từ đoạn văn bản đề thi sau:\n\n' + rawPasteText.trim() }],
+            'Đang phân tích văn bản đề'
+          );
+          detectedTitle = parsed?.suggestedTitle || '';
+          allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+        }
+      } else if (mode === 'prompt') {
+        if (!aiPrompt.trim()) {
+          setAiErrorMsg('Vui lòng nhập chủ đề hoặc ma trận yêu cầu tạo đề.');
+          setAiProcessing(false);
+          return;
+        }
+        const parsed = await callSingleGeminiBatch(
+          [{ text: `${systemInstruction}\n\nHãy tạo mới một đề kiểm tra môn ${examSubject} (${examGrade}) gồm ${aiNumQuestions} câu hỏi theo yêu cầu sau: "${aiPrompt.trim()}".` }],
+          `AI đang soạn ${aiNumQuestions} câu hỏi`
+        );
+        detectedTitle = parsed?.suggestedTitle || '';
+        allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
       }
 
-      if (!parsed || !parsed.questions || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-        throw new Error('Gemini 3 Flash chưa nhận diện được cấu trúc câu hỏi trong tài liệu này.');
+      if (!allExtracted || allExtracted.length === 0) {
+        throw new Error('AI chưa nhận diện được cấu trúc câu hỏi trong tài liệu này.');
       }
 
-      if (!examTitle.trim() && parsed.suggestedTitle) {
-        setExamTitle(parsed.suggestedTitle);
+      if (!examTitle.trim() && detectedTitle) {
+        setExamTitle(detectedTitle);
       }
 
+      setAiStatusText('Đang tự động cắt ảnh hình vẽ & gắn đáp án vào từng câu...');
       const validTypes = ['mcq', 'error_correction', 'short', 'essay'];
-      const formatted = parsed.questions.map((q, idx) => {
-        const mappedType = q.type === 'word_bank' ? 'short' : (validTypes.includes(q.type) ? q.type : 'mcq');
-        return {
-          id: 'q_ai_' + Date.now() + '_' + idx,
-          type: mappedType,
-          passage: q.passage || '',
-          prompt: q.prompt || '',
-          imageUrl: '',
-          mediaUrl: '',
-          maxPlays: 0,
-          prefixText: q.prefixText || '',
-          options: mappedType === 'mcq'
-            ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', ''])
-            : [],
-          answer: q.answer !== undefined ? String(q.answer) : (mappedType === 'mcq' ? '0' : ''),
-          correctionText: q.correctionText || '',
-          explanation: q.explanation || '',
-          selected: true
-        };
-      });
+      const formatted = await Promise.all(
+        allExtracted.map(async (q, idx) => {
+          const mappedType = q.type === 'word_bank' ? 'short' : (validTypes.includes(q.type) ? q.type : 'mcq');
+          let croppedImg = '';
+          if (q._pageImg && Array.isArray(q.imageBox) && q.imageBox.length === 4) {
+            croppedImg = await cropRegionFromDataUrl(q._pageImg, q.imageBox);
+          }
+          return {
+            id: 'q_ai_' + Date.now() + '_' + idx,
+            type: mappedType,
+            passage: q.passage || '',
+            prompt: q.prompt || '',
+            imageUrl: croppedImg,
+            mediaUrl: '',
+            maxPlays: 0,
+            prefixText: q.prefixText || '',
+            options: mappedType === 'mcq'
+              ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', ''])
+              : [],
+            answer: q.answer !== undefined ? String(q.answer) : (mappedType === 'mcq' ? '0' : ''),
+            correctionText: q.correctionText || '',
+            explanation: q.explanation || '',
+            selected: true
+          };
+        })
+      );
 
       setAiPreviewList(formatted);
     } catch (err) {
       console.error(err);
-      setAiErrorMsg('Chưa phân tích trọn vẹn với Gemini 3 Flash: ' + err.message);
+      setAiErrorMsg('Lỗi khi phân tích đề: ' + err.message);
       if (targetModel !== 'gemini-3.1-pro-preview') {
         setSuggestProRetry(true);
       }
@@ -1962,14 +2094,16 @@ export default function App() {
     setTimeout(() => setCopiedLinkMsg(''), 2500);
   };
 
-  // Danh sách đơn vị hiển thị (Admin thấy hết, Giáo viên thấy các đơn vị mình thuộc về)
+  // Phân tách rõ ràng Đơn vị của từng tài khoản (Giáo viên tạo đơn vị riêng chỉ mình thấy; Admin tạo đơn vị không bị lẫn sang giáo viên trừ khi phân công)
   const visibleWorkspaces = useMemo(() => {
-    if (!currentUser || currentUser.role === 'admin') return workspaces;
-    if (currentUser.workspaceIds && currentUser.workspaceIds.length > 0) {
-      return workspaces.filter(w => currentUser.workspaceIds.includes(w.id));
+    if (!currentUser) return [];
+    if (currentUser.role === 'admin') {
+      return workspaces.filter(w => !w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root');
     }
-    return workspaces;
-  }, [workspaces, currentUser]);
+    const liveTeacher = teachers.find(t => t.id === currentUser.id);
+    const allowedIds = liveTeacher?.workspaceIds || currentUser.workspaceIds || [];
+    return workspaces.filter(w => w.createdBy === currentUser.id || allowedIds.includes(w.id));
+  }, [workspaces, teachers, currentUser]);
 
   const currentWorkspace = useMemo(() => visibleWorkspaces.find(w => w.id === selectedWorkspaceId) || visibleWorkspaces[0], [visibleWorkspaces, selectedWorkspaceId]);
   const filteredWorkspaces = useMemo(() => {
@@ -4781,6 +4915,16 @@ export default function App() {
                           />
                         </div>
 
+                        <label className="flex items-center gap-2.5 p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={aiCropFullQuestion}
+                            onChange={e => setAiCropFullQuestion(e.target.checked)}
+                            className="w-4 h-4 text-blue-600 rounded"
+                          />
+                          <span>Tự động cắt toàn bộ từng câu hỏi thành ảnh nét cao (Khuyên dùng cho đề Toán/Lý/Hóa nhiều công thức & hình vẽ)</span>
+                        </label>
+
                         <button
                           type="button"
                           disabled={aiProcessing}
@@ -6720,7 +6864,7 @@ export default function App() {
                           username: uname,
                           passwordHash: passHash,
                           staffRole: newStaffRole,
-                          workspaceIds: newStaffWsIds.length > 0 ? newStaffWsIds : workspaces.map(w => w.id),
+                          workspaceIds: newStaffWsIds,
                           createdAt: new Date().toISOString()
                         });
                         setNewStaffFullName('');
