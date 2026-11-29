@@ -506,7 +506,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(() => readSavedSessionUser());
 
   const updateCurrentUserSession = (nextUserOrUpdater) => {
-    updateCurrentUserSession(prev => {
+    setCurrentUser(prev => {
       const resolved = typeof nextUserOrUpdater === 'function' ? nextUserOrUpdater(prev) : nextUserOrUpdater;
       writeSavedSessionUser(resolved);
       return resolved;
