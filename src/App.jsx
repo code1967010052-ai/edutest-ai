@@ -316,8 +316,27 @@ function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleI
   if (shuffleMode === 'none') {
     return rawQs.map(q => ({ ...q }));
   }
+  // Không tách các ý thuộc cùng câu lớn khi đảo thứ tự đề.
+  const groups = [];
+  for (let i = 0; i < rawQs.length; i++) {
+    const q = rawQs[i];
+    if (q.groupId && groups.length && groups[groups.length - 1][0].groupId === q.groupId) {
+      groups[groups.length - 1].push(q);
+    } else {
+      groups.push([q]);
+    }
+  }
   if (shuffleMode === 'all') {
-    return shuffleArray(rawQs).map(cloneWithShuffledOptions);
+    return shuffleArray(groups).flatMap(group => group.map(cloneWithShuffledOptions));
+  }
+  if (shuffleMode === 'selected' && rawQs.some(q => q.groupId)) {
+    // Đảo các câu đơn lẻ đã chọn; nhóm nhiều ý giữ nguyên thứ tự và đề dẫn.
+    const targetSet = new Set(selectedShuffleIds || []);
+    const eligible = groups.map((g, idx) => g.length === 1 && !g[0].groupId && targetSet.has(g[0].id) ? idx : -1).filter(i => i >= 0);
+    const picked = shuffleArray(eligible.map(i => cloneWithShuffledOptions(groups[i][0])));
+    const result = groups.map(g => g.map(q => ({ ...q })));
+    eligible.forEach((i, pos) => { result[i] = [picked[pos]]; });
+    return result.flat();
   }
   if (shuffleMode === 'selected') {
     const targetSet = new Set(selectedShuffleIds || []);
@@ -395,7 +414,22 @@ const QUESTION_TYPE_LABELS = {
   mcq: 'Trắc nghiệm (A/B/C/D)',
   error_correction: 'Tìm & Sửa lỗi sai',
   short: 'Điền từ / Trả lời ngắn',
-  essay: 'Tự luận / Nộp ảnh bài làm'
+  essay: 'Tự luận / Nộp ảnh bài làm',
+  true_false: 'Đúng / Sai (True / False)'
+};
+
+const isEnglishExam = (subject) => /(?:tiếng\s*anh|english|ielts)/i.test(subject || '');
+const makeTfStatements = () => [
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'T', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'F', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'T', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'F', imageUrl: '' }
+];
+const tfAnswerLabel = (value, english = true) => value === 'T' ? (english ? 'True' : 'Đúng') : value === 'F' ? (english ? 'False' : 'Sai') : '—';
+const tfAnswerProgress = (question, value) => {
+  const statements = Array.isArray(question.statements) ? question.statements : [];
+  const selected = value && typeof value === 'object' ? value : {};
+  return statements.length > 0 && statements.every(st => selected[st.id] === 'T' || selected[st.id] === 'F');
 };
 
 const MATH_SYMBOLS = [
@@ -1366,6 +1400,8 @@ export default function App() {
     options: type === 'mcq' ? ['', '', '', ''] : [],
     optionImages: type === 'mcq' ? ['', '', '', ''] : [],
     answer: type === 'mcq' ? '0' : '',
+    statements: type === 'true_false' ? makeTfStatements() : [],
+    groupId: '', groupTitle: '', groupStem: '',
     correctionText: '',
     explanation: '',
     points: 1
@@ -1377,6 +1413,24 @@ export default function App() {
     copy.splice(index, 0, newQ);
     setQuestions(recalcScores(copy, Number(examTotalScore) || 10));
     setInsertPickerAt(null);
+  };
+
+  // Nhóm câu: từng ý vẫn là một câu độc lập để giữ nguyên cách nộp và chấm điểm.
+  const createQuestionGroup = (idx) => {
+    const copy = questions.map(q => ({ ...q }));
+    const groupId = 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    copy[idx] = { ...copy[idx], groupId, groupTitle: 'Câu I', groupStem: '' };
+    setQuestions(copy);
+  };
+  const addGroupPart = (idx) => {
+    const source = questions[idx];
+    if (!source?.groupId) return;
+    let last = idx;
+    while (last + 1 < questions.length && questions[last + 1].groupId === source.groupId) last++;
+    const newPart = { ...buildNewQuestion('essay'), groupId: source.groupId, groupTitle: '', groupStem: '' };
+    const copy = [...questions];
+    copy.splice(last + 1, 0, newPart);
+    setQuestions(recalcScores(copy, Number(examTotalScore) || 10));
   };
 
   const handleChangeQuestionType = (idx, newType) => {
@@ -1392,6 +1446,7 @@ export default function App() {
         ? (Array.isArray(old.optionImages) ? old.optionImages : ['', '', '', ''])
         : [],
       answer: newType === 'mcq' ? '0' : (old.type === 'mcq' ? '' : old.answer),
+      statements: newType === 'true_false' ? (old.statements?.length ? old.statements : makeTfStatements()) : (old.statements || []),
       correctionText: newType === 'error_correction' ? (old.correctionText || '') : ''
     };
     setQuestions(copy);
@@ -1560,11 +1615,13 @@ export default function App() {
     try {
       const systemInstruction = [
         'Bạn là chuyên gia khảo thí EduTest AI. Nhiệm vụ của bạn là trích xuất hoặc tạo bộ câu hỏi kiểm tra chuẩn xác, giải tìm đáp án đúng và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc markdown).',
-        'Hệ thống hỗ trợ 4 loại câu hỏi ("type"):',
+        'Hệ thống hỗ trợ 5 loại câu hỏi ("type"):',
         '1. "mcq": Trắc nghiệm 4 lựa chọn A/B/C/D (kể cả câu phát âm có thẻ <u>...</u> gạch chân). Nếu thuộc đoạn văn đọc hiểu chung, điền đoạn văn vào "passage".',
         '2. "error_correction": Tìm & sửa lỗi sai (bọc từ gạch chân trong <u>...</u>, "answer" là từ sai, "correctionText" là từ sửa đúng).',
         '3. "short": Điền từ / Trả lời ngắn / Trắc nghiệm trả lời ngắn.',
-        '4. "essay": Tự luận mở hoặc câu trắc nghiệm Đúng/Sai nhiều ý a, b, c, d.',
+        '4. "essay": Tự luận mở, trình bày lời giải.',
+        '5. "true_false": Một câu gồm nhiều nhận định True/False hoặc Đúng/Sai. Trả về statements: [{"text":"...","answer":"T" hoặc "F"}]. Không biến dạng này thành essay.',
+        'Câu lớn nhiều ý: bổ sung groupTitle (ví dụ Câu I) và groupStem (đề dẫn chung). Các ý nhỏ có cùng groupTitle; không được đánh mất phần đề dẫn.',
         'QUAN TRỌNG VỀ TỌA ĐỘ CẮT ẢNH ĐỀ: Nếu câu trắc nghiệm có A/B/C/D dưới dạng ảnh, phải trả về optionBoxes là mảng 4 khung theo thứ tự A,B,C,D. Mỗi khung [ymin,xmin,ymax,xmax] trên thang 0..1000, hoặc null nếu không có ảnh/trang gốc. Giữ đúng các ký hiệu, hình và công thức nguyên bản.',
         'QUAN TRỌNG VỀ TỰ ĐỘNG CẮT ẢNH ĐỀ:',
         aiCropFullQuestion
@@ -1576,7 +1633,8 @@ export default function App() {
         '  "suggestedTitle": "Tên đề gợi ý",',
         '  "questions": [',
         '    {',
-        '      "type": "mcq" | "error_correction" | "short" | "essay",',
+        '      "type": "mcq" | "error_correction" | "short" | "essay" | "true_false",',
+        '      "groupTitle": "", "groupStem": "", "statements": [],',
         '      "passage": "",',
         '      "prompt": "Nội dung câu hỏi đầy đủ",',
         '      "prefixText": "",',
@@ -1686,7 +1744,7 @@ export default function App() {
       }
 
       setAiStatusText('Đang tự động cắt ảnh hình vẽ & gắn đáp án vào từng câu...');
-      const validTypes = ['mcq', 'error_correction', 'short', 'essay'];
+      const validTypes = ['mcq', 'error_correction', 'short', 'essay', 'true_false'];
       const formatted = await Promise.all(
         allExtracted.map(async (q, idx) => {
           const mappedType = q.type === 'word_bank' ? 'short' : (validTypes.includes(q.type) ? q.type : 'mcq');
@@ -1710,6 +1768,9 @@ export default function App() {
             mediaUrl: '',
             maxPlays: 0,
             prefixText: q.prefixText || '',
+            groupTitle: q.groupTitle || '', groupStem: q.groupStem || '',
+            groupId: q.groupTitle ? 'ai_group_' + String(q.groupTitle).trim().toLowerCase().replace(/\s+/g, '_') : '',
+            statements: mappedType === 'true_false' ? (Array.isArray(q.statements) ? q.statements.map((st,si)=>({ id:'tf_ai_'+idx+'_'+si, text:st.text||'', answer: String(st.answer||'T').toUpperCase().startsWith('F') ? 'F' : 'T', imageUrl:'' })) : makeTfStatements()) : [],
             options: mappedType === 'mcq'
               ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', ''])
               : [],
@@ -1995,6 +2056,14 @@ export default function App() {
 
       if (q.type === 'essay') {
         hasEssay = true;
+      } else if (q.type === 'true_false') {
+        const statements = Array.isArray(q.statements) ? q.statements : [];
+        const values = rawAns && typeof rawAns === 'object' ? rawAns : {};
+        const matches = statements.filter(st => (values[st.id] === 'T' || values[st.id] === 'F') && values[st.id] === st.answer).length;
+        earned = statements.length ? Math.round(pts * matches / statements.length * 100) / 100 : 0;
+        isCorrect = statements.length > 0 && matches === statements.length;
+        autoScore += earned;
+        if (isCorrect) correctCount++; else wrongCount++;
       } else if (q.type === 'mcq') {
         if (String(rawAns ?? '') === String(q.answer)) {
           isCorrect = true;
@@ -2932,6 +3001,7 @@ useEffect(() => {
     const answeredCount = qs.filter(q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
+      if (q.type === 'true_false') return tfAnswerProgress(q, val);
       if (q.type === 'error_correction') return val && (val.choice || val.fix);
       return (val ?? '').toString().trim() !== '' || Boolean(img);
     }).length;
@@ -2971,7 +3041,7 @@ useEffect(() => {
                     <div className="text-xs space-y-1">
                       <div>
                         <strong>Bạn chọn/nhập:</strong>{' '}
-                        {q.type === 'mcq'
+                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? (userVal !== undefined ? `${String.fromCharCode(65 + Number(userVal))}. ${q.options[Number(userVal)] || ''}` : '(Bỏ trống)')
                           : q.type === 'error_correction'
                           ? `${userVal?.choice || '(Chưa chọn từ)'} → ${userVal?.fix || '(Chưa sửa)'}`
@@ -2979,7 +3049,7 @@ useEffect(() => {
                       </div>
                       <div className="text-emerald-700">
                         <strong>Đáp án chuẩn:</strong>{' '}
-                        {q.type === 'mcq'
+                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                           : q.type === 'error_correction'
                           ? `${q.answer} → ${q.correctionText}`
@@ -3157,7 +3227,7 @@ useEffect(() => {
             {qs.map((q, idx) => {
               const val = studentAnswers[q.id];
               const img = studentAnswerImages[q.id];
-              const hasAns = q.type === 'error_correction'
+              const hasAns = q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
                 ? Boolean(val && (val.choice || val.fix))
                 : ((val ?? '').toString().trim() !== '' || Boolean(img));
               const isFlagged = flaggedQs[q.id];
@@ -3189,6 +3259,17 @@ useEffect(() => {
 
                 return (
                   <React.Fragment key={q.id}>
+                    {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
+                      const related = qs.filter(part => part.groupId === q.groupId);
+                      const title = q.groupTitle || 'Nhóm câu hỏi';
+                      const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
+                      return (
+                        <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-4 space-y-2">
+                          <div className="font-extrabold text-blue-800">{title} · {related.length} ý · {Number(total.toFixed(2))} điểm</div>
+                          {q.groupStem && <div className="whitespace-pre-wrap text-sm text-slate-800">{q.groupStem}</div>}
+                        </div>
+                      );
+                    })()}
                     {q.passage && (
                       <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 md:p-5 space-y-2 shadow-sm">
                         <div className="text-xs font-bold uppercase tracking-wider text-blue-700">Đoạn văn / Ngữ liệu đọc hiểu</div>
@@ -3199,7 +3280,7 @@ useEffect(() => {
                     <div id={`q-card-${idx}`} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">Câu {idx + 1}</span>
+                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${idx + 1}`}</span>
                           <span className="text-xs text-slate-500">({q.points} điểm)</span>
                         </div>
                         <button
@@ -3256,6 +3337,27 @@ useEffect(() => {
                       {q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
                           <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="max-h-80 object-contain rounded-lg" />
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && (
+                        <div className="space-y-3">
+                          {q.prompt && <div className="whitespace-pre-wrap text-slate-800 font-medium">{q.prompt}</div>}
+                          {(q.statements || []).map((st, si) => (
+                            <div key={st.id} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 space-y-2">
+                              <div className="text-sm text-slate-800"><strong>{si + 1}.</strong> {st.text}</div>
+                              {st.imageUrl && <img src={st.imageUrl} alt={`Nhận định ${si + 1}`} className="max-h-44 max-w-full object-contain rounded" />}
+                              <div className="flex gap-4">
+                                {['T','F'].map(val => (
+                                  <label key={val} className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                                    <input type="radio" name={`${q.id}_${st.id}`} checked={studentAnswers[q.id]?.[st.id] === val}
+                                      onChange={() => setStudentAnswers(prev => ({ ...prev, [q.id]: { ...(prev[q.id] || {}), [st.id]: val } }))} />
+                                    {tfAnswerLabel(val, isEnglishExam(takingAssignment.exam?.subject))}
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
 
@@ -4348,7 +4450,7 @@ useEffect(() => {
                                   <div className="text-xs bg-white p-2.5 rounded-lg border border-slate-200 space-y-1.5">
                                     <div>
                                       <strong>Học sinh chọn/nhập:</strong>{' '}
-                                      {q.type === 'mcq'
+                                      {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                         ? (ans !== undefined ? `${String.fromCharCode(65 + Number(ans))}. ${q.options[Number(ans)] || ''}` : '(Bỏ trống)')
                                         : q.type === 'error_correction'
                                         ? `${ans?.choice || '?'} → ${ans?.fix || ''}`
@@ -4357,7 +4459,7 @@ useEffect(() => {
                                     {q.type !== 'essay' && (
                                       <div className="text-emerald-700">
                                         <strong>Đáp án chuẩn:</strong>{' '}
-                                        {q.type === 'mcq'
+                                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                                           : q.type === 'error_correction'
                                           ? `${q.answer} → ${q.correctionText}`
@@ -4946,6 +5048,7 @@ useEffect(() => {
                           Câu {idx + 1} ({q.points} điểm): <span className="text-slate-900 font-medium" dangerouslySetInnerHTML={{ __html: q.prompt }} />
                         </div>
                         {q.imageUrl && <img src={q.imageUrl} alt="Ảnh đề" className="max-h-40 rounded-lg border border-slate-200" />}
+                        {q.type === 'true_false' && <div className="space-y-1 text-xs pl-3">{(q.statements || []).map((st,si)=><div key={st.id}>{si+1}. {st.text} — <strong>{tfAnswerLabel(st.answer,isEnglishExam(inspectedExam.subject))}</strong></div>)}</div>}
                         {q.type === 'mcq' && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-3">
                             {q.options.map((opt, oIdx) => (
@@ -5446,7 +5549,7 @@ useEffect(() => {
                                 className="px-2.5 py-1 bg-slate-100 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
                               >
                                 {Object.entries(QUESTION_TYPE_LABELS).map(([tKey, tLabel]) => (
-                                  <option key={tKey} value={tKey}>{tLabel}</option>
+                                  <option key={tKey} value={tKey}>{tKey === 'true_false' ? (isEnglishExam(examSubject) ? 'True / False' : 'Đúng / Sai') : tLabel}</option>
                                 ))}
                               </select>
                             </div>
@@ -5489,6 +5592,26 @@ useEffect(() => {
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
+                          </div>
+
+                          <div className="rounded-xl border border-dashed border-blue-200 p-2.5 bg-blue-50/40 space-y-2 text-xs">
+                            {!q.groupId ? (
+                              <button type="button" onClick={() => createQuestionGroup(idx)} className="text-blue-700 font-bold hover:underline">+ Biến câu này thành nhóm nhiều ý (Câu I, II...)</button>
+                            ) : (
+                              <>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-blue-700">Thuộc nhóm {questions.find(part => part.groupId === q.groupId)?.groupTitle || 'Câu'}</span>
+                                  <button type="button" className="px-2 py-1 rounded bg-blue-600 text-white font-bold" onClick={() => addGroupPart(idx)}>+ Thêm ý trong nhóm</button>
+                                  <button type="button" className="px-2 py-1 rounded border border-slate-300" onClick={() => setQuestions(old => old.map((part, i) => i === idx ? { ...part, groupId: '', groupTitle: '', groupStem: '' } : part))}>Tách ý khỏi nhóm</button>
+                                </div>
+                                {(idx === 0 || questions[idx - 1]?.groupId !== q.groupId) && (
+                                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                    <input className="px-2 py-1.5 border rounded-lg" value={q.groupTitle || ''} placeholder="Ví dụ: Câu I" onChange={e => { const copy=[...questions]; copy[idx] = {...q,groupTitle:e.target.value}; setQuestions(copy); }} />
+                                    <textarea className="px-2 py-1.5 border rounded-lg md:col-span-2" rows={2} value={q.groupStem || ''} placeholder="Đề dẫn chung cho tất cả các ý (nếu có)" onChange={e => { const copy=[...questions]; copy[idx] = {...q,groupStem:e.target.value}; setQuestions(copy); }} />
+                                  </div>
+                                )}
+                              </>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
@@ -5648,6 +5771,34 @@ useEffect(() => {
                                   )}
                                 </div>
                               ))}
+                            </div>
+                          )}
+
+                          {q.type === 'true_false' && (
+                            <div className="space-y-2 bg-blue-50/40 border border-blue-200 rounded-xl p-3">
+                              <div className="font-bold text-sm text-blue-800">{isEnglishExam(examSubject) ? 'True / False statements' : 'Các nhận định Đúng / Sai'} · Chia đều điểm theo số ý đúng</div>
+                              {(q.statements || []).map((st, si) => (
+                                <div key={st.id} className="rounded-lg bg-white border border-slate-200 p-2 space-y-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-xs">{si + 1}.</span>
+                                    <textarea value={st.text} rows={2} className="flex-1 min-w-0 border rounded-lg px-2 py-1.5 text-sm" placeholder="Nhập nhận định..."
+                                      onChange={e => setQuestions(prev => prev.map((part,i) => i!==idx ? part : {...part, statements:part.statements.map(x => x.id===st.id ? {...x,text:e.target.value} : x)}))} />
+                                    <button type="button" onClick={() => setQuestions(prev => prev.map((part,i) => i!==idx ? part : {...part,statements:part.statements.filter(x => x.id!==st.id)}))} className="text-red-600 text-xs">Xóa</button>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    {['T','F'].map(value => <label key={value} className="inline-flex items-center gap-1 text-xs">
+                                      <input type="radio" name={`teacher_tf_${q.id}_${st.id}`} checked={st.answer===value}
+                                        onChange={() => setQuestions(prev => prev.map((part,i)=>i!==idx ? part : {...part, statements:part.statements.map(x=>x.id===st.id ? {...x,answer:value} : x)}))} />
+                                      {tfAnswerLabel(value,isEnglishExam(examSubject))}
+                                    </label>)}
+                                    <label className="cursor-pointer text-xs text-blue-700 font-bold">+ Ảnh nhận định
+                                      <input type="file" accept="image/*" className="hidden" onChange={e => { const file=e.target.files?.[0]; if (!file) return; const reader=new FileReader(); reader.onload=()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:part.statements.map(x=>x.id===st.id ? {...x,imageUrl:reader.result} : x)})); reader.readAsDataURL(file); }} />
+                                    </label>
+                                  </div>
+                                  {st.imageUrl && <div className="flex items-start gap-2"><img src={st.imageUrl} alt="Ảnh nhận định" className="max-h-28 object-contain" /><button type="button" className="text-red-600 text-xs" onClick={()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:part.statements.map(x=>x.id===st.id?{...x,imageUrl:''}:x)}))}>Xóa ảnh</button></div>}
+                                </div>
+                              ))}
+                              <button type="button" className="px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 text-xs font-bold" onClick={()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:[...(part.statements||[]),{id:'tf_'+Date.now(),text:'',answer:'T',imageUrl:''}]}))}>+ Thêm nhận định</button>
                             </div>
                           )}
 
