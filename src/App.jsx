@@ -169,6 +169,217 @@ function cropRegionFromDataUrl(pageDataUrl, box) {
   });
 }
 
+// V18: Nhập PDF trực tiếp, không gọi AI: giáo viên tự khoanh đúng vùng đề / lời giải.
+// Đây là lựa chọn an toàn với PDF Toán scan, không cố đoán công thức từ ảnh.
+async function readPdfPagesForManualImport(file, maxPages = 24) {
+  const pdfjsLib = await ensurePdfJsLib();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  if (pdf.numPages > maxPages) throw new Error(`PDF có ${pdf.numPages} trang; chế độ thủ công hỗ trợ tối đa ${maxPages} trang/lần.`);
+  const pages = [];
+  let inSolution = false;
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const viewport = page.getViewport({ scale: 1.5 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    let pageText = '';
+    try { pageText = (await page.getTextContent()).items.map(x => x.str || '').join(' '); } catch (_) { /* PDF scan */ }
+    const t = pageText.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    if (/\b(LOI GIAI|HUONG DAN GIAI|DAP AN|ANSWER KEY|SOLUTIONS?)\b/.test(t.slice(0, 500))) inSolution = true;
+    pages.push({ image: canvas.toDataURL('image/jpeg', 0.82), role: inSolution ? 'solution' : 'exam', page: n });
+  }
+  return pages;
+}
+
+// V18: tách câu bằng tiêu đề rõ ràng trong Word/TXT, không suy đoán lời giải.
+function eduSplitPlainExamText(text) {
+  const normalized = String(text || '').replace(/\r/g, '').trim();
+  if (!normalized) return [];
+  const lines = normalized.split('\n');
+  const result = [];
+  let current = [];
+  let solutionSection = false;
+  const finish = () => {
+    const prompt = current.join('\n').trim();
+    if (prompt) result.push(prompt);
+    current = [];
+  };
+  for (const line of lines) {
+    if (/^\s*(LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*GIẢI|ĐÁP\s*ÁN(?:\s*VÀ\s*THANG\s*ĐIỂM)?|ANSWER\s*KEY|SOLUTIONS?)\s*[:\-]?\s*$/i.test(line)) { finish(); solutionSection = true; break; }
+    if (/^\s*(?:Câu\s+(?:\d+|[IVX]+)|Question\s+\d+)\s*[.\):\-]/i.test(line)) finish();
+    current.push(line);
+  }
+  if (!solutionSection) finish();
+  return result.filter(Boolean);
+}
+function eduQuestionFromPlainText(prompt, i) {
+  return { id: `plain_${Date.now()}_${i}`, type: 'essay', prompt, imageUrl:'', passage:'', prefixText:'',
+    options:[], optionImages:['','','',''], answer:'', statements:[], groupTitle:'',groupStem:'',groupId:'',
+    mediaUrl:'', maxPlays:0, explanation:'',explanationImageUrl:'',correctionText:'',questionRef:'' };
+}
+
+// Dùng ảnh gốc PDF, cắt bằng toạ độ thực (không phụ thuộc Gemini / OCR).
+async function eduCropManualPage(dataUrl, rectangle) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('Không thể đọc trang PDF.'));
+    img.onload = () => {
+      const x = Math.max(0, Math.floor(rectangle.x * img.naturalWidth));
+      const y = Math.max(0, Math.floor(rectangle.y * img.naturalHeight));
+      const w = Math.min(img.naturalWidth - x, Math.floor(rectangle.w * img.naturalWidth));
+      const h = Math.min(img.naturalHeight - y, Math.floor(rectangle.h * img.naturalHeight));
+      if (w < 18 || h < 18) return reject(new Error('Khung cắt quá nhỏ, hãy kéo lại.'));
+      const ratio = Math.min(1, 1200 / w);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+      canvas.getContext('2d').drawImage(img, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.77));
+    };
+    img.src = dataUrl;
+  });
+}
+
+function EduManualPdfImporter({ file, subject, onImport }) {
+  const [pages, setPages] = useState([]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [rect, setRect] = useState(null);
+  const [drafts, setDrafts] = useState([]);
+  const [mode, setMode] = useState('question');
+  const [targetId, setTargetId] = useState('');
+  const [label, setLabel] = useState('');
+  const [group, setGroup] = useState('');
+  const [questionType, setQuestionType] = useState('essay');
+  const startRef = useRef(null);
+  useEffect(() => {
+    let active = true;
+    setPages([]); setDrafts([]); setRect(null); setPageIndex(0); setError('');
+    if (!file || !/\.pdf$/i.test(file.name)) return;
+    setBusy(true);
+    readPdfPagesForManualImport(file)
+      .then(result => { if (active) setPages(result); })
+      .catch(e => { if (active) setError(e.message || 'Không thể mở PDF.'); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [file]);
+  const current = pages[pageIndex];
+  const changePageRole = (role) => {
+    setPages(old => old.map((p, i) => i === pageIndex ? { ...p, role } : p));
+    setRect(null);
+  };
+  const coords = e => {
+    const b = e.currentTarget.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), y: Math.max(0, Math.min(1, (e.clientY - b.top) / b.height)) };
+  };
+  const startDrag = e => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = coords(e);
+    startRef.current = pt;
+    setRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
+  };
+  const moveDrag = e => {
+    if (!startRef.current) return;
+    const pt = coords(e); const st = startRef.current;
+    setRect({ x: Math.min(st.x, pt.x), y: Math.min(st.y, pt.y), w: Math.abs(st.x - pt.x), h: Math.abs(st.y - pt.y) });
+  };
+  const endDrag = () => { startRef.current = null; };
+  const addSelected = async () => {
+    if (!current || !rect || rect.w < 0.02 || rect.h < 0.015) { setError('Hãy kéo chuột khoanh vùng chứa toàn bộ câu hỏi hoặc lời giải.'); return; }
+    if (current.role === 'solution' && mode === 'question') { setError('Trang này được đánh dấu là LỜI GIẢI. Hãy chọn gắn ảnh lời giải hoặc đổi phân loại nếu đây thực sự là đề.'); return; }
+    if (mode === 'solution' && !targetId) { setError('Chọn câu cần gắn lời giải trước.'); return; }
+    setBusy(true); setError('');
+    try {
+      const image = await eduCropManualPage(current.image, rect);
+      if (mode === 'solution') {
+        setDrafts(items => items.map(q => q.id === targetId ? { ...q, explanationImageUrl: image } : q));
+      } else {
+        const id = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        setDrafts(items => [...items, {
+          id, type: questionType, prompt: label.trim() || `Câu ${items.length + 1} (xem ảnh đề gốc)`,
+          imageUrl: image, passage: '', prefixText: '', mediaUrl: '', maxPlays: 0,
+          options: questionType === 'mcq' ? ['', '', '', ''] : [],
+          optionImages: ['', '', '', ''], answer: questionType === 'mcq' ? '0' : '',
+          statements: questionType === 'true_false' ? [
+            {id:`${id}_a`,text:'',answer:'T',imageUrl:''}, {id:`${id}_b`,text:'',answer:'T',imageUrl:''}
+          ] : [],
+          groupTitle: group.trim(), groupStem: '',
+          groupId: group.trim() ? 'manual_group_' + group.trim().toLowerCase().replace(/\s+/g, '_') : '',
+          explanation: '', explanationImageUrl: '', correctionText: '', questionRef: '',
+        }]);
+        setLabel('');
+      }
+      setRect(null);
+    } catch (e) { setError(e.message || 'Không thể cắt ảnh.'); }
+    finally { setBusy(false); }
+  };
+  if (!file || !/\.pdf$/i.test(file.name)) return null;
+  return (
+    <div className="border border-blue-200 bg-blue-50/40 rounded-2xl p-4 space-y-3">
+      <h3 className="font-extrabold text-blue-900">Cắt đề từ PDF gốc – không dùng Gemini</h3>
+      <p className="text-xs text-slate-600">Kéo chuột khoanh từng câu, giữ nguyên mọi công thức và hình. Với trang lời giải, chọn “Lời giải” rồi gắn ảnh vào câu đã tạo. Không tự đoán vị trí ở PDF scan.</p>
+      {busy && <p className="text-sm text-blue-700 font-bold">Đang xử lý ảnh PDF trong trình duyệt...</p>}
+      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-2">{error}</p>}
+      {current && <>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <button type="button" disabled={pageIndex===0} onClick={()=>{setPageIndex(i=>i-1);setRect(null)}} className="border rounded-lg bg-white px-3 py-2 disabled:opacity-40">← Trang trước</button>
+          <span className="font-bold">Trang {pageIndex+1}/{pages.length}</span>
+          <button type="button" disabled={pageIndex===pages.length-1} onClick={()=>{setPageIndex(i=>i+1);setRect(null)}} className="border rounded-lg bg-white px-3 py-2 disabled:opacity-40">Trang sau →</button>
+          <label className="text-xs font-semibold">Phân loại trang:</label>
+          <select className="border rounded-lg p-2 bg-white" value={current.role} onChange={e=>changePageRole(e.target.value)}>
+            <option value="exam">Đề thi</option><option value="solution">Đáp án / Lời giải</option><option value="mixed">Có cả đề và lời giải</option>
+          </select>
+        </div>
+        <div className="relative border rounded-xl overflow-hidden bg-white select-none touch-none cursor-crosshair" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
+          <img src={current.image} alt={`Trang ${pageIndex+1} của PDF`} className="block w-full pointer-events-none" draggable={false}/>
+          {rect && <div className="absolute pointer-events-none border-2 border-blue-600 bg-blue-400/20" style={{left:`${rect.x*100}%`,top:`${rect.y*100}%`,width:`${rect.w*100}%`,height:`${rect.h*100}%`}}/>}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label className="text-xs font-bold">Vùng đang khoanh để làm gì?
+            <select value={mode} onChange={e=>setMode(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
+              <option value="question">Thêm câu hỏi từ ảnh</option><option value="solution">Gắn ảnh lời giải vào câu đã có</option>
+            </select>
+          </label>
+          {mode==='solution' ?
+            <label className="text-xs font-bold">Gắn lời giải cho câu nào?
+              <select value={targetId} onChange={e=>setTargetId(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
+                <option value="">-- Chọn câu --</option>
+                {drafts.map((q,i)=><option key={q.id} value={q.id}>{i+1}. {q.prompt}</option>)}
+              </select>
+            </label>
+          : <>
+            <label className="text-xs font-bold">Tên câu/ý (không bắt buộc)
+              <input value={label} onChange={e=>setLabel(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white" placeholder="VD: Câu I.1"/>
+            </label>
+            <label className="text-xs font-bold">Nhóm câu (không bắt buộc)
+              <input value={group} onChange={e=>setGroup(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white" placeholder="VD: Câu I"/>
+            </label>
+            <label className="text-xs font-bold">Loại câu hỏi
+              <select value={questionType} onChange={e=>setQuestionType(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
+                <option value="essay">Tự luận / Nộp ảnh</option><option value="short">Trả lời ngắn</option><option value="mcq">Trắc nghiệm A–D (nhập đáp án ở bước sửa)</option><option value="true_false">{String(subject).toLowerCase().includes('anh') ? 'True / False' : 'Đúng / Sai'} (nhập từng ý ở bước sửa)</option>
+              </select>
+            </label>
+          </>}
+        </div>
+        <button type="button" disabled={busy} onClick={addSelected} className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold disabled:opacity-40">{mode==='solution' ? 'Gắn lời giải vào câu' : '+ Thêm câu đã khoanh'}</button>
+      </>}
+      <div className="text-sm font-bold">Đã chọn {drafts.length} câu</div>
+      <div className="max-h-44 overflow-y-auto space-y-1">
+        {drafts.map((q,i)=><div key={q.id} className="flex items-center justify-between bg-white rounded-lg px-3 py-2 text-xs gap-2"><span>{i+1}. {q.prompt} {q.explanationImageUrl ? '✓ có ảnh lời giải' : ''}</span><button type="button" onClick={()=>setDrafts(old=>old.filter(x=>x.id!==q.id))} className="text-red-600 font-bold">Xóa</button></div>)}
+      </div>
+      <button type="button" disabled={!drafts.length || busy} onClick={()=>onImport(drafts)} className="w-full rounded-xl px-4 py-3 bg-emerald-600 text-white font-bold disabled:opacity-40">Đưa {drafts.length} câu vào trang chỉnh sửa →</button>
+      <p className="text-xs text-amber-800">Lưu ý: Câu trắc nghiệm/True-False cần nhập đáp án ở trang chỉnh sửa. Giáo viên cần đối chiếu các khung ảnh với PDF trước khi giao bài.</p>
+    </div>
+  );
+}
+
 // Helper tải SheetJS động nếu chưa có để xuất file .xlsx chuẩn
 async function ensureXlsxLib() {
   if (window.XLSX) return window.XLSX;
@@ -1592,6 +1803,7 @@ export default function App() {
     return raw.split(/[\n,;]+/).map(k => k.trim()).filter(Boolean);
   };
 
+  const [freeImportMode, setFreeImportMode] = useState('manual'); // 'manual' không gọi API / 'ai' dùng Gemini
   const [aiCropFullQuestion, setAiCropFullQuestion] = useState(false);
 
   const callGeminiExtractOrGenerate = async ({ mode, overrideModel = '' }) => {
@@ -1961,6 +2173,33 @@ export default function App() {
     const sumTotal = Number(updated.reduce((acc, item) => acc + (Number(item.points) || 0), 0).toFixed(2));
     setExamTotalScore(sumTotal || 10);
     return updated;
+  };
+
+  const handleImportTextWithoutAI = async () => {
+    setAiErrorMsg(''); setAiProcessing(true);
+    try {
+      let raw = rawPasteText;
+      if (uploadedFile && /\.docx$/i.test(uploadedFile.name)) {
+        const result = await mammoth.extractRawText({ arrayBuffer: await uploadedFile.arrayBuffer() });
+        raw = result.value;
+      } else if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) {
+        raw = await uploadedFile.text();
+      } else if (uploadedFile && uploadedFile.type.startsWith('image/')) {
+        throw new Error('Ảnh đơn chưa được tự nhận dạng chữ ở chế độ không AI. Hãy chuyển ảnh thành PDF để khoanh câu hoặc chọn chế độ Gemini.');
+      }
+      const prompts = eduSplitPlainExamText(raw);
+      if (!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Thầy hãy chọn Word/TXT hoặc dán văn bản.');
+      handleImportManualQuestions(prompts.map(eduQuestionFromPlainText));
+    } catch (e) { setAiErrorMsg(e.message || 'Không thể đọc Word/TXT.'); }
+    finally { setAiProcessing(false); }
+  };
+
+  const handleImportManualQuestions = (items) => {
+    if (!items?.length) return;
+    setQuestions(old => recalcScores([...old, ...items], Number(examTotalScore) || 10));
+    if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
+    setCreateStep('editor');
+    setAiErrorMsg('');
   };
 
   const handleApproveAiQuestions = () => {
@@ -5280,6 +5519,14 @@ useEffect(() => {
 
                     {createMode === 'ai_file' && (
                       <div className="space-y-4">
+                        <div className="p-3 rounded-xl bg-white border border-blue-200 space-y-2">
+                          <p className="text-sm font-extrabold text-slate-800">Cách nhập đề</p>
+                          <div className="flex flex-wrap gap-3 text-sm">
+                            <label className="flex items-center gap-2"><input type="radio" name="eduImportMode" checked={freeImportMode==='manual'} onChange={()=>setFreeImportMode('manual')}/> Không dùng AI (miễn phí, giữ nguyên ảnh PDF)</label>
+                            <label className="flex items-center gap-2"><input type="radio" name="eduImportMode" checked={freeImportMode==='ai'} onChange={()=>setFreeImportMode('ai')}/> Dùng Gemini AI</label>
+                          </div>
+                          <p className="text-xs text-slate-500">PDF: chọn trang, khoanh câu và lời giải ngay trên ảnh gốc. Word/TXT: dùng chế độ thủ công hoặc dán nội dung rồi chỉnh sửa; không tự đoán công thức từ ảnh.</p>
+                        </div>
                         <div
                           onDragEnter={e => { e.preventDefault(); e.stopPropagation(); setFileDragActive(true); }}
                           onDragOver={e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setFileDragActive(true); }}
@@ -5325,7 +5572,18 @@ useEffect(() => {
                           )}
                         </div>
 
-                        <div>
+                        {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
+                          <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
+                        )}
+                        {freeImportMode === 'manual' && (!uploadedFile || !/\.pdf$/i.test(uploadedFile.name)) && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
+                            <p className="font-bold text-sm text-emerald-900">Nhập Word / TXT / văn bản không dùng AI</p>
+                            <p className="text-xs text-slate-600">Tách theo dòng “Câu 1.”, “Câu 2.”, “Question 1.”; dừng trước phần “LỜI GIẢI / ĐÁP ÁN” nếu có tiêu đề riêng. Chưa tự tìm đáp án. Với Word có công thức, bảng hoặc hình, thầy nên xuất sang PDF để giữ nguyên.</p>
+                            <textarea value={rawPasteText} onChange={e=>setRawPasteText(e.target.value)} rows={4} placeholder="Hoặc dán nội dung đề vào đây..." className="w-full p-3 border rounded-lg text-sm" />
+                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Tách câu và mở trang chỉnh sửa (không AI)</button>
+                          </div>
+                        )}
+                        {freeImportMode === 'ai' && <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1.5">
                             Hoặc dán trực tiếp nội dung văn bản đề thi vào khung dưới đây:
                           </label>
@@ -5336,9 +5594,9 @@ useEffect(() => {
                             placeholder="Dán nội dung câu hỏi và đáp án vào đây để AI phân tích..."
                             className="w-full px-4 py-3 border border-slate-300 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
                           />
-                        </div>
+                        </div>}
 
-                        <label className="flex items-center gap-2.5 p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
+                        {freeImportMode === 'ai' && <label className="flex items-center gap-2.5 p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={aiCropFullQuestion}
@@ -5346,9 +5604,9 @@ useEffect(() => {
                             className="w-4 h-4 text-blue-600 rounded"
                           />
                           <span>Tự động cắt toàn bộ từng câu hỏi thành ảnh nét cao (Khuyên dùng cho đề Toán/Lý/Hóa nhiều công thức & hình vẽ)</span>
-                        </label>
+                        </label>}
 
-                        <button
+                        {freeImportMode === 'ai' && <button
                           type="button"
                           disabled={aiProcessing}
                           onClick={() => callGeminiExtractOrGenerate({ mode: 'file' })}
@@ -5356,7 +5614,7 @@ useEffect(() => {
                         >
                           <Wand2 className="w-5 h-5" />
                           {aiProcessing ? aiStatusText : 'Phân tích đề & Chuyển sang trang chỉnh sửa'}
-                        </button>
+                        </button>}
                       </div>
                     )}
 
