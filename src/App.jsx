@@ -28,6 +28,73 @@ import {
   LoginCardBottomWave
 } from './components/EduTestVisuals';
 
+// V17.1: Hiển thị công thức toán từ nội dung AI ($...$, \\(...\\), \\[...\\]).
+// MathJax chỉ dùng ở các khu vực xem đề; không thay đổi chuỗi đáp án lưu trong Firebase.
+let eduMathJaxLoadPromise = null;
+function ensureEduMathJax() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.MathJax?.typesetPromise) return Promise.resolve(window.MathJax);
+  if (eduMathJaxLoadPromise) return eduMathJaxLoadPromise;
+  window.MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']],
+      processEscapes: true
+    },
+    options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+    startup: { typeset: false }
+  };
+  eduMathJaxLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js';
+    script.async = true;
+    script.onload = () => resolve(window.MathJax);
+    script.onerror = () => reject(new Error('Không tải được trình hiển thị công thức toán'));
+    document.head.appendChild(script);
+  }).catch(err => {
+    eduMathJaxLoadPromise = null;
+    console.warn('EduTest MathJax:', err);
+    return null;
+  });
+  return eduMathJaxLoadPromise;
+}
+
+function EduMathText({ content = '', className = '', allowHtml = false }) {
+  const elementRef = useRef(null);
+  const source = String(content ?? '');
+  useEffect(() => {
+    let active = true;
+    // Không đưa nội dung không có ký hiệu toán qua MathJax.
+    if (!/(\\\\|\\\(|\\\[|\\frac|\\sqrt|\\widehat|\$)/.test(source)) return undefined;
+    ensureEduMathJax().then(mathJax => {
+      if (!active || !mathJax?.typesetPromise || !elementRef.current) return;
+      mathJax.typesetPromise([elementRef.current]).catch(err => console.warn('Math typeset:', err));
+    });
+    return () => {
+      active = false;
+      if (elementRef.current && window.MathJax?.typesetClear) {
+        try { window.MathJax.typesetClear([elementRef.current]); } catch (_) { /* ignore cleanup */ }
+      }
+    };
+  }, [source]);
+  return allowHtml
+    ? <div ref={elementRef} className={`edutest-math-text ${className}`} dangerouslySetInnerHTML={{ __html: source }} />
+    : <div ref={elementRef} className={`edutest-math-text ${className}`}>{source}</div>;
+}
+
+// V17.2: Mã tham chiếu nối câu hỏi với lời giải, kể cả khi trang đáp án chép lại nguyên đề.
+function normalizeEduQuestionRef(ref) {
+  return String(ref || '').normalize('NFKC').toUpperCase()
+    .replace(/^(?:CÂU|CAU|QUESTION|BÀI|BAI)\s*/i, '')
+    .replace(/\(.*?ĐIỂM.*?\)/gi, '')
+    .replace(/\s+/g, '').replace(/[):]/g, '.')
+    .replace(/\.+$/g, '').replace(/^\.+/g, '');
+}
+
+function stripEduSolutionPrefix(text) {
+  return String(text || '').replace(/^\s*(?:LỜI\s*GIẢI|GIẢI\s*CHI\s*TIẾT|HƯỚNG\s*DẪN\s*GIẢI|ĐÁP\s*ÁN|SOLUTION|ANSWER\s*KEY)\s*[:：.\-]?\s*/i, '').trim();
+}
+
 // Helper tải PDF.js động để tách từng trang PDF thành ảnh nét cao cho AI đọc & cắt hình
 async function ensurePdfJsLib() {
   if (window.pdfjsLib) return window.pdfjsLib;
@@ -1404,6 +1471,8 @@ export default function App() {
     groupId: '', groupTitle: '', groupStem: '',
     correctionText: '',
     explanation: '',
+    explanationImageUrl: '',
+    questionRef: '',
     points: 1
   });
 
@@ -1621,7 +1690,13 @@ export default function App() {
         '3. "short": Điền từ / Trả lời ngắn / Trắc nghiệm trả lời ngắn.',
         '4. "essay": Tự luận mở, trình bày lời giải.',
         '5. "true_false": Một câu gồm nhiều nhận định True/False hoặc Đúng/Sai. Trả về statements: [{"text":"...","answer":"T" hoặc "F"}]. Không biến dạng này thành essay.',
-        'Câu lớn nhiều ý: bổ sung groupTitle (ví dụ Câu I) và groupStem (đề dẫn chung). Các ý nhỏ có cùng groupTitle; không được đánh mất phần đề dẫn.',
+        'Câu lớn nhiều ý: bổ sung groupTitle (ví dụ Câu I) và groupStem (đề dẫn chung). Các ý nhỏ có cùng groupTitle; không được đánh mất phần đề dẫn. Chỉ trích xuất số ý THỰC SỰ nằm trong đề, tuyệt đối không nhân bản câu hoặc coi lời giải là câu hỏi.',
+        'BẮT BUỘC PHÂN LOẠI nội dung theo VAI TRÒ chứ không chỉ vị trí trang. Có 3 loại: trang ĐỀ (exam), trang ĐÁP ÁN/LỜI GIẢI (solution), trang TRỘN (mixed). Trang lời giải có thể CHÉP LẠI CẢ ĐỀ trong khung; khung chép đề không phải câu hỏi mới.',
+        'Dấu hiệu lời giải: LỜI GIẢI, ĐÁP ÁN, HƯỚNG DẪN CHẤM, ĐÁP ÁN VÀ THANG ĐIỂM, Solution, Answer Key, các bước giải, kết luận, đáp án tô đậm sau đề. Cần dựa cả ngữ cảnh, không chỉ từ khóa.',
+        'Trích xuất câu hỏi mới VÀO questions CHỈ khi là đề cần học sinh làm; phần đáp án/giải thích đưa VÀO solutions, KHÔNG tạo câu hỏi mới từ phần này. Nếu trang solution in lại đầy đủ đề, questions phải là []. Nếu trang mixed, tách riêng đúng hai mảng.',
+        'Mỗi câu mới và mỗi lời giải PHẢI có questionRef ổn định như I.1, I.2, II.1, II.2, IV.1.a, IV.1.b, IV.2.a, III.3 để ghép đúng với đề ở trang khác. Không ghép nhầm 1) ở Câu I với 1) ở Câu II. Nếu lời giải chung của câu lớn, ref là I hoặc II.',
+        'Nếu lời giải kéo dài nhiều trang, mỗi đoạn solutions có cùng questionRef; không nhắc lại nguyên văn đề, giải thích phải là NỘI DUNG GIẢI thực sự. answer chứa đáp số ngắn hoặc đáp án chính thức nếu có.',
+        'KHÔNG tự tạo lời giải giả khi không có trong nguồn: để explanation trống nếu không chắc chắn. Khi văn bản có công thức, giữ dấu $...$ cho LaTeX, không làm mất đề dẫn chung.',
         'QUAN TRỌNG VỀ TỌA ĐỘ CẮT ẢNH ĐỀ: Nếu câu trắc nghiệm có A/B/C/D dưới dạng ảnh, phải trả về optionBoxes là mảng 4 khung theo thứ tự A,B,C,D. Mỗi khung [ymin,xmin,ymax,xmax] trên thang 0..1000, hoặc null nếu không có ảnh/trang gốc. Giữ đúng các ký hiệu, hình và công thức nguyên bản.',
         'QUAN TRỌNG VỀ TỰ ĐỘNG CẮT ẢNH ĐỀ:',
         aiCropFullQuestion
@@ -1634,7 +1709,7 @@ export default function App() {
         '  "questions": [',
         '    {',
         '      "type": "mcq" | "error_correction" | "short" | "essay" | "true_false",',
-        '      "groupTitle": "", "groupStem": "", "statements": [],',
+        '      "groupTitle": "", "groupStem": "", "questionRef": "I.1", "statements": [],',
         '      "passage": "",',
         '      "prompt": "Nội dung câu hỏi đầy đủ",',
         '      "prefixText": "",',
@@ -1646,12 +1721,24 @@ export default function App() {
         '      "explanation": "Lời giải ngắn gọn",',
         '      "selected": true',
         '    }',
-        '  ]',
+        '  ],',
+        '  "pageRole": "exam" | "solution" | "mixed",',
+        '  "solutions": [{ "questionRef": "I.1", "answer": "Đáp số nếu có", "explanation": "Lời giải chi tiết, không chép lại toàn bộ đề", "solutionBox": null }]',
         '}'
       ].join('\n');
 
       let allExtracted = [];
+      let allSolutions = [];
       let detectedTitle = '';
+      const collectAiDocument = (parsed, sourceImg = '') => {
+        const role = String(parsed?.pageRole || '').toLowerCase();
+        const solutions = Array.isArray(parsed?.solutions) ? parsed.solutions : [];
+        // Không đưa lại câu chép trong trang đáp án vào đề, kể cả Gemini vẫn trả về questions.
+        if (role !== 'solution') {
+          allExtracted.push(...(Array.isArray(parsed?.questions) ? parsed.questions : []).map(q => ({ ...q, _pageImg: sourceImg })));
+        }
+        allSolutions.push(...solutions.map(sol => ({ ...sol, _pageImg: sourceImg })));
+      };
 
       if (mode === 'file') {
         if (!uploadedFile && !rawPasteText.trim()) {
@@ -1671,7 +1758,7 @@ export default function App() {
               'Đang phân tích đề Word'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+            collectAiDocument(parsed);
           } else if (fileName.endsWith('.pdf')) {
             setAiStatusText('Đang tách từng trang PDF thành ảnh nét cao để AI đọc & cắt hình...');
             const pageDataUrls = await renderPdfToPageDataUrls(uploadedFile, 12, 1.65);
@@ -1680,7 +1767,7 @@ export default function App() {
               const base64Page = pageUrl.split(',')[1];
               const parsedPage = await callSingleGeminiBatch(
                 [
-                  { text: systemInstruction + `\n\nĐây là TRANG ${pIdx + 1}/${pageDataUrls.length} của đề thi. Hãy bóc tách tất cả câu hỏi trọn vẹn có trên trang này, giải tìm đáp án đúng và trả về tọa độ imageBox của hình vẽ/bảng biểu (nếu có).` },
+                  { text: systemInstruction + `\n\nĐây là TRANG ${pIdx + 1}/${pageDataUrls.length} của tài liệu. PHÂN LOẠI trang exam/solution/mixed; chỉ đưa đề bài thật vào questions và phần LỜI GIẢI/ĐÁP ÁN vào solutions. Trang lời giải có thể in lại nguyên đề: KHÔNG đưa phần in lại đó vào questions. Gắn questionRef nhất quán cho từng ý; có thể dùng thông tin cấu trúc đề ở trang trước. Trả về tọa độ imageBox cho hình của ĐỀ (nếu có).` },
                   { inlineData: { mimeType: 'image/jpeg', data: base64Page } }
                 ],
                 `Đang đọc & cắt hình Trang ${pIdx + 1}/${pageDataUrls.length}`
@@ -1688,8 +1775,7 @@ export default function App() {
               if (!detectedTitle && parsedPage?.suggestedTitle) {
                 detectedTitle = parsedPage.suggestedTitle;
               }
-              const pageQs = (parsedPage?.questions || []).map(q => ({ ...q, _pageImg: pageUrl }));
-              allExtracted.push(...pageQs);
+              collectAiDocument(parsedPage, pageUrl);
             }
           } else if (uploadedFile.type.startsWith('image/')) {
             setAiStatusText('Đang tải ảnh đề thi lên Gemini AI...');
@@ -1703,7 +1789,7 @@ export default function App() {
               'Đang phân tích & cắt hình từ ảnh đề'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: imgDataUrl }));
+            collectAiDocument(parsed, imgDataUrl);
           } else {
             const textContent = await uploadedFile.text();
             const parsed = await callSingleGeminiBatch(
@@ -1711,7 +1797,7 @@ export default function App() {
               'Đang phân tích văn bản đề'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+            collectAiDocument(parsed);
           }
         } else if (rawPasteText.trim()) {
           const parsed = await callSingleGeminiBatch(
@@ -1719,7 +1805,7 @@ export default function App() {
             'Đang phân tích văn bản đề'
           );
           detectedTitle = parsed?.suggestedTitle || '';
-          allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+          collectAiDocument(parsed);
         }
       } else if (mode === 'prompt') {
         if (!aiPrompt.trim()) {
@@ -1732,11 +1818,20 @@ export default function App() {
           `AI đang soạn ${aiNumQuestions} câu hỏi`
         );
         detectedTitle = parsed?.suggestedTitle || '';
-        allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+        collectAiDocument(parsed);
       }
 
+      // Loại câu hỏi trùng do trang đáp án in lại đề, hoặc cùng câu xuất hiện ở 2 trang.
+      const seenRefs = new Set();
+      allExtracted = allExtracted.filter(q => {
+        const ref = normalizeEduQuestionRef(q.questionRef);
+        if (!ref) return true; // câu không có mã: giữ để giáo viên kiểm duyệt, tránh bỏ nhầm.
+        if (seenRefs.has(ref)) return false;
+        seenRefs.add(ref);
+        return true;
+      });
       if (!allExtracted || allExtracted.length === 0) {
-        throw new Error('AI chưa nhận diện được cấu trúc câu hỏi trong tài liệu này.');
+        throw new Error('Không nhận diện được câu hỏi thuộc phần ĐỀ THI. Tài liệu có thể chỉ chứa đáp án/lời giải.');
       }
 
       if (!examTitle.trim() && detectedTitle) {
@@ -1778,12 +1873,41 @@ export default function App() {
             answer: q.answer !== undefined ? String(q.answer) : (mappedType === 'mcq' ? '0' : ''),
             correctionText: q.correctionText || '',
             explanation: q.explanation || '',
+            explanationImageUrl: '',
+            questionRef: q.questionRef || '',
             selected: true
           };
         })
       );
 
-      setAiPreviewList(formatted);
+      // Liên kết lời giải theo mã câu/ý, không chuyển lời giải thành câu hỏi mới.
+      const solutionMap = new Map();
+      for (const sol of allSolutions) {
+        const key = normalizeEduQuestionRef(sol.questionRef);
+        if (!key) continue;
+        const prior = solutionMap.get(key) || { explanations: [], answers: [] };
+        const explanation = stripEduSolutionPrefix(sol.explanation);
+        if (explanation && !prior.explanations.includes(explanation)) prior.explanations.push(explanation);
+        const answer = String(sol.answer ?? '').trim();
+        if (answer && !prior.answers.includes(answer)) prior.answers.push(answer);
+        solutionMap.set(key, prior);
+      }
+      let matchedSolutions = 0;
+      const formattedWithSolutions = formatted.map(q => {
+        const key = normalizeEduQuestionRef(q.questionRef);
+        const related = key ? solutionMap.get(key) : undefined;
+        if (!related) return q;
+        matchedSolutions++;
+        const explanation = [q.explanation, ...related.explanations].filter(Boolean).join('\n\n');
+        // Không tự động ghi đè đáp án của câu có đáp án đã được AI nhập từ đề.
+        const answer = String(q.answer ?? '').trim() || related.answers[0] || '';
+        return { ...q, explanation, answer };
+      });
+      const unmatchedSolutions = [...solutionMap.keys()].filter(key => !formatted.some(q => normalizeEduQuestionRef(q.questionRef) === key));
+      if (allSolutions.length && (matchedSolutions === 0 || unmatchedSolutions.length)) {
+        setAiErrorMsg(`Lưu ý: đã nhận diện ${allSolutions.length} phần lời giải, ghép được ${matchedSolutions} câu; ${unmatchedSolutions.length} phần chưa ghép được (${unmatchedSolutions.slice(0, 5).join(', ')}). Hãy kiểm tra lời giải trước khi giao đề.`);
+      }
+      setAiPreviewList(formattedWithSolutions);
     } catch (err) {
       console.error(err);
       setAiErrorMsg('Lỗi khi phân tích đề: ' + err.message);
@@ -3056,6 +3180,13 @@ useEffect(() => {
                           : q.answer}
                       </div>
                     </div>
+                    {(q.explanation || q.explanationImageUrl) && (
+                      <div className="mt-3 p-3 rounded-lg border border-violet-200 bg-violet-50">
+                        <strong className="text-xs text-violet-800">Lời giải / Giải thích</strong>
+                        {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
+                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-h-80 object-contain rounded-lg mt-2" />}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -3146,6 +3277,19 @@ useEffect(() => {
               </div>
             </div>
 
+            {(takingAssignment.showAnswerMode || 'none') === 'after_submit' && (
+              <div className="text-left rounded-2xl border border-violet-200 bg-violet-50 p-4 space-y-3 max-h-[45vh] overflow-y-auto">
+                <h3 className="font-bold text-violet-900 text-sm">Đáp án và lời giải sau khi nộp bài</h3>
+                {(takingAssignment.exam.questions || []).map((q, idx) => (
+                  <div key={q.id} className="border-t border-violet-200 pt-3 space-y-1">
+                    <div className="text-sm font-semibold text-slate-900">Câu {idx + 1}</div>
+                    {q.type !== 'essay' && <div className="text-xs text-slate-700">Đáp án: {q.type === 'true_false' ? (q.statements || []).map((st, i) => `${i+1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq' ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options?.[Number(q.answer)] || ''}` : String(q.answer || '')}</div>}
+                    {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800" />}
+                    {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Hình lời giải" className="max-w-full max-h-64 object-contain rounded-lg border border-violet-200 mt-2" />}
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
@@ -3261,12 +3405,17 @@ useEffect(() => {
                   <React.Fragment key={q.id}>
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
-                      const title = q.groupTitle || 'Nhóm câu hỏi';
+                      const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
+                      const expectedMatch = rawTitle.match(/\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)/i);
+                      const expectedPoints = expectedMatch ? Number(expectedMatch[1].replace(',', '.')) : null;
+                      const title = rawTitle.replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*điểm\s*\)/gi, '').trim();
                       const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
+                      const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
                         <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-4 space-y-2">
-                          <div className="font-extrabold text-blue-800">{title} · {related.length} ý · {Number(total.toFixed(2))} điểm</div>
-                          {q.groupStem && <div className="whitespace-pre-wrap text-sm text-slate-800">{q.groupStem}</div>}
+                          <div className="font-extrabold text-blue-800">{title} · {related.length} ý · Tổng điểm các ý: {Number(total.toFixed(2))}</div>
+                          {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
+                          {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
                         </div>
                       );
                     })()}
@@ -3342,10 +3491,10 @@ useEffect(() => {
 
                       {q.type === 'true_false' && (
                         <div className="space-y-3">
-                          {q.prompt && <div className="whitespace-pre-wrap text-slate-800 font-medium">{q.prompt}</div>}
+                          {q.prompt && <EduMathText content={q.prompt} className="whitespace-pre-wrap text-slate-800 font-medium" />}
                           {(q.statements || []).map((st, si) => (
                             <div key={st.id} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 space-y-2">
-                              <div className="text-sm text-slate-800"><strong>{si + 1}.</strong> {st.text}</div>
+                              <div className="text-sm text-slate-800"><strong>{si + 1}.</strong> <EduMathText content={st.text} className="inline-block align-middle" /></div>
                               {st.imageUrl && <img src={st.imageUrl} alt={`Nhận định ${si + 1}`} className="max-h-44 max-w-full object-contain rounded" />}
                               <div className="flex gap-4">
                                 {['T','F'].map(val => (
@@ -3364,7 +3513,7 @@ useEffect(() => {
                       {q.type === 'mcq' && (
                         <>
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
                           <div className="space-y-2">
                             {q.options.map((opt, oIdx) => {
@@ -3383,7 +3532,7 @@ useEffect(() => {
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
                                   <span className="text-slate-800 flex-1 min-w-0">
-                                    {opt && <span dangerouslySetInnerHTML={{ __html: opt }} />}
+                                    {opt && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
                                     {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="mt-1.5 max-w-full max-h-44 object-contain rounded-md bg-white" />}
                                   </span>
                                 </label>
@@ -3425,7 +3574,7 @@ useEffect(() => {
                                   );
                                 })
                               ) : (
-                                <span dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                                <EduMathText content={q.prompt} allowHtml />
                               )}
                             </div>
 
@@ -3448,7 +3597,7 @@ useEffect(() => {
                       {(q.type === 'short' || q.type === 'word_bank') && (
                         <>
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
                           <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2">
                             {q.prefixText && (
@@ -3470,7 +3619,7 @@ useEffect(() => {
                       {q.type === 'essay' && (
                         <div className="space-y-3">
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
 
                           <div className="flex flex-wrap gap-1 p-2 bg-slate-50 border border-slate-200 rounded-xl">
@@ -5059,6 +5208,8 @@ useEffect(() => {
                             ))}
                           </div>
                         )}
+                        {q.explanation && <div className="rounded-lg bg-violet-50 border border-violet-200 p-2.5"><strong className="text-xs text-violet-800">Lời giải:</strong><EduMathText content={q.explanation} className="text-xs whitespace-pre-wrap mt-1" /></div>}
+                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Ảnh lời giải gốc" className="max-h-48 rounded-lg border border-violet-200" />}
                         {q.type === 'error_correction' && (
                           <div className="text-xs text-emerald-700 font-bold pl-3">
                             Đáp án: Từ sai "{q.answer}" → Sửa thành "{q.correctionText}"
@@ -5293,7 +5444,7 @@ useEffect(() => {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h3 className="font-bold text-emerald-900">AI đã phân tích được {aiPreviewList.length} câu hỏi!</h3>
-                            <p className="text-xs text-emerald-700">Bấm nút bên cạnh để mở trang chỉnh sửa chi tiết và chia điểm.</p>
+                            <p className="text-xs text-emerald-700">Đã gắn lời giải cho {aiPreviewList.filter(q => Boolean(q.explanation)).length}/{aiPreviewList.length} câu. Bấm Mở trang sửa để kiểm tra đề và lời giải trước khi lưu.</p>
                           </div>
                           <button
                             type="button"
@@ -5801,6 +5952,24 @@ useEffect(() => {
                               <button type="button" className="px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 text-xs font-bold" onClick={()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:[...(part.statements||[]),{id:'tf_'+Date.now(),text:'',answer:'T',imageUrl:''}]}))}>+ Thêm nhận định</button>
                             </div>
                           )}
+
+                          <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-3 space-y-2">
+                            <div className="text-xs font-bold text-violet-800">Lời giải / Giải thích sau khi nộp bài (không hiện khi học sinh đang làm)</div>
+                            <textarea rows={3} value={q.explanation || ''}
+                              placeholder="AI sẽ ghép lời giải từ trang đáp án vào đây. Giáo viên có thể sửa hoặc nhập thêm lời giải."
+                              onChange={e => setQuestions(prev => prev.map((part,i)=>i===idx ? {...part, explanation:e.target.value} : part))}
+                              className="w-full rounded-lg border border-violet-200 bg-white px-3 py-2 text-sm outline-none" />
+                            <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-violet-700">
+                              <ImageIcon className="w-4 h-4" /> + Thêm ảnh lời giải gốc (không hiện khi đang làm bài)
+                              <input type="file" accept="image/*" className="hidden" onChange={async e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const image = await compressImageToDataUrl(file, 900, 0.65);
+                                setQuestions(prev => prev.map((part,i)=>i===idx ? {...part, explanationImageUrl:image} : part));
+                              }} />
+                            </label>
+                            {q.explanationImageUrl && <div className="flex items-start gap-2"><img src={q.explanationImageUrl} alt="Ảnh lời giải" className="max-h-48 max-w-[85%] object-contain rounded-md border border-violet-200" /><button type="button" className="text-xs text-red-600" onClick={() => setQuestions(prev=>prev.map((part,i)=>i===idx ? {...part, explanationImageUrl:''} : part))}>Xóa ảnh</button></div>}
+                          </div>
 
                           {q.type === 'error_correction' && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
