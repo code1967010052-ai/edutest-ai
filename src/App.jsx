@@ -796,19 +796,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!currentUser || currentUser.role === 'student') return;
-    if (visibleWorkspaces.length === 0) {
-      setSelectedWorkspaceId('');
-      setClassWorkspaceId('');
-      return;
-    }
-    if (!selectedWorkspaceId || !visibleWorkspaces.some(w => w.id === selectedWorkspaceId)) {
-      setSelectedWorkspaceId(visibleWorkspaces[0].id);
-      setClassWorkspaceId(visibleWorkspaces[0].id);
-    }
-  }, [visibleWorkspaces, selectedWorkspaceId, currentUser]);
-
-  useEffect(() => {
     if (!takingAssignment || timeLeft <= 0 || previewResultData || receiptCode) return;
     const timer = setInterval(() => {
       setTimeLeft(prev => {
@@ -2258,7 +2245,18 @@ export default function App() {
       return matchFolder && matchQuery;
     });
   }, [myPrivateExams, sharedBankExams, selectedFolderId, examSearchQuery]);
-
+useEffect(() => {
+  if (!currentUser || currentUser.role === 'student') return;
+  if (visibleWorkspaces.length === 0) {
+    setSelectedWorkspaceId('');
+    setClassWorkspaceId('');
+    return;
+  }
+  if (!selectedWorkspaceId || !visibleWorkspaces.some(w => w.id === selectedWorkspaceId)) {
+    setSelectedWorkspaceId(visibleWorkspaces[0].id);
+    setClassWorkspaceId(visibleWorkspaces[0].id);
+  }
+}, [visibleWorkspaces, selectedWorkspaceId, currentUser]);
   // CHẶN TRÌNH DUYỆT NỘI BỘ ZALO / MESSENGER / FACEBOOK — ÉP MỞ BẰNG CHROME / SAFARI
   if (inAppBrowserName && !bypassInAppWarning) {
     const cleanUrl = window.location.href;
