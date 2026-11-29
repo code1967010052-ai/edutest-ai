@@ -652,6 +652,20 @@ export default function App() {
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiNumQuestions, setAiNumQuestions] = useState(10);
   const [uploadedFile, setUploadedFile] = useState(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
+  const importFileRef = useRef(null);
+  const acceptImportedFile = (file) => {
+    if (!file) return;
+    const allowed = /\.(docx|pdf|txt)$/i.test(file.name) || file.type.startsWith('image/');
+    if (!allowed) {
+      setAiErrorMsg('Định dạng chưa hỗ trợ. Hãy chọn Word (.docx), PDF, TXT hoặc ảnh.');
+      setUploadedFile(null);
+      return;
+    }
+    setUploadedFile(file);
+    setAiErrorMsg('');
+    setSuggestProRetry(false);
+  };
   const [rawPasteText, setRawPasteText] = useState('');
   const [aiProcessing, setAiProcessing] = useState(false);
   const [aiStatusText, setAiStatusText] = useState('');
@@ -1350,6 +1364,7 @@ export default function App() {
     maxPlays: 0,
     prefixText: '',
     options: type === 'mcq' ? ['', '', '', ''] : [],
+    optionImages: type === 'mcq' ? ['', '', '', ''] : [],
     answer: type === 'mcq' ? '0' : '',
     correctionText: '',
     explanation: '',
@@ -1372,6 +1387,9 @@ export default function App() {
       type: newType,
       options: newType === 'mcq'
         ? (Array.isArray(old.options) && old.options.length >= 2 ? old.options : ['', '', '', ''])
+        : [],
+      optionImages: newType === 'mcq'
+        ? (Array.isArray(old.optionImages) ? old.optionImages : ['', '', '', ''])
         : [],
       answer: newType === 'mcq' ? '0' : (old.type === 'mcq' ? '' : old.answer),
       correctionText: newType === 'error_correction' ? (old.correctionText || '') : ''
@@ -1409,6 +1427,17 @@ export default function App() {
     const copy = [...questions];
     copy[idx].imageUrl = compressed;
     setQuestions(copy);
+  };
+
+  const handleAttachImageToOption = async (questionIndex, optionIndex, file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    const imageData = await compressImageToDataUrl(file, 1000, 0.82);
+    setQuestions(prev => prev.map((question, i) => {
+      if (i !== questionIndex) return question;
+      const optionImages = [...(question.optionImages || ['', '', '', ''])];
+      optionImages[optionIndex] = imageData;
+      return { ...question, optionImages };
+    }));
   };
 
   const handleAttachAudioFileToQuestion = async (idx, file) => {
@@ -1536,9 +1565,10 @@ export default function App() {
         '2. "error_correction": Tìm & sửa lỗi sai (bọc từ gạch chân trong <u>...</u>, "answer" là từ sai, "correctionText" là từ sửa đúng).',
         '3. "short": Điền từ / Trả lời ngắn / Trắc nghiệm trả lời ngắn.',
         '4. "essay": Tự luận mở hoặc câu trắc nghiệm Đúng/Sai nhiều ý a, b, c, d.',
+        'QUAN TRỌNG VỀ TỌA ĐỘ CẮT ẢNH ĐỀ: Nếu câu trắc nghiệm có A/B/C/D dưới dạng ảnh, phải trả về optionBoxes là mảng 4 khung theo thứ tự A,B,C,D. Mỗi khung [ymin,xmin,ymax,xmax] trên thang 0..1000, hoặc null nếu không có ảnh/trang gốc. Giữ đúng các ký hiệu, hình và công thức nguyên bản.',
         'QUAN TRỌNG VỀ TỰ ĐỘNG CẮT ẢNH ĐỀ:',
         aiCropFullQuestion
-          ? '- Người dùng chọn CẮT TOÀN BỘ TỪNG CÂU THÀNH ẢNH: Với mỗi câu hỏi trên ảnh trang đề, hãy trả về tọa độ khung bao trọn toàn bộ câu hỏi đó trong "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000).'
+          ? '- Chế độ CẮT ẢNH NGUYÊN BẢN: Trả về imageBox bao quanh phần đề dẫn/nội dung câu hỏi, KHÔNG chứa các phương án A/B/C/D; với trắc nghiệm trả về riêng optionBoxes gồm tọa độ A,B,C,D chính xác. Nếu các phương án nằm cùng một hàng, tách theo vị trí cột. Không chép lại công thức để dùng làm ảnh.'
           : '- Nếu câu hỏi có kèm HÌNH VẼ, ĐỒ THỊ, BẢNG BIẾN THIÊN hoặc BẢNG SỐ LIỆU minh họa trên trang ảnh, hãy trả về chính xác tọa độ khung bao quanh phần hình/bảng đó trong trường "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000). Nếu câu chỉ có chữ thuần túy thì để "imageBox": null.',
         '- Hãy tự giải và điền đáp án chính xác nhất vào trường "answer" (với mcq là chuỗi "0", "1", "2" hoặc "3").',
         'Cấu trúc JSON bắt buộc:',
@@ -1554,6 +1584,7 @@ export default function App() {
         '      "answer": "0",',
         '      "correctionText": "",',
         '      "imageBox": [120, 450, 380, 920],',
+        '      "optionBoxes": [[400,100,450,400],[400,500,450,900],[460,100,510,400],[460,500,510,900]],',
         '      "explanation": "Lời giải ngắn gọn",',
         '      "selected": true',
         '    }',
@@ -1663,6 +1694,13 @@ export default function App() {
           if (q._pageImg && Array.isArray(q.imageBox) && q.imageBox.length === 4) {
             croppedImg = await cropRegionFromDataUrl(q._pageImg, q.imageBox);
           }
+          const optionImages = mappedType === 'mcq' && q._pageImg && Array.isArray(q.optionBoxes)
+            ? await Promise.all([0, 1, 2, 3].map(i =>
+                Array.isArray(q.optionBoxes[i])
+                  ? cropRegionFromDataUrl(q._pageImg, q.optionBoxes[i])
+                  : Promise.resolve('')
+              ))
+            : ['', '', '', ''];
           return {
             id: 'q_ai_' + Date.now() + '_' + idx,
             type: mappedType,
@@ -1675,6 +1713,7 @@ export default function App() {
             options: mappedType === 'mcq'
               ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', ''])
               : [],
+            optionImages,
             answer: q.answer !== undefined ? String(q.answer) : (mappedType === 'mcq' ? '0' : ''),
             correctionText: q.correctionText || '',
             explanation: q.explanation || '',
@@ -3241,7 +3280,10 @@ useEffect(() => {
                                     className="w-4 h-4 text-blue-600"
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
-                                  <span className="text-slate-800" dangerouslySetInnerHTML={{ __html: opt }} />
+                                  <span className="text-slate-800 flex-1 min-w-0">
+                                    {opt && <span dangerouslySetInnerHTML={{ __html: opt }} />}
+                                    {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="mt-1.5 max-w-full max-h-44 object-contain rounded-md bg-white" />}
+                                  </span>
                                 </label>
                               );
                             })}
@@ -4909,6 +4951,7 @@ useEffect(() => {
                             {q.options.map((opt, oIdx) => (
                               <div key={oIdx} className={`px-2.5 py-1 rounded-lg text-xs ${String(oIdx) === String(q.answer) ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-white text-slate-700'}`}>
                                 {String.fromCharCode(65 + oIdx)}. <span dangerouslySetInnerHTML={{ __html: opt }} />
+                                {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="max-h-28 max-w-full object-contain mt-1" />}
                               </div>
                             ))}
                           </div>
@@ -4965,7 +5008,21 @@ useEffect(() => {
 
                     {createMode === 'ai_file' && (
                       <div className="space-y-4">
-                        <div className="border-2 border-dashed border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30 rounded-2xl p-8 text-center space-y-3.5">
+                        <div
+                          onDragEnter={e => { e.preventDefault(); e.stopPropagation(); setFileDragActive(true); }}
+                          onDragOver={e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setFileDragActive(true); }}
+                          onDragLeave={e => { e.preventDefault(); e.stopPropagation(); if (!e.currentTarget.contains(e.relatedTarget)) setFileDragActive(false); }}
+                          onDrop={e => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setFileDragActive(false);
+                            acceptImportedFile(e.dataTransfer.files?.[0]);
+                            if (importFileRef.current) importFileRef.current.value = '';
+                          }}
+                          className={`border-2 border-dashed rounded-2xl p-8 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
+                          role="region"
+                          aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
+                        >
                           <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mx-auto">
                             <FileUp className="w-8 h-8" />
                           </div>
@@ -4981,18 +5038,14 @@ useEffect(() => {
                             <Upload className="w-4 h-4" />
                             <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh từ máy...'}</span>
                             <input
+                              ref={importFileRef}
                               type="file"
                               accept=".docx,.pdf,.txt,image/*"
                               className="hidden"
-                              onChange={e => {
-                                if (e.target.files?.[0]) {
-                                  setUploadedFile(e.target.files[0]);
-                                  setAiErrorMsg('');
-                                  setSuggestProRetry(false);
-                                }
-                              }}
+                              onChange={e => acceptImportedFile(e.target.files?.[0])}
                             />
                           </label>
+                          <p className="text-[11px] text-slate-500">Thả tệp từ Explorer trực tiếp vào vùng nét đứt, hoặc nhấn nút Chọn tệp. Mỗi lần chọn 1 tệp.</p>
                           {uploadedFile && (
                             <div className="text-xs text-emerald-700 font-bold">
                               ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
@@ -5555,7 +5608,7 @@ useEffect(() => {
                           {q.type === 'mcq' && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                               {q.options.map((opt, oIdx) => (
-                                <div key={oIdx} className="flex items-center gap-2">
+                                <div key={oIdx} className="flex items-center gap-2 flex-wrap">
                                   <input
                                     type="radio"
                                     name={`ans_${q.id}`}
@@ -5578,6 +5631,21 @@ useEffect(() => {
                                     placeholder={`Phương án ${String.fromCharCode(65 + oIdx)}`}
                                     className={`flex-1 px-3 py-1.5 border rounded-lg text-sm outline-none ${String(q.answer) === String(oIdx) ? 'border-emerald-500 bg-emerald-50/40 font-medium' : 'border-slate-200'}`}
                                   />
+                                  <label className="px-2 py-1.5 border border-blue-200 text-blue-700 bg-blue-50 rounded-lg text-xs font-bold cursor-pointer" title="Tải ảnh riêng cho phương án này">
+                                    <ImageIcon className="w-4 h-4" />
+                                    <input type="file" accept="image/*" className="hidden" onChange={e => handleAttachImageToOption(idx, oIdx, e.target.files?.[0])} />
+                                  </label>
+                                  {q.optionImages?.[oIdx] && (
+                                    <div className="w-full pl-7 flex gap-2 items-start">
+                                      <img src={q.optionImages[oIdx]} alt={`Ảnh đáp án ${String.fromCharCode(65 + oIdx)}`} className="max-h-28 max-w-[90%] object-contain rounded-lg border border-slate-200 bg-white" />
+                                      <button type="button" className="text-xs text-red-600 font-semibold" onClick={() => {
+                                        const copy = [...questions];
+                                        copy[idx] = { ...copy[idx], optionImages: [...(copy[idx].optionImages || ['', '', '', ''])] };
+                                        copy[idx].optionImages[oIdx] = '';
+                                        setQuestions(copy);
+                                      }}>Xóa ảnh</button>
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                             </div>
