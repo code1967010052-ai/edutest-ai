@@ -1232,6 +1232,22 @@ export default function App() {
   const [fontScale, setFontScale] = useState(() => Number(localStorage.getItem('edutest_font_scale')) || 105);
   const [voiceEnabled, setVoiceEnabled] = useState(() => localStorage.getItem('edutest_voice_enabled') !== 'false');
   const [notifOpen, setNotifOpen] = useState(false);
+  // Chỉ ẩn thông báo của tài khoản/đơn vị hiện tại; KHÔNG xóa bài nộp Firestore.
+  const [dismissedNoticeIds, setDismissedNoticeIds] = useState([]);
+  const noticeStorageKey = `edutest_dismissed_notices_${currentUser?.id || 'guest'}_${selectedWorkspaceId || 'all'}`;
+  useEffect(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(noticeStorageKey) || '[]');
+      setDismissedNoticeIds(Array.isArray(value) ? value : []);
+    } catch { setDismissedNoticeIds([]); }
+  }, [noticeStorageKey]);
+  const dismissNotices = (ids) => {
+    setDismissedNoticeIds(previous => {
+      const next = [...new Set([...previous, ...ids.map(String)])];
+      try { localStorage.setItem(noticeStorageKey, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
   const fiveMinWarnedRef = useRef(false);
 
   useEffect(() => {
@@ -1378,6 +1394,8 @@ export default function App() {
   const [gradingSubmission, setGradingSubmission] = useState(null);
   const [manualEssayScores, setManualEssayScores] = useState({});
   const [teacherComment, setTeacherComment] = useState('');
+  const [gradingSaving, setGradingSaving] = useState(false);
+  const [gradingError, setGradingError] = useState('');
 
   // State Quản lý tạo tài khoản Giáo viên & Quản trị viên từ bánh răng
   const [staffMgmtSubTab, setStaffMgmtSubTab] = useState('profile'); // 'profile' | 'create_staff'
@@ -3012,18 +3030,36 @@ export default function App() {
   };
 
   const handleSaveManualGrading = async (targetSub = gradingSubmission) => {
-    if (!targetSub) return;
-    const extraScore = Object.values(manualEssayScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
+    if (!targetSub || gradingSaving) return;
+    const gradingExam = exams.find(e => e.id === targetSub.examId);
+    const essayQuestions = gradingExam?.questions?.filter(q => q.type === 'essay') || [];
+    for (const q of essayQuestions) {
+      const value = Number(manualEssayScores[q.id] ?? 0);
+      if (!Number.isFinite(value) || value < 0 || value > Number(q.points || 0)) {
+        setGradingError(`Điểm câu ${q.questionRef || essayQuestions.indexOf(q) + 1} phải nằm từ 0 đến ${q.points || 0}.`);
+        return;
+      }
+    }
+    const extraScore = essayQuestions.reduce((sum, q) => sum + Number(manualEssayScores[q.id] ?? 0), 0);
     const totalFinal = Number((Number(targetSub.autoScore || 0) + extraScore).toFixed(2));
-    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', targetSub.id), {
-      essayScores: manualEssayScores,
-      essayScore: Number(extraScore.toFixed(2)),
-      finalScore: totalFinal,
-      teacherComment: teacherComment.trim(),
-      status: 'graded',
-      gradedAt: new Date().toISOString()
-    });
-    setGradingSubmission(null);
+    setGradingError('');
+    setGradingSaving(true);
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', targetSub.id), {
+        essayScores: Object.fromEntries(essayQuestions.map(q => [q.id, Number(manualEssayScores[q.id] ?? 0)])),
+        essayScore: Number(extraScore.toFixed(2)),
+        finalScore: totalFinal,
+        teacherComment: teacherComment.trim(),
+        status: 'graded',
+        gradedAt: new Date().toISOString()
+      });
+      setGradingSubmission(null);
+    } catch (error) {
+      setGradingError('Không lưu được điểm. Kiểm tra kết nối và quyền ghi dữ liệu rồi thử lại.');
+      console.error('EduTest: save manual grading failed', error);
+    } finally {
+      setGradingSaving(false);
+    }
   };
 
   const copyShareUrl = (code) => {
@@ -4404,10 +4440,14 @@ useEffect(() => {
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
+  const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
+  const gradingQs = gradingExam?.questions || [];
 
   const pendingGradeSubs = wsSubmissions.filter(s => s.status === 'pending_grading');
-  const recentSubs = [...wsSubmissions].sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt)).slice(0, 5);
-  const notifCount = pendingGradeSubs.length > 0 ? pendingGradeSubs.length : Math.min(recentSubs.length, 3);
+  const recentSubs = [...wsSubmissions]
+    .sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt))
+    .filter(sub => !dismissedNoticeIds.includes(String(sub.id)));
+  const notifCount = recentSubs.length;
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#F5F8FF] via-[#EEF4FE] to-[#E6F0FE] flex relative overflow-x-clip">
@@ -4752,21 +4792,28 @@ useEffect(() => {
                 {notifOpen && (
                   <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-2rem))] bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <span className="text-xs font-bold text-slate-800">Thông báo bài thi ({wsSubmissions.length} bài nộp)</span>
-                      <button type="button" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+                      <span className="text-xs font-bold text-slate-800">Thông báo bài thi ({notifCount} chưa xóa)</span>
+                      <div className="flex items-center gap-2">
+                        {recentSubs.length > 0 && (
+                          <button type="button" onClick={() => dismissNotices(recentSubs.map(sub => sub.id))} className="text-[11px] font-semibold text-red-600 hover:underline">Xóa tất cả</button>
+                        )}
+                        <button type="button" aria-label="Đóng thông báo" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+                      </div>
                     </div>
                     {recentSubs.length === 0 ? (
                       <div className="py-4 text-center text-xs text-slate-400">Chưa có bài nộp mới nào.</div>
                     ) : (
                       <div className="space-y-1.5 max-h-60 overflow-y-auto">
                         {recentSubs.map(sub => (
-                          <div
-                            key={sub.id}
-                            onClick={() => { setNotifOpen(false); setSelectedAssignmentId(sub.assignmentId); setActiveTab('assign_detail'); }}
-                            className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 cursor-pointer text-xs space-y-0.5 transition"
-                          >
-                            <div className="font-bold text-slate-900">{sub.studentName} đã nộp bài</div>
-                            <div className="text-slate-500 truncate">{sub.examTitle} • Điểm: {sub.finalScore ?? sub.autoScore}đ</div>
+                          <div key={sub.id} className="flex gap-1 items-start p-2 rounded-xl bg-slate-50 text-xs">
+                            <button type="button"
+                              onClick={() => { setNotifOpen(false); setSelectedAssignmentId(sub.assignmentId); setAssignDetailSubTab('stats'); setActiveTab('assign_detail'); }}
+                              className="flex-1 min-w-0 p-1 text-left hover:bg-blue-50 rounded-lg space-y-0.5"
+                            >
+                              <div className="font-bold text-slate-900">{sub.studentName} đã nộp bài</div>
+                              <div className="text-slate-500 truncate">{sub.examTitle} • Điểm: {sub.finalScore ?? sub.autoScore}đ</div>
+                            </button>
+                            <button type="button" aria-label={`Xóa thông báo của ${sub.studentName}`} title="Xóa thông báo (không xóa bài nộp)" onClick={() => dismissNotices([sub.id])} className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><X className="w-4 h-4" /></button>
                           </div>
                         ))}
                       </div>
@@ -7885,6 +7932,7 @@ useEffect(() => {
                                       setGradingSubmission(sub);
                                       setManualEssayScores(sub.essayScores || {});
                                       setTeacherComment(sub.teacherComment || '');
+                                      setGradingError('');
                                     }}
                                     className="w-full py-2 bg-white hover:bg-blue-50 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
                                   >
@@ -8496,6 +8544,78 @@ useEffect(() => {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+          {/* V23 – Chi tiết bài làm từ bảng thống kê: kiểm tra bài nộp và chấm tay tự luận. */}
+          {gradingSubmission && currentUser.role !== 'student' && (
+            <div className="fixed inset-0 z-[100] bg-slate-950/60 p-3 sm:p-6 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget && !gradingSaving) setGradingSubmission(null); }}>
+              <div role="dialog" aria-modal="true" aria-label="Xem bài làm và chấm điểm" className="bg-white w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-extrabold text-slate-900">Chi tiết bài làm & Chấm điểm</h2>
+                    <div className="text-sm text-slate-600">{gradingSubmission.studentName} · {gradingSubmission.studentCode} · {gradingSubmission.examTitle}</div>
+                    <div className="text-xs text-blue-700">Điểm tự động: {gradingSubmission.autoScore ?? 0} · Trạng thái: {gradingSubmission.status === 'graded' ? 'Đã chấm' : 'Chờ giáo viên chấm'}</div>
+                  </div>
+                  <button type="button" aria-label="Đóng chi tiết bài làm" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+                </div>
+                <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                  {gradingQs.length === 0 && <p className="p-3 rounded-xl bg-amber-50 text-amber-900 text-sm">Không tìm thấy đề gốc tương ứng. Chưa thể hiển thị từng câu để chấm. Vui lòng kiểm tra kho đề.</p>}
+                  {gradingQs.map((q, i) => {
+                    const value = gradingSubmission.answers?.[q.id];
+                    const answerImg = gradingSubmission.answerImages?.[q.id];
+                    const result = evaluateSubmission([q], gradingSubmission.answers || {}).details[0];
+                    const studentText = q.type === 'true_false'
+                      ? (q.statements || []).map((st, n) => `${n + 1}. ${tfAnswerLabel(value?.[st.id], isEnglishExam(gradingExam?.subject))}`).join(' · ')
+                      : q.type === 'mcq'
+                      ? (value === undefined || value === '' ? '(Chưa trả lời)' : `${String.fromCharCode(65 + Number(value))}. ${q.options?.[Number(value)] || ''}`)
+                      : q.type === 'error_correction' ? `${value?.choice || ''} → ${value?.fix || ''}`
+                      : (typeof value === 'string' ? value : '');
+                    return (
+                      <div key={q.id} className="border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3">
+                        <div className="flex justify-between items-center gap-2 text-sm">
+                          <strong className="text-blue-800">Câu {q.questionRef || i + 1} · {QUESTION_TYPE_LABELS[q.type] || q.type}</strong>
+                          <span className="text-slate-500">Tối đa {q.points || 0} điểm</span>
+                        </div>
+                        {q.groupStem && <div className="text-xs p-2 bg-blue-50 rounded-lg whitespace-pre-wrap">{q.groupStem}</div>}
+                        {q.passage && <div className="text-xs p-2 bg-slate-50 rounded-lg whitespace-pre-wrap">{q.passage}</div>}
+                        {q.prompt && <div className="text-sm whitespace-pre-wrap" dangerouslySetInnerHTML={{ __html: q.prompt }} />}
+                        {q.imageUrl && <img src={q.imageUrl} alt={`Đề câu ${i + 1}`} className="max-w-full max-h-96 object-contain rounded-lg border" />}
+                        <div className="rounded-lg bg-slate-50 p-3 space-y-2 text-sm">
+                          <div><strong>Bài làm:</strong> <span className="whitespace-pre-wrap">{studentText || (answerImg ? 'Có ảnh bài làm' : '(Bỏ trống)')}</span></div>
+                          {answerImg && <img src={answerImg} alt={`Bài làm bằng ảnh câu ${i + 1}`} className="max-w-full max-h-[500px] object-contain rounded-lg border" />}
+                          {q.type !== 'essay' && (
+                            <div className="text-xs font-semibold text-blue-800">Chấm tự động: {result?.earned ?? 0}/{q.points || 0} điểm</div>
+                          )}
+                          {q.answer && <div className="text-xs text-emerald-800"><strong>Đáp án mẫu:</strong> {String(q.answer)}</div>}
+                        </div>
+                        {q.type === 'essay' && (
+                          <label className="flex flex-wrap items-center gap-3 text-sm font-semibold">
+                            Điểm giáo viên chấm:
+                            <input type="number" min="0" max={Number(q.points || 0)} step="0.01"
+                              value={manualEssayScores[q.id] ?? ''}
+                              onChange={e => setManualEssayScores(prev => ({ ...prev, [q.id]: e.target.value }))}
+                              placeholder="0"
+                              className="w-28 px-3 py-2 border border-blue-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-200" />
+                            <span className="text-xs text-slate-500">/ {q.points || 0} điểm</span>
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <label className="block text-sm font-semibold text-slate-800 space-y-2">
+                    <span>Nhận xét của giáo viên</span>
+                    <textarea rows={3} value={teacherComment} onChange={e => setTeacherComment(e.target.value)}
+                      placeholder="Nhận xét về bài làm của học sinh..." className="w-full border border-slate-300 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
+                  </label>
+                  <div className="p-3 rounded-xl bg-blue-50 text-xs text-blue-900">Chấm tự luận thủ công. AI chấm theo band IELTS Writing/Speaking chưa được tích hợp; giáo viên xác nhận điểm chính thức.</div>
+                  {gradingError && <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-700">{gradingError}</div>}
+                </div>
+                <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+                  <button type="button" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-semibold">Đóng</button>
+                  <button type="button" disabled={gradingSaving || gradingQs.length === 0} onClick={() => handleSaveManualGrading()}
+                    className="px-4 py-2 bg-blue-600 disabled:opacity-50 hover:bg-blue-700 text-white rounded-xl text-sm font-bold">{gradingSaving ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}</button>
+                </div>
+              </div>
             </div>
           )}
         </main>
