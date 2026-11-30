@@ -303,18 +303,15 @@ function EduManualPdfImporter({ file, subject, onImport }) {
   const [error, setError] = useState('');
   const [rect, setRect] = useState(null);
   const [drafts, setDrafts] = useState([]);
-  const [mode, setMode] = useState('question');
-  const [targetId, setTargetId] = useState('');
-  const [label, setLabel] = useState('');
-  const [group, setGroup] = useState('');
+  const [phase, setPhase] = useState('questions'); // questions -> answers -> editor
+  const [answerIndex, setAnswerIndex] = useState(0);
+  const [answerKind, setAnswerKind] = useState('solution');
   const [questionType, setQuestionType] = useState('essay');
-  const [suggestionsVisible, setSuggestionsVisible] = useState(true);
-  const [rectSource, setRectSource] = useState('manual');
-  const [regionTask, setRegionTask] = useState('question');
   const startRef = useRef(null);
   useEffect(() => {
     let active = true;
-    setPages([]); setDrafts([]); setRect(null); setPageIndex(0); setError(''); setRegionTask('question');
+    setPages([]); setDrafts([]); setRect(null); setPageIndex(0);
+    setError(''); setPhase('questions'); setAnswerIndex(0);
     if (!file || !/\.pdf$/i.test(file.name)) return;
     setBusy(true);
     readPdfPagesForManualImport(file)
@@ -324,154 +321,147 @@ function EduManualPdfImporter({ file, subject, onImport }) {
     return () => { active = false; };
   }, [file]);
   const current = pages[pageIndex];
-  const changePageRole = (role) => {
-    setPages(old => old.map((p, i) => i === pageIndex ? { ...p, role } : p));
-    setRect(null);
-  };
-  const coords = e => {
+  const activeQuestion = drafts[answerIndex];
+  const pointerPosition = e => {
     const b = e.currentTarget.getBoundingClientRect();
-    return { x: Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), y: Math.max(0, Math.min(1, (e.clientY - b.top) / b.height)) };
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX-b.left)/b.width)),
+      y: Math.max(0, Math.min(1, (e.clientY-b.top)/b.height))
+    };
   };
   const startDrag = e => {
+    if (busy) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = coords(e);
-    startRef.current = pt;
-    setRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
+    const at = pointerPosition(e);
+    startRef.current = at;
+    setRect({ x: at.x, y: at.y, w: 0, h: 0 });
   };
   const moveDrag = e => {
     if (!startRef.current) return;
-    const pt = coords(e); const st = startRef.current;
-    setRect({ x: Math.min(st.x, pt.x), y: Math.min(st.y, pt.y), w: Math.abs(st.x - pt.x), h: Math.abs(st.y - pt.y) });
+    const p = pointerPosition(e); const a = startRef.current;
+    setRect({x:Math.min(a.x,p.x),y:Math.min(a.y,p.y),w:Math.abs(a.x-p.x),h:Math.abs(a.y-p.y)});
   };
   const endDrag = () => { startRef.current = null; };
-  const chooseSuggestion = (suggestion) => {
-    setRect({x:suggestion.x,y:suggestion.y,w:suggestion.w,h:suggestion.h});
-    setRectSource('suggested');
-    if(suggestion.role==='solution') setMode('solution');
-    else if(mode==='solution') setMode('question');
-    setLabel(suggestion.label.replace(/\s+/g,' ').slice(0,90));
-  };
-  const adjustRect = (side, delta) => setRect(old => {
-    if (!old) return old;
-    const copy={...old};
-    if(side==='left') {const end=copy.x+copy.w;copy.x=Math.min(end-.02,Math.max(0,copy.x+delta));copy.w=end-copy.x;}
-    if(side==='top') {const end=copy.y+copy.h;copy.y=Math.min(end-.02,Math.max(0,copy.y+delta));copy.h=end-copy.y;}
-    if(side==='right') copy.w=Math.max(.02,Math.min(1-copy.x,copy.w+delta));
-    if(side==='bottom') copy.h=Math.max(.02,Math.min(1-copy.y,copy.h+delta));
-    return copy;
-  });
-  const addSelected = async () => {
-    if (!current || !rect || rect.w < 0.02 || rect.h < 0.015) { setError('Hãy kéo chuột khoanh vùng chứa toàn bộ câu hỏi hoặc lời giải.'); return; }
-    if (current.role === 'solution' && mode === 'question') { setError('Trang này được đánh dấu là LỜI GIẢI. Hãy chọn gắn ảnh lời giải hoặc đổi phân loại nếu đây thực sự là đề.'); return; }
-    if (['solution','answer','stem'].includes(mode) && !targetId) { setError('Hãy chọn câu/ý cần gắn vùng khoanh trước.'); return; }
+  const saveCrop = async () => {
+    if (!current || !rect || rect.w < .02 || rect.h < .015) {
+      setError('Thầy hãy kéo chuột khoanh toàn bộ nội dung trước khi nhấn Nhận & lưu.'); return;
+    }
+    if (phase === 'answers' && !activeQuestion) {
+      setError('Chưa có câu hỏi để gắn đáp án.'); return;
+    }
     setBusy(true); setError('');
     try {
       const image = await eduCropManualPage(current.image, rect);
-      if (mode === 'solution' || mode === 'answer') {
-        const q = drafts.find(q => q.id === targetId);
-        if (!q) throw new Error('Không tìm thấy câu/ý đã chọn.');
-        const combined = await eduAppendExplanationCrop(q.explanationImageUrl, image);
-        setDrafts(items => items.map(item => item.id === targetId ? {
-          ...item, explanationImageUrl:combined,
-          explanation: mode==='answer' && !item.explanation?.includes('Ảnh đáp án gốc')
-            ? [item.explanation, 'Ảnh đáp án gốc đã gắn. Giáo viên xác nhận đáp án ở trang chỉnh sửa.'].filter(Boolean).join('\n')
-            : item.explanation
-        } : item));
-      } else if (mode === 'stem') {
-        setDrafts(items => items.map(q => q.id === targetId ? { ...q, groupStem: q.groupStem || 'Đề dẫn chung: xem ảnh gốc đính kèm', imageUrl: q.imageUrl || image } : q));
-      } else {
-        const id = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        setDrafts(items => [...items, {
-          id, type: questionType, prompt: label.trim() || `Câu ${items.length + 1} (xem ảnh đề gốc)`,
-          imageUrl: image, passage: '', prefixText: '', mediaUrl: '', maxPlays: 0,
-          options: questionType === 'mcq' ? ['', '', '', ''] : [],
-          optionImages: ['', '', '', ''], answer: questionType === 'mcq' ? '0' : '',
-          statements: questionType === 'true_false' ? [
-            {id:`${id}_a`,text:'',answer:'T',imageUrl:''}, {id:`${id}_b`,text:'',answer:'T',imageUrl:''}
+      if (phase === 'questions') {
+        const index = drafts.length + 1;
+        const id = `manual_${Date.now()}_${index}`;
+        setDrafts(old => [...old, {
+          id, type: questionType, prompt: `Câu ${index} (xem ảnh đề gốc)`, imageUrl: image,
+          passage: '', prefixText: '', mediaUrl: '', maxPlays: 0,
+          options: questionType==='mcq' ? ['','','',''] : [],
+          optionImages:['','','',''], answer: questionType==='mcq' ? '0' : '',
+          statements:questionType==='true_false' ? [
+            {id:`${id}_a`,text:'',answer:'T',imageUrl:''},
+            {id:`${id}_b`,text:'',answer:'T',imageUrl:''}
           ] : [],
-          groupTitle: group.trim(), groupStem: '',
-          groupId: group.trim() ? 'manual_group_' + group.trim().toLowerCase().replace(/\s+/g, '_') : '',
-          explanation: '', explanationImageUrl: '', correctionText: '', questionRef: '',
+          groupTitle:'', groupStem:'', groupId:'',
+          explanation:'', explanationImageUrl:'', correctionText:'', questionRef:''
         }]);
-        setLabel('');
+      } else {
+        const oldImage = activeQuestion.explanationImageUrl || '';
+        const combined = await eduAppendExplanationCrop(oldImage, image);
+        setDrafts(old => old.map((q,i) => i===answerIndex ? {
+          ...q,
+          explanationImageUrl:combined,
+          explanation: q.explanation || 'Xem ảnh đáp án và lời giải gốc đính kèm.'
+        } : q));
+        // Mỗi lần nhận/lưu chuyển qua câu tiếp theo; vẫn có thể quay lại bằng nút "Câu trước".
+        setAnswerIndex(i => Math.min(i+1, drafts.length-1));
       }
       setRect(null);
-    } catch (e) { setError(e.message || 'Không thể cắt ảnh.'); }
+    } catch (e) { setError(e.message || 'Không thể lưu ảnh đã khoanh.'); }
     finally { setBusy(false); }
+  };
+  const switchToAnswers = () => {
+    if (!drafts.length) { setError('Hãy khoanh ít nhất một câu hỏi trước.'); return; }
+    setPhase('answers'); setAnswerIndex(0); setRect(null); setError('');
+    const solutionPage = pages.findIndex(p => p.role==='solution');
+    if (solutionPage>=0) setPageIndex(solutionPage);
+  };
+  const finish = () => {
+    if (!drafts.length) { setError('Chưa có câu hỏi nào.'); return; }
+    setError('');
+    onImport(drafts);
   };
   if (!file || !/\.pdf$/i.test(file.name)) return null;
   return (
-    <div className="border border-blue-200 bg-blue-50/40 rounded-2xl p-4 space-y-3">
-      <h3 className="font-extrabold text-blue-900">BƯỚC 1 – Quét và khoanh vùng PDF (không dùng Gemini)</h3>
-      <p className="text-xs text-slate-600">Bấm “Tự gợi ý khung” cho PDF có lớp chữ, sau đó chọn khung hoặc kéo lại khung bằng tay. Khoanh đề, đáp án và lời giải tại đây; chỉnh câu hỏi, đáp án và điểm ở trang riêng sau khi hoàn tất quét. PDF scan không có lớp chữ cần khoanh thủ công.</p>
-      {busy && <p className="text-sm text-blue-700 font-bold">Đang xử lý ảnh PDF trong trình duyệt...</p>}
-      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-2">{error}</p>}
-      {current && <>
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <button type="button" disabled={pageIndex===0} onClick={()=>{setPageIndex(i=>i-1);setRect(null)}} className="border rounded-lg bg-white px-3 py-2 disabled:opacity-40">← Trang trước</button>
-          <span className="font-bold">Trang {pageIndex+1}/{pages.length}</span>
-          <button type="button" disabled={pageIndex===pages.length-1} onClick={()=>{setPageIndex(i=>i+1);setRect(null)}} className="border rounded-lg bg-white px-3 py-2 disabled:opacity-40">Trang sau →</button>
-          <label className="text-xs font-semibold">Phân loại trang:</label>
-          <select className="border rounded-lg p-2 bg-white" value={current.role} onChange={e=>changePageRole(e.target.value)}>
-            <option value="exam">Đề thi</option><option value="solution">Đáp án / Lời giải</option><option value="mixed">Có cả đề và lời giải</option>
-          </select>
-        </div>
-        <div className="flex flex-wrap gap-2 items-center text-xs">
-          <button type="button" onClick={()=>setSuggestionsVisible(v=>!v)} className="px-3 py-2 rounded-lg bg-indigo-100 text-indigo-800 font-bold">{suggestionsVisible ? 'Ẩn khung gợi ý' : 'Tự gợi ý khung từ chữ PDF'}</button>
-          <span className="text-slate-600">Trang này có {current.suggestions?.length || 0} vùng gợi ý; chọn khung tím hoặc tự kéo khung khác.</span>
-        </div>
-        <div className="relative border rounded-xl overflow-hidden bg-white select-none touch-none cursor-crosshair" onPointerDown={e=>{setRectSource('manual');startDrag(e)}} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
-          <img src={current.image} alt={`Trang ${pageIndex+1} của PDF`} className="block w-full pointer-events-none" draggable={false}/>
-          {suggestionsVisible && (current.suggestions||[]).map((suggestion,i)=>(
-            <button type="button" key={i} title={suggestion.label} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();chooseSuggestion(suggestion)}} className="absolute border-2 border-fuchsia-600 bg-fuchsia-300/15 hover:bg-fuchsia-300/35" style={{left:`${suggestion.x*100}%`,top:`${suggestion.y*100}%`,width:`${suggestion.w*100}%`,height:`${suggestion.h*100}%`}}>
-              <span className="absolute left-0 top-0 max-w-full truncate bg-fuchsia-700 text-white text-[9px] px-1">{suggestion.label}</span>
-            </button>
-          ))}
-          {rect && <div className="absolute pointer-events-none border-2 border-blue-600 bg-blue-400/20" style={{left:`${rect.x*100}%`,top:`${rect.y*100}%`,width:`${rect.w*100}%`,height:`${rect.h*100}%`}}/>}
-        </div>
-        {rect && <div className="bg-white border border-blue-200 rounded-lg p-2 text-xs space-y-2">
-          <p className="font-semibold">Khung đang chọn ({rectSource==='suggested'?'máy gợi ý':'vẽ tay'}). Chỉnh ranh giới nếu còn thiếu chữ:</p>
-          <div className="flex flex-wrap gap-2">
-            {[['left',-0.01,'← Trái'],['right',0.01,'Phải →'],['top',-0.01,'↑ Trên'],['bottom',0.01,'Dưới ↓']].map(([side,d,label])=><button key={side} type="button" className="border rounded-lg px-2 py-1.5 bg-slate-50" onClick={()=>adjustRect(side,d)}>{label}</button>)}
-            <button type="button" className="border rounded-lg px-2 py-1.5 text-red-700" onClick={()=>setRect(null)}>Bỏ khung chọn</button>
-          </div>
-        </div>}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <label className="text-xs font-bold">Vùng đang khoanh để làm gì?
-            <select value={mode} onChange={e=>setMode(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
-              <option value="question">Đề bài / Câu / Bài / Ý</option><option value="answer">Ảnh đáp án (gắn vào câu/ý)</option><option value="solution">Lời giải / Hướng dẫn giải</option><option value="stem">Đề dẫn chung</option>
+    <div className="border border-blue-200 bg-blue-50/40 rounded-2xl p-4 space-y-4">
+      <h3 className="font-extrabold text-blue-900">QUÉT ĐỀ PDF – KHOANH TỪNG CÂU</h3>
+      <div className="flex gap-2 text-xs font-bold flex-wrap">
+        <span className={`px-3 py-2 rounded-lg ${phase==='questions'?'bg-blue-600 text-white':'bg-white text-slate-600 border'}`}>1. Khoanh câu hỏi</span>
+        <span className={`px-3 py-2 rounded-lg ${phase==='answers'?'bg-blue-600 text-white':'bg-white text-slate-600 border'}`}>2. Khoanh đáp án / lời giải</span>
+        <span className="px-3 py-2 rounded-lg bg-white border text-slate-600">3. Trang chỉnh sửa đề</span>
+      </div>
+      {busy && <p className="text-sm text-blue-700 font-semibold">Đang xử lý PDF...</p>}
+      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">{error}</p>}
+      {phase==='questions' ? (
+        <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
+          <div className="font-extrabold text-blue-800 text-lg">Đang khoanh: Câu {drafts.length+1}</div>
+          <p className="text-xs text-slate-600">Kéo chuột khoanh trọn câu trên trang PDF. Nhấn “Nhận & lưu” để tự chuyển sang Câu {drafts.length+2}. Các câu có nhiều ý có thể khoanh chung rồi tách ở trang chỉnh sửa.</p>
+          <label className="block text-xs font-semibold">Dạng câu (có thể sửa sau)
+            <select value={questionType} onChange={e=>setQuestionType(e.target.value)} className="block w-full mt-1 border rounded-lg p-2 bg-white">
+              <option value="essay">Tự luận / Nộp ảnh</option>
+              <option value="short">Trả lời ngắn</option>
+              <option value="mcq">Trắc nghiệm A–D</option>
+              <option value="true_false">{String(subject).toLowerCase().includes('anh')?'True / False':'Đúng / Sai'}</option>
             </select>
           </label>
-          {['solution','answer','stem'].includes(mode) ?
-            <label className="text-xs font-bold">Gắn lời giải cho câu nào?
-              <select value={targetId} onChange={e=>setTargetId(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
-                <option value="">-- Chọn câu --</option>
-                {drafts.map((q,i)=><option key={q.id} value={q.id}>{i+1}. {q.prompt}</option>)}
-              </select>
-            </label>
-          : <>
-            <label className="text-xs font-bold">Tên câu/ý (không bắt buộc)
-              <input value={label} onChange={e=>setLabel(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white" placeholder="VD: Câu I.1"/>
-            </label>
-            <label className="text-xs font-bold">Nhóm câu (không bắt buộc)
-              <input value={group} onChange={e=>setGroup(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white" placeholder="VD: Câu I"/>
-            </label>
-            <label className="text-xs font-bold">Loại câu hỏi
-              <select value={questionType} onChange={e=>setQuestionType(e.target.value)} className="mt-1 block w-full border rounded-lg p-2 bg-white">
-                <option value="essay">Tự luận / Nộp ảnh</option><option value="short">Trả lời ngắn</option><option value="mcq">Trắc nghiệm A–D (nhập đáp án ở bước sửa)</option><option value="true_false">{String(subject).toLowerCase().includes('anh') ? 'True / False' : 'Đúng / Sai'} (nhập từng ý ở bước sửa)</option>
-              </select>
-            </label>
-          </>}
         </div>
-        <button type="button" disabled={busy} onClick={addSelected} className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold disabled:opacity-40">{mode==='solution' ? 'Gắn ảnh lời giải' : mode==='answer' ? 'Gắn ảnh đáp án' : mode==='stem' ? 'Gắn đề dẫn chung' : '+ Thêm câu đã khoanh'}</button>
+      ) : (
+        <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
+          <div className="font-extrabold text-blue-800 text-lg">Khoanh đáp án / lời giải: Câu {answerIndex+1}/{drafts.length}</div>
+          <p className="text-xs text-slate-600">Chuyển tới trang đáp án, khoanh vùng tương ứng với Câu {answerIndex+1}. Mỗi lần “Nhận & lưu” sẽ chuyển sang câu tiếp theo.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={answerIndex===0 || busy} onClick={()=>{setAnswerIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Câu trước</button>
+            <select value={answerIndex} onChange={e=>{setAnswerIndex(Number(e.target.value));setRect(null);}} className="border rounded-lg px-3 py-2 bg-white">
+              {drafts.map((q,i)=><option key={q.id} value={i}>Câu {i+1}</option>)}
+            </select>
+            <button type="button" disabled={answerIndex>=drafts.length-1 || busy} onClick={()=>{setAnswerIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Bỏ qua / Câu tiếp →</button>
+          </div>
+          <p className="text-xs text-slate-500">Có thể khoanh nhiều lần cho cùng một câu. Ảnh đáp án/lời giải được gắn vào câu, không tạo câu mới.</p>
+        </div>
+      )}
+      {current && <>
+        <div className="flex gap-2 items-center flex-wrap text-sm">
+          <button type="button" disabled={pageIndex===0 || busy} onClick={()=>{setPageIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Trang trước</button>
+          <span className="font-bold">Trang {pageIndex+1}/{pages.length}</span>
+          <button type="button" disabled={pageIndex>=pages.length-1 || busy} onClick={()=>{setPageIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Trang sau →</button>
+        </div>
+        <div className="relative border rounded-xl overflow-hidden bg-white select-none touch-none cursor-crosshair" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
+          <img src={current.image} alt={`Trang ${pageIndex+1} của PDF`} className="block w-full pointer-events-none" draggable={false}/>
+          {rect && <div className="absolute pointer-events-none border-2 border-blue-600 bg-blue-400/20" style={{left:`${rect.x*100}%`,top:`${rect.y*100}%`,width:`${rect.w*100}%`,height:`${rect.h*100}%`}}/>}
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <button type="button" disabled={!rect || busy} onClick={saveCrop} className="px-5 py-3 rounded-xl bg-blue-600 text-white font-extrabold disabled:opacity-40">Nhận & lưu {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`}</button>
+          <button type="button" disabled={!rect || busy} onClick={()=>setRect(null)} className="px-3 py-2 rounded-lg border bg-white disabled:opacity-40">Khoanh lại</button>
+          {phase==='questions' ? (
+            <button type="button" disabled={!drafts.length || busy} onClick={switchToAnswers} className="px-5 py-3 rounded-xl bg-amber-500 text-white font-extrabold disabled:opacity-40">Khoanh đáp án →</button>
+          ) : (
+            <button type="button" disabled={!drafts.length || busy} onClick={finish} className="px-5 py-3 rounded-xl bg-emerald-600 text-white font-extrabold disabled:opacity-40">Hoàn thành → Trang chỉnh sửa</button>
+          )}
+        </div>
       </>}
-      <div className="text-sm font-bold">Đã chọn {drafts.length} câu</div>
-      <div className="max-h-44 overflow-y-auto space-y-1">
-        {drafts.map((q,i)=><div key={q.id} className="flex items-center justify-between bg-white rounded-lg px-3 py-2 text-xs gap-2"><span>{i+1}. {q.prompt} {q.explanationImageUrl ? '✓ có ảnh lời giải' : ''}</span><button type="button" onClick={()=>setDrafts(old=>old.filter(x=>x.id!==q.id))} className="text-red-600 font-bold">Xóa</button></div>)}
+      <div className="text-sm font-bold">Đã lưu {drafts.length} câu hỏi</div>
+      <div className="max-h-40 overflow-y-auto space-y-1">
+        {drafts.map((q,i)=><div key={q.id} className="bg-white border rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+          <span>Câu {i+1} {q.explanationImageUrl?'✓ đã có ảnh đáp án/lời giải':''}</span>
+          {phase==='questions' ? <button type="button" disabled={busy} onClick={()=>setDrafts(old=>old.filter(x=>x.id!==q.id).map((x,j)=>({...x,prompt:`Câu ${j+1} (xem ảnh đề gốc)`})))} className="font-semibold text-red-600">Xóa</button> :
+          <button type="button" onClick={()=>{setAnswerIndex(i);setRect(null);}} className="font-semibold text-blue-700">Chọn câu</button>}
+        </div>)}
       </div>
-      <button type="button" disabled={!drafts.length || busy} onClick={()=>onImport(drafts)} className="w-full rounded-xl px-4 py-3 bg-emerald-600 text-white font-bold disabled:opacity-40">Hoàn tất quét → Mở trang chỉnh sửa riêng ({drafts.length} câu)</button>
-      <p className="text-xs text-amber-800">Lưu ý: Câu trắc nghiệm/True-False cần nhập đáp án ở trang chỉnh sửa. Giáo viên cần đối chiếu các khung ảnh với PDF trước khi giao bài.</p>
+      {phase==='answers' && <button type="button" onClick={()=>{setPhase('questions');setRect(null);}} className="text-sm font-bold text-blue-700 underline">← Quay lại khoanh thêm câu hỏi</button>}
+      <p className="text-xs text-amber-800">Bước này chỉ lưu các ảnh đã khoanh vào bản nháp. Đáp án đúng, phân chia điểm và chỉnh nội dung thực hiện tại trang chỉnh sửa riêng. Không gọi Gemini.</p>
     </div>
   );
 }
