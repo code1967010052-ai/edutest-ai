@@ -169,6 +169,222 @@ function cropRegionFromDataUrl(pageDataUrl, box) {
   });
 }
 
+// EduTest AI v21: trình tách Word theo quy tắc, chạy tại trình duyệt, không dùng Gemini.
+// Blocks là các đoạn/ô bảng theo đúng thứ tự xuất hiện trong tài liệu.
+function eduParseWordBlocks(blocks) {
+  const clean = value => String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const sections = [];
+  const result = [];
+  const byNumber = new Map();
+  const answerMap = new Map();
+  const warnings = [];
+  let inAnswers = false, part = '', task = '', groupId = '', readingText = '', wordBox = '';
+  let lastQuestion = null;
+  let examTitle = '';
+  let duration = null;
+  const uid = n => `word_${Date.now()}_${n}_${Math.random().toString(36).slice(2,5)}`;
+  const pickType = () => {
+    if (/\bTRUE\s*\(?T\)?\s*OR\s*FALSE|\bTRUE\s*\/\s*FALSE|\bT\s*\(TRUE\)\s*OR\s*F\s*\(FALSE\)|ĐÚNG\s*\/\s*SAI/i.test(task)) return 'true_false';
+    if (/NAM.{0,20}BROTHER/i.test(task)) return 'mcq';
+    if (/CHOOSE|CIRCLE THE LETTER|PHONETIC|PRONOUNCED DIFFERENT/i.test(task)) return 'mcq';
+    if (/FIND AND CORRECT|TÌM VÀ SỬA/i.test(task)) return 'error_correction';
+    return 'short';
+  };
+  const newQuestion = (n, prompt, html = '') => {
+    if (byNumber.has(n)) { warnings.push(`Câu ${n} xuất hiện nhiều lần trong phần đề, cần xem lại.`); return byNumber.get(n); }
+    const type = pickType();
+    const q = {
+      id:uid(n), questionRef: String(n), type,
+      prompt: html || prompt || `Câu ${n}`, passage:'', imageUrl:'', prefixText:'',
+      options: type === 'mcq' ? ['', '', '', ''] : [], optionImages: type === 'mcq' ? ['','','',''] : [],
+      answer: '', statements: type === 'true_false' ? [{id:`tf_word_${n}`,text:prompt,answer:'T',imageUrl:''}] : [],
+      groupId, groupTitle: part || 'Đề thi', groupStem: [task, wordBox, readingText].filter(Boolean).join('\n\n'),
+      mediaUrl:'',maxPlays:0,explanation:'',explanationImageUrl:'',correctionText:'',points:0.2
+    };
+    // Với True/False, chỉ để nội dung ở nhận định (không lặp nguyên văn).
+    if (type === 'true_false') q.prompt = '';
+    byNumber.set(n,q);result.push(q);lastQuestion=q;
+    return q;
+  };
+  const parseChoices = str => {
+    const re = /(?:^|\s)([A-Da-d])[.)]\s*/g;
+    const positions = [];
+    let m;
+    while((m=re.exec(str))!==null){ positions.push({i:m.index + m[0].length, letter:m[1].toUpperCase()}); }
+    if(positions.length < 2) return null;
+    const options = ['','','',''];
+    for(let k=0;k<positions.length;k++) {
+      const p=positions[k];
+      // end dựa vào vị trí xuất hiện nhãn kế tiếp, thay vì độ dài tùy biến khoảng trắng
+      const nextPos=k+1<positions.length ? str.slice(p.i).search(/(?:^|\s)[A-Da-d][.)]\s*/) : -1;
+      const value= nextPos>=0 ? str.slice(p.i,p.i+nextPos).trim() : str.slice(p.i).trim();
+      options[p.letter.charCodeAt(0)-65] = value;
+    }
+    return options.every(Boolean) ? options : null;
+  };
+  const setAnswer = (n, value) => {
+    if(n<1 || n>300 || !value) return;
+    answerMap.set(n, clean(value));
+  };
+  const consumeAnswerText = text => {
+    const multi = /(?:^|\s)(\d{1,3})\s*[.)]?\s*([A-DTF])(?=\s|$)/gi;
+    let match, hits=[];
+    while((match=multi.exec(text))!==null) hits.push({n:Number(match[1]),answer:match[2].toUpperCase()});
+    if (hits.length>=2) {hits.forEach(h=>setAnswer(h.n,h.answer));return;}
+    const one=text.match(/^\s*(\d{1,3})\s*[.)]?\s*(.+?)\s*$/);
+    if (one) setAnswer(Number(one[1]),one[2]);
+  };
+  for(const block of blocks) {
+    const text = clean(block.text);
+    if(!text) continue;
+    if (!examTitle && /ĐỀ KHẢO SÁT|ĐỀ KIỂM TRA|FINAL TEST|ENGLISH TEST/i.test(text)) examTitle=text.slice(0,100);
+    const tm = text.match(/(?:THỜI GIAN LÀM BÀI|TIME ALLOWED)\s*[:：]?\s*(\d{1,3})/i);
+    if(tm) duration=Number(tm[1]);
+    if (!inAnswers && /(?:HDC\s*ĐỀ|HƯỚNG\s*DẪN\s*CHẤM|HƯỚNG\s*DẪN\s*GIẢI|\bANSWER\s*KEY\b|^\s*ĐÁP\s*ÁN\b|\bLỜI\s*GIẢI\b)/i.test(text) && (block.kind==='table' || /^(?:HƯỚNG|ANSWER|ĐÁP|LỜI)/i.test(text))) {
+      inAnswers=true;lastQuestion=null;continue;
+    }
+    if (inAnswers) {
+      if(block.kind==='table' && block.rows) {
+        for(const row of block.rows){
+          const match=clean(row[0]||'').match(/^(\d{1,3})\s*[.)]?\s*(.*)/);
+          if(match) {
+            const chosen = row.slice(1).findIndex(x=>/[✓✔√☑]/.test(String(x||'')));
+            if(chosen>=0) setAnswer(Number(match[1]),String(chosen));
+            else warnings.push(`Câu ${match[1]}: dấu tích trong bảng đáp án chưa đọc được; cần giáo viên chọn Nam hoặc Nam’s brother.`);
+          }
+        }
+      } else consumeAnswerText(text);
+      continue;
+    }
+    if (/^(?:PART\s+[A-E]\b|(?:PHẦN|BÀI)\s+[A-EIVX\d]+\b|[A-E]\.\s*(?:READING|LISTENING|WRITING|PHONETICS|GRAMMAR))/i.test(text)) {
+      part=text.replace(/\.pp$/i,'.').trim();task='';groupId='';readingText='';wordBox='';lastQuestion=null;sections.push(part);continue;
+    }
+    const taskMatch=text.match(/^(?:Question|Bài tập|Dạng)\s*\d+\s*[.:)]\s*(.*)/i);
+    if (taskMatch) {
+      task=taskMatch[1].trim();groupId=`wordgroup_${sections.length}_${result.length}_${task.slice(0,12).replace(/\W+/g,'_')}`;
+      readingText='';wordBox='';lastQuestion=null;
+      continue;
+    }
+    if(block.kind==='table' && block.rows) {
+      const rows=block.rows;
+      if (rows.length>2 && rows[0].some(x=>/NAM/i.test(String(x)))) {
+        rows.slice(1).forEach(row=>{
+          const mat=clean(row[0]).match(/^(\d{1,3})\s*[.)]?\s*(.*)/);
+          if (!mat) return;
+          const q=newQuestion(Number(mat[1]),mat[2]);q.type='mcq';q.options=['Nam',"Nam’s brother"];
+          q.optionImages=['',''];q.answer='';
+        });
+      } else if (/\bREADING\b/i.test(part)) {
+        wordBox=rows.flat().map(clean).filter(Boolean).join(' / ');
+      }
+      continue;
+    }
+    const numbered=text.match(/^(\d{1,3})\s*[.)]?\s*(.*)$/);
+    if(numbered && Number(numbered[1])>=1 && Number(numbered[1])<=300 && Number(numbered[1])===result.length+1) {
+      const n=Number(numbered[1]);
+      const rest=numbered[2].replace(/^\.+/,'').trim();
+      const inlineChoices=parseChoices(rest);
+      const q=newQuestion(n,inlineChoices?(/READING/i.test(part)?`Chọn đáp án cho chỗ trống (${n})`:''):rest, inlineChoices ? '' : block.html || '');
+      if(inlineChoices){q.type='mcq';q.options=inlineChoices;q.optionImages=['','','',''];q.prompt=/<u>/i.test(block.html||'') ? block.html : q.prompt;}
+      if(n>=36 && n<=40 && /READING/i.test(part)) {q.type='mcq';q.options=inlineChoices || ['','','',''];q.optionImages=['','','',''];}
+      if(n>=41 && n<=43 && /WRITING/i.test(part)) q.type='error_correction';
+      continue;
+    }
+    if (lastQuestion && lastQuestion.type==='mcq') {
+      const choices=parseChoices(text);
+      if(choices && lastQuestion.options.every(x=>!x)) {lastQuestion.options=choices;continue;}
+    }
+    // Phương án A–D có thể nằm trên một dòng riêng bên dưới câu.
+    if(lastQuestion && /^(?:A|a)[.)]\s*/.test(text)) {
+      const choices=parseChoices(text);
+      if(choices) {lastQuestion.type='mcq';lastQuestion.options=choices;lastQuestion.optionImages=['','','',''];continue;}
+    }
+    if(lastQuestion && /^(?:→|↦|⇒)/.test(text)) {
+      lastQuestion.prompt += '\n' + text;continue;
+    }
+    // Đoạn chung Reading/Word bank không sinh câu mới; câu số (31)...(35) là ô trống.
+    if (/\bREADING\b/i.test(part) && !/^(?:PART|Question)/i.test(text)) {
+      readingText += (readingText?'\n':'') + text;
+      const blanks=[...text.matchAll(/\((\d{1,3})\)\s*[_\.]{2,}/g)].map(m=>Number(m[1]));
+      if(wordBox) for(const n of blanks) { if(n===result.length+1) newQuestion(n,`Điền từ vào chỗ trống (${n})`); }
+      continue;
+    }
+    if (lastQuestion && /^(?:[A-C]\s+){2,}|^[A-C]\s+[A-C]\s+[A-C]$/i.test(text)) {
+      // Giữ chú thích gạch chân A/B/C vào cuối câu sửa lỗi; giáo viên duyệt lại.
+      lastQuestion.prompt += '\n' + text;continue;
+    }
+    if(lastQuestion && /^(?:→|There\b|Children\b|Apples\b|The television\b|How\b|You\b)/i.test(text) && /WRITING/i.test(part)) {
+      lastQuestion.prompt += '\n'+text;continue;
+    }
+    // Dòng đề dẫn sau tiêu đề Question hoặc sau khung từ.
+    if (!lastQuestion || /READING/i.test(part)) {
+      if(!/^(?:_?The end_?|Môn:|Năm học|UBND|Phòng Giáo dục)/i.test(text)) {
+        task += (task?'\n':'')+text;
+      }
+    }
+  }
+  // Tạo các câu thiếu từ các ô trống (31)..(35) và (36)..(40) trong đoạn văn đọc hiểu.
+  for(const q of result) {
+    const a=answerMap.get(Number(q.questionRef));
+    if(!a) continue;
+    if(q.type==='mcq') {
+      const letter=a.match(/^[A-D]$/i)?.[0]?.toUpperCase();
+      if(letter) q.answer=String(letter.charCodeAt(0)-65);
+      else if(/^[01]$/.test(a)) q.answer=a;
+      else {q.answer='';warnings.push(`Đáp án câu ${q.questionRef} cần xem lại: ${a}`);}
+    } else if(q.type==='true_false') {
+      const normalized=a.trim().toUpperCase();
+      if(/^[TF]$/.test(normalized)) q.statements[0].answer=normalized;
+      else warnings.push(`True/False câu ${q.questionRef} chưa chắc chắn: ${a}`);
+      q.answer=normalized;
+    } else if(q.type==='error_correction') {
+      const m=a.match(/^([A-C])\s*(?:→|->|:|-|⇒)\s*(.+)$/i);
+      if(m) {
+        const underlined=[...String(q.prompt||'').matchAll(/<u>([\s\S]*?)<\/u>/gi)].map(x=>x[1].replace(/<[^>]*>/g,'').trim());
+        const index=m[1].toUpperCase().charCodeAt(0)-65;
+        q.answer=underlined[index] || '';
+        q.correctionText=m[2];
+        if(!q.answer)warnings.push(`Câu ${q.questionRef}: không đọc được từ gạch chân ${m[1]}; cần giáo viên kiểm tra.`);
+      }
+      else q.answer=a;
+    } else q.answer=a.replace(/^(?:→|↦|⇒)\s*/,'');
+    q.explanation = 'Đáp án theo hướng dẫn chấm: '+a;
+  }
+  result.sort((a,b)=>Number(a.questionRef)-Number(b.questionRef));
+  const expected=[...Array(result.length)].map((_,i)=>i+1).filter(n=>!byNumber.has(n));
+  if(expected.length)warnings.push(`Thiếu số câu: ${expected.join(', ')}`);
+  if(result.length && result.some(q => !q.answer && q.type!=='true_false')) warnings.push('Một số câu chưa xác định được đáp án; thầy cần duyệt trước khi giao bài.');
+  return {questions:result,warnings,sections,matchedAnswers:result.filter(q=>answerMap.has(Number(q.questionRef))).length,totalAnswers:answerMap.size,duration,title:examTitle};
+}
+function eduReadWordBlocks(html) {
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const cleanText=s=>String(s||'').replace(/\u00a0/g,' ').replace(/[\t\r]+/g,' ').replace(/ +/g,' ').trim();
+  const preserveInline=(root)=>{
+    const whitelist=new Set(['U','B','STRONG','I','EM','SUP','SUB','BR']);
+    const walk=node=>{
+      if(node.nodeType===3) return node.textContent.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      if(node.nodeType!==1)return '';
+      const tag=node.tagName.toUpperCase();
+      const inner=[...node.childNodes].map(walk).join('');
+      return whitelist.has(tag) ? `<${tag.toLowerCase()}>${inner}</${tag.toLowerCase()}>` : inner;
+    };
+    return [...root.childNodes].map(walk).join('');
+  };
+  const result=[];
+  for(const child of doc.body.children) {
+    if(child.tagName==='TABLE'){
+      const rows=[...child.querySelectorAll('tr')].map(row=>[...row.querySelectorAll('th,td')].map(cell=>cleanText(cell.textContent)));
+      result.push({kind:'table',text:rows.flat().join(' '),rows});
+    } else if(child.tagName==='P'||/^H[1-6]$/.test(child.tagName)){
+      result.push({kind:'paragraph',text:cleanText(child.textContent),html:preserveInline(child)});
+    } else {
+      for(const p of child.querySelectorAll('p'))result.push({kind:'paragraph',text:cleanText(p.textContent),html:preserveInline(p)});
+    }
+  }
+  return result;
+}
+
+
 // V18: Nhập PDF trực tiếp, không gọi AI: giáo viên tự khoanh đúng vùng đề / lời giải.
 // Đây là lựa chọn an toàn với PDF Toán scan, không cố đoán công thức từ ảnh.
 async function readPdfPagesForManualImport(file, maxPages = 24) {
@@ -278,22 +494,33 @@ async function eduCropManualPage(dataUrl, rectangle) {
   });
 }
 
-// Ghép nhiều vùng đáp án/lời giải thành một ảnh để tương thích trường explanationImageUrl hiện có.
-async function eduAppendExplanationCrop(previous, next) {
-  if (!previous) return next;
-  const load = source => new Promise((resolve, reject) => {
-    const image = new Image(); image.onload=()=>resolve(image); image.onerror=reject; image.src=source;
-  });
-  const [a,b] = await Promise.all([load(previous),load(next)]);
-  const maxWidth=900, maxHeight=3300;
-  const scale=Math.min(1,maxWidth/Math.max(a.width,b.width),maxHeight/(a.height+b.height));
-  const canvas=document.createElement('canvas');
-  canvas.width=Math.round(Math.max(a.width,b.width)*scale);
-  canvas.height=Math.round((a.height+b.height+12)*scale);
-  const ctx=canvas.getContext('2d'); ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
-  ctx.drawImage(a,0,0,a.width*scale,a.height*scale);
-  ctx.drawImage(b,0,(a.height+12)*scale,b.width*scale,b.height*scale);
-  return canvas.toDataURL('image/jpeg',.76);
+// V22: ghép các vùng theo thứ tự giáo viên đã chọn, cả đề lẫn lời giải.
+// Vẫn giữ một imageUrl/explanationImageUrl để tương thích màn hình chỉnh sửa và làm bài cũ.
+async function eduCombinePdfCrops(images) {
+  const all = (images || []).filter(Boolean);
+  if (!all.length) return '';
+  if (all.length === 1) return all[0];
+  const loaded = await Promise.all(all.map(src => new Promise((resolve, reject) => {
+    const img = new Image(); img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Không đọc được một vùng ảnh.')); img.src = src;
+  })));
+  const maximumWidth = 1100;
+  const gaps = 12 * (loaded.length - 1);
+  const width = Math.max(...loaded.map(im => im.naturalWidth));
+  const height = loaded.reduce((sum, im) => sum + im.naturalHeight, 0) + gaps;
+  const scale = Math.min(1, maximumWidth / width, 14000 / height);
+  if (scale < 0.38) throw new Error('Câu có quá nhiều vùng ảnh. Hãy chia thành các ý nhỏ để ảnh không bị mờ.');
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let top = 0;
+  for (const im of loaded) {
+    ctx.drawImage(im, 0, top * scale, im.naturalWidth * scale, im.naturalHeight * scale);
+    top += im.naturalHeight + 12;
+  }
+  return canvas.toDataURL('image/jpeg', .84);
 }
 
 function EduManualPdfImporter({ file, subject, onImport }) {
@@ -302,6 +529,7 @@ function EduManualPdfImporter({ file, subject, onImport }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [rect, setRect] = useState(null);
+  const [pendingCrops, setPendingCrops] = useState([]); // vùng chưa chốt của câu hiện tại
   const [drafts, setDrafts] = useState([]);
   const [phase, setPhase] = useState('questions'); // questions -> answers -> editor
   const [answerIndex, setAnswerIndex] = useState(0);
@@ -310,7 +538,7 @@ function EduManualPdfImporter({ file, subject, onImport }) {
   const startRef = useRef(null);
   useEffect(() => {
     let active = true;
-    setPages([]); setDrafts([]); setRect(null); setPageIndex(0);
+    setPages([]); setDrafts([]); setRect(null); setPendingCrops([]); setPageIndex(0);
     setError(''); setPhase('questions'); setAnswerIndex(0);
     if (!file || !/\.pdf$/i.test(file.name)) return;
     setBusy(true);
@@ -343,17 +571,36 @@ function EduManualPdfImporter({ file, subject, onImport }) {
     setRect({x:Math.min(a.x,p.x),y:Math.min(a.y,p.y),w:Math.abs(a.x-p.x),h:Math.abs(a.y-p.y)});
   };
   const endDrag = () => { startRef.current = null; };
-  const saveCrop = async () => {
+  const cropCurrentRect = async () => {
     if (!current || !rect || rect.w < .02 || rect.h < .015) {
-      setError('Thầy hãy kéo chuột khoanh toàn bộ nội dung trước khi nhấn Nhận & lưu.'); return;
+      throw new Error('Hãy kéo chuột khoanh vùng ảnh trước.');
     }
+    return eduCropManualPage(current.image, rect);
+  };
+  // Thêm vùng không tạo câu mới; vẫn giữ vùng cũ khi chuyển trang PDF.
+  const addCropPiece = async () => {
+    setBusy(true); setError('');
+    try {
+      const image = await cropCurrentRect();
+      setPendingCrops(old => [...old, {image, page: pageIndex + 1}]);
+      setRect(null);
+    } catch (e) { setError(e.message || 'Không thể thêm vùng.'); }
+    finally { setBusy(false); }
+  };
+  const saveCrop = async () => {
     if (phase === 'answers' && !activeQuestion) {
       setError('Chưa có câu hỏi để gắn đáp án.'); return;
     }
+    if (!pendingCrops.length && !rect) {
+      setError('Hãy khoanh ít nhất một vùng cho câu này.'); return;
+    }
     setBusy(true); setError('');
     try {
-      const image = await eduCropManualPage(current.image, rect);
+      const pieces = [...pendingCrops.map(p => p.image)];
+      // Tiện cho giáo viên: nếu còn khung đang chọn, lưu luôn cùng các vùng đã thêm.
+      if (rect) pieces.push(await cropCurrentRect());
       if (phase === 'questions') {
+        const image = await eduCombinePdfCrops(pieces);
         const index = drafts.length + 1;
         const id = `manual_${Date.now()}_${index}`;
         setDrafts(old => [...old, {
@@ -369,27 +616,34 @@ function EduManualPdfImporter({ file, subject, onImport }) {
           explanation:'', explanationImageUrl:'', correctionText:'', questionRef:''
         }]);
       } else {
+        // Giữ ảnh đã có khi giáo viên quay lại khoanh bổ sung cùng câu.
         const oldImage = activeQuestion.explanationImageUrl || '';
-        const combined = await eduAppendExplanationCrop(oldImage, image);
+        const combined = await eduCombinePdfCrops([oldImage, ...pieces]);
         setDrafts(old => old.map((q,i) => i===answerIndex ? {
           ...q,
-          explanationImageUrl:combined,
+          explanationImageUrl: combined,
           explanation: q.explanation || 'Xem ảnh đáp án và lời giải gốc đính kèm.'
         } : q));
-        // Mỗi lần nhận/lưu chuyển qua câu tiếp theo; vẫn có thể quay lại bằng nút "Câu trước".
         setAnswerIndex(i => Math.min(i+1, drafts.length-1));
       }
-      setRect(null);
-    } catch (e) { setError(e.message || 'Không thể lưu ảnh đã khoanh.'); }
+      setRect(null); setPendingCrops([]);
+    } catch (e) { setError(e.message || 'Không thể lưu các vùng ảnh.'); }
     finally { setBusy(false); }
   };
+  const warnBeforeLeavingPending = () => {
+    if (!pendingCrops.length && !rect) return false;
+    setError('Câu này còn vùng ảnh chưa chốt. Hãy nhấn “Nhận & lưu” trước khi chuyển giai đoạn hoặc câu.');
+    return true;
+  };
   const switchToAnswers = () => {
+    if (warnBeforeLeavingPending()) return;
     if (!drafts.length) { setError('Hãy khoanh ít nhất một câu hỏi trước.'); return; }
     setPhase('answers'); setAnswerIndex(0); setRect(null); setError('');
     const solutionPage = pages.findIndex(p => p.role==='solution');
     if (solutionPage>=0) setPageIndex(solutionPage);
   };
   const finish = () => {
+    if (warnBeforeLeavingPending()) return;
     if (!drafts.length) { setError('Chưa có câu hỏi nào.'); return; }
     setError('');
     onImport(drafts);
@@ -408,7 +662,7 @@ function EduManualPdfImporter({ file, subject, onImport }) {
       {phase==='questions' ? (
         <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
           <div className="font-extrabold text-blue-800 text-lg">Đang khoanh: Câu {drafts.length+1}</div>
-          <p className="text-xs text-slate-600">Kéo chuột khoanh trọn câu trên trang PDF. Nhấn “Nhận & lưu” để tự chuyển sang Câu {drafts.length+2}. Các câu có nhiều ý có thể khoanh chung rồi tách ở trang chỉnh sửa.</p>
+          <p className="text-xs text-slate-600">Khoanh phần đầu, bấm “+ Thêm vùng”, chuyển trang rồi khoanh tiếp nếu câu kéo dài. Bấm “Nhận & lưu” mới chuyển sang Câu {drafts.length+2}. Các câu có nhiều ý có thể khoanh chung rồi tách ở trang chỉnh sửa.</p>
           <label className="block text-xs font-semibold">Dạng câu (có thể sửa sau)
             <select value={questionType} onChange={e=>setQuestionType(e.target.value)} className="block w-full mt-1 border rounded-lg p-2 bg-white">
               <option value="essay">Tự luận / Nộp ảnh</option>
@@ -421,15 +675,15 @@ function EduManualPdfImporter({ file, subject, onImport }) {
       ) : (
         <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
           <div className="font-extrabold text-blue-800 text-lg">Khoanh đáp án / lời giải: Câu {answerIndex+1}/{drafts.length}</div>
-          <p className="text-xs text-slate-600">Chuyển tới trang đáp án, khoanh vùng tương ứng với Câu {answerIndex+1}. Mỗi lần “Nhận & lưu” sẽ chuyển sang câu tiếp theo.</p>
+          <p className="text-xs text-slate-600">Khoanh đáp án/lời giải Câu {answerIndex+1}; dùng “+ Thêm vùng” nếu lời giải kéo dài sang trang khác. Bấm “Nhận & lưu” để chuyển câu.</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={answerIndex===0 || busy} onClick={()=>{setAnswerIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Câu trước</button>
-            <select value={answerIndex} onChange={e=>{setAnswerIndex(Number(e.target.value));setRect(null);}} className="border rounded-lg px-3 py-2 bg-white">
+            <button type="button" disabled={answerIndex===0 || busy} onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Câu trước</button>
+            <select value={answerIndex} onChange={e=>{if(warnBeforeLeavingPending())return;setAnswerIndex(Number(e.target.value));setRect(null);}} className="border rounded-lg px-3 py-2 bg-white">
               {drafts.map((q,i)=><option key={q.id} value={i}>Câu {i+1}</option>)}
             </select>
-            <button type="button" disabled={answerIndex>=drafts.length-1 || busy} onClick={()=>{setAnswerIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Bỏ qua / Câu tiếp →</button>
+            <button type="button" disabled={answerIndex>=drafts.length-1 || busy} onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Bỏ qua / Câu tiếp →</button>
           </div>
-          <p className="text-xs text-slate-500">Có thể khoanh nhiều lần cho cùng một câu. Ảnh đáp án/lời giải được gắn vào câu, không tạo câu mới.</p>
+          <p className="text-xs text-slate-500">Có thể thêm nhiều vùng cho cùng một câu và qua nhiều trang PDF. “+ Thêm vùng” không chuyển câu.</p>
         </div>
       )}
       {current && <>
@@ -442,8 +696,22 @@ function EduManualPdfImporter({ file, subject, onImport }) {
           <img src={current.image} alt={`Trang ${pageIndex+1} của PDF`} className="block w-full pointer-events-none" draggable={false}/>
           {rect && <div className="absolute pointer-events-none border-2 border-blue-600 bg-blue-400/20" style={{left:`${rect.x*100}%`,top:`${rect.y*100}%`,width:`${rect.w*100}%`,height:`${rect.h*100}%`}}/>}
         </div>
+        {pendingCrops.length > 0 && (
+          <div className="bg-white border border-sky-200 rounded-xl p-3 space-y-2">
+            <div className="font-bold text-blue-800">Đã thêm {pendingCrops.length} vùng cho {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`} (chưa chốt)</div>
+            <div className="flex flex-wrap gap-2">
+              {pendingCrops.map((piece,i) => <div key={i} className="border rounded-lg p-2 bg-slate-50 max-w-36">
+                <img src={piece.image} alt={`Vùng ${i+1}`} className="max-h-24 max-w-full object-contain" />
+                <div className="text-xs mt-1">Vùng {i+1} · Trang {piece.page}</div>
+                <button type="button" disabled={busy} className="text-xs text-red-700 underline" onClick={()=>setPendingCrops(old=>old.filter((_,j)=>i!==j))}>Xóa vùng</button>
+              </div>)}
+            </div>
+            <p className="text-xs text-slate-600">Có thể chuyển trang PDF để khoanh thêm. Các vùng được ghép theo đúng thứ tự trên.</p>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2 items-center">
-          <button type="button" disabled={!rect || busy} onClick={saveCrop} className="px-5 py-3 rounded-xl bg-blue-600 text-white font-extrabold disabled:opacity-40">Nhận & lưu {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`}</button>
+          <button type="button" disabled={!rect || busy} onClick={addCropPiece} className="px-5 py-3 rounded-xl border-2 border-blue-500 bg-white text-blue-700 font-extrabold disabled:opacity-40">+ Thêm vùng</button>
+          <button type="button" disabled={(!rect && !pendingCrops.length) || busy} onClick={saveCrop} className="px-5 py-3 rounded-xl bg-blue-600 text-white font-extrabold disabled:opacity-40">Nhận & lưu {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`}</button>
           <button type="button" disabled={!rect || busy} onClick={()=>setRect(null)} className="px-3 py-2 rounded-lg border bg-white disabled:opacity-40">Khoanh lại</button>
           {phase==='questions' ? (
             <button type="button" disabled={!drafts.length || busy} onClick={switchToAnswers} className="px-5 py-3 rounded-xl bg-amber-500 text-white font-extrabold disabled:opacity-40">Khoanh đáp án →</button>
@@ -457,10 +725,10 @@ function EduManualPdfImporter({ file, subject, onImport }) {
         {drafts.map((q,i)=><div key={q.id} className="bg-white border rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
           <span>Câu {i+1} {q.explanationImageUrl?'✓ đã có ảnh đáp án/lời giải':''}</span>
           {phase==='questions' ? <button type="button" disabled={busy} onClick={()=>setDrafts(old=>old.filter(x=>x.id!==q.id).map((x,j)=>({...x,prompt:`Câu ${j+1} (xem ảnh đề gốc)`})))} className="font-semibold text-red-600">Xóa</button> :
-          <button type="button" onClick={()=>{setAnswerIndex(i);setRect(null);}} className="font-semibold text-blue-700">Chọn câu</button>}
+          <button type="button" onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i);setRect(null);}} className="font-semibold text-blue-700">Chọn câu</button>}
         </div>)}
       </div>
-      {phase==='answers' && <button type="button" onClick={()=>{setPhase('questions');setRect(null);}} className="text-sm font-bold text-blue-700 underline">← Quay lại khoanh thêm câu hỏi</button>}
+      {phase==='answers' && <button type="button" onClick={()=>{if(warnBeforeLeavingPending())return;setPhase('questions');setRect(null);}} className="text-sm font-bold text-blue-700 underline">← Quay lại khoanh thêm câu hỏi</button>}
       <p className="text-xs text-amber-800">Bước này chỉ lưu các ảnh đã khoanh vào bản nháp. Đáp án đúng, phân chia điểm và chỉnh nội dung thực hiện tại trang chỉnh sửa riêng. Không gọi Gemini.</p>
     </div>
   );
@@ -1063,6 +1331,7 @@ export default function App() {
       return;
     }
     setUploadedFile(file);
+    setWordImportPreview(null);
     setAiErrorMsg('');
     setSuggestProRetry(false);
   };
@@ -1890,6 +2159,7 @@ export default function App() {
   };
 
   const [freeImportMode, setFreeImportMode] = useState('manual'); // 'manual' không gọi API / 'ai' dùng Gemini
+  const [wordImportPreview, setWordImportPreview] = useState(null); // V21: kiểm tra trước khi chuyển sang trang sửa
   const [aiCropFullQuestion, setAiCropFullQuestion] = useState(false);
 
   const callGeminiExtractOrGenerate = async ({ mode, overrideModel = '' }) => {
@@ -2261,23 +2531,30 @@ export default function App() {
     return updated;
   };
 
+  // V21: Đọc tài liệu Word theo quy tắc, không gửi lên Gemini; xem trước rồi mới nhập đề.
   const handleImportTextWithoutAI = async () => {
-    setAiErrorMsg(''); setAiProcessing(true);
+    setAiErrorMsg(''); setWordImportPreview(null); setAiProcessing(true);
     try {
-      let raw = rawPasteText;
       if (uploadedFile && /\.docx$/i.test(uploadedFile.name)) {
-        const result = await mammoth.extractRawText({ arrayBuffer: await uploadedFile.arrayBuffer() });
-        raw = result.value;
-      } else if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) {
-        raw = await uploadedFile.text();
-      } else if (uploadedFile && uploadedFile.type.startsWith('image/')) {
-        throw new Error('Ảnh đơn chưa được tự nhận dạng chữ ở chế độ không AI. Hãy chuyển ảnh thành PDF để khoanh câu hoặc chọn chế độ Gemini.');
+        const htmlResult = await mammoth.convertToHtml(
+          { arrayBuffer: await uploadedFile.arrayBuffer() },
+          { styleMap: ['u => u'] }
+        );
+        const blocks = eduReadWordBlocks(htmlResult.value);
+        const parsed = eduParseWordBlocks(blocks);
+        if (!parsed.questions.length) throw new Error('Không nhận diện được câu nào từ Word. Thầy có thể chuyển sang chế độ khoanh PDF hoặc soạn thủ công.');
+        const conversionWarnings = (htmlResult.messages || []).filter(m => m.type === 'warning').slice(0, 5).map(m => m.message);
+        setWordImportPreview({ ...parsed, warnings:[...parsed.warnings, ...conversionWarnings] });
+      } else {
+        let raw = rawPasteText;
+        if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) raw = await uploadedFile.text();
+        else if (uploadedFile && uploadedFile.type.startsWith('image/')) throw new Error('Ảnh chưa có OCR ở chế độ không AI. Hãy chuyển ảnh thành PDF rồi khoanh vùng.');
+        const prompts = eduSplitPlainExamText(raw);
+        if(!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Hãy chọn file Word hoặc dán văn bản.');
+        setWordImportPreview({questions:prompts.map(eduQuestionFromPlainText),warnings:['Văn bản dán/TXT chưa thể tự ghép đáp án. Hãy rà soát ở trang chỉnh sửa.'],sections:[],matchedAnswers:0,totalAnswers:0});
       }
-      const prompts = eduSplitPlainExamText(raw);
-      if (!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Thầy hãy chọn Word/TXT hoặc dán văn bản.');
-      handleImportManualQuestions(prompts.map(eduQuestionFromPlainText));
-    } catch (e) { setAiErrorMsg(e.message || 'Không thể đọc Word/TXT.'); }
-    finally { setAiProcessing(false); }
+    } catch(e) {setAiErrorMsg('Không thể nhập đề Word: ' + (e.message || 'Lỗi không xác định'));}
+    finally {setAiProcessing(false);}
   };
 
   const handleImportManualQuestions = (items) => {
@@ -3527,7 +3804,7 @@ useEffect(() => {
                       <div className="mt-3 p-3 rounded-lg border border-violet-200 bg-violet-50">
                         <strong className="text-xs text-violet-800">Lời giải / Giải thích</strong>
                         {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
-                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-h-80 object-contain rounded-lg mt-2" />}
+                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-w-full h-auto object-contain rounded-lg mt-2" />}
                       </div>
                     )}
                   </div>
@@ -3628,7 +3905,7 @@ useEffect(() => {
                     <div className="text-sm font-semibold text-slate-900">Câu {idx + 1}</div>
                     {q.type !== 'essay' && <div className="text-xs text-slate-700">Đáp án: {q.type === 'true_false' ? (q.statements || []).map((st, i) => `${i+1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq' ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options?.[Number(q.answer)] || ''}` : String(q.answer || '')}</div>}
                     {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800" />}
-                    {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Hình lời giải" className="max-w-full max-h-64 object-contain rounded-lg border border-violet-200 mt-2" />}
+                    {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Hình lời giải" className="max-w-full h-auto object-contain rounded-lg border border-violet-200 mt-2" />}
                   </div>
                 ))}
               </div>
@@ -3828,7 +4105,7 @@ useEffect(() => {
 
                       {q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
-                          <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="max-h-80 object-contain rounded-lg" />
+                          <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
                         </div>
                       )}
 
@@ -5664,9 +5941,33 @@ useEffect(() => {
                         {freeImportMode === 'manual' && (!uploadedFile || !/\.pdf$/i.test(uploadedFile.name)) && (
                           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
                             <p className="font-bold text-sm text-emerald-900">Nhập Word / TXT / văn bản không dùng AI</p>
-                            <p className="text-xs text-slate-600">Tách theo dòng “Câu 1.”, “Câu 2.”, “Question 1.”; dừng trước phần “LỜI GIẢI / ĐÁP ÁN” nếu có tiêu đề riêng. Chưa tự tìm đáp án. Với Word có công thức, bảng hoặc hình, thầy nên xuất sang PDF để giữ nguyên.</p>
+                            <p className="text-xs text-slate-600">Với Word: tự nhận dạng câu được đánh số, A–D, True / False, Reading và phần hướng dẫn chấm (Việt/Anh). Không gọi Gemini. Các đáp án chưa chắc chắn sẽ được báo để thầy kiểm tra; Word có công thức phức tạp vẫn nên dùng chế độ khoanh PDF.</p>
                             <textarea value={rawPasteText} onChange={e=>setRawPasteText(e.target.value)} rows={4} placeholder="Hoặc dán nội dung đề vào đây..." className="w-full p-3 border rounded-lg text-sm" />
-                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Tách câu và mở trang chỉnh sửa (không AI)</button>
+                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Quét Word / Tách câu (không AI)</button>
+                          </div>
+                        )}
+                        {freeImportMode === 'manual' && wordImportPreview && (
+                          <div className="rounded-2xl border-2 border-emerald-300 bg-white p-4 space-y-3">
+                            <div className="font-extrabold text-emerald-800">Kết quả quét Word: {wordImportPreview.questions.length} câu</div>
+                            <div className="text-xs text-slate-700">Đã tìm đáp án của {wordImportPreview.matchedAnswers || 0}/{wordImportPreview.questions.length} câu. {wordImportPreview.sections?.length ? `Các phần: ${wordImportPreview.sections.join(' • ')}.` : ''}</div>
+                            {!!wordImportPreview.warnings?.length && (
+                              <div className="rounded-xl bg-amber-50 p-3 border border-amber-200 space-y-1">
+                                <p className="font-bold text-amber-800 text-xs">Cần kiểm tra trước khi giao bài</p>
+                                {wordImportPreview.warnings.slice(0, 12).map((warning,i) => <p key={i} className="text-xs text-amber-900">• {warning}</p>)}
+                              </div>
+                            )}
+                            <div className="max-h-64 overflow-y-auto border rounded-lg divide-y text-xs">
+                              {wordImportPreview.questions.map((q,i) => (
+                                <div key={q.id || i} className="px-3 py-2 flex justify-between gap-2">
+                                  <span><strong>Câu {q.questionRef || i+1}</strong> · {q.type === 'true_false' ? 'True / False' : q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'error_correction' ? 'Sửa lỗi sai' : 'Trả lời ngắn'} · {q.groupTitle || ''}</span>
+                                  <span className={q.answer || q.type === 'true_false' ? 'text-emerald-700 font-bold' : 'text-amber-700'}>{q.answer || (q.type === 'true_false' ? q.statements?.[0]?.answer : 'Chưa có đáp án')}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="flex gap-2 flex-wrap">
+                              <button type="button" className="rounded-xl bg-emerald-600 text-white px-4 py-2 font-bold text-sm" onClick={() => { handleImportManualQuestions(wordImportPreview.questions); setWordImportPreview(null); }}>Hoàn tất quét → Trang chỉnh sửa ({wordImportPreview.questions.length} câu)</button>
+                              <button type="button" className="rounded-xl border px-4 py-2 font-bold text-sm" onClick={() => setWordImportPreview(null)}>Quét lại / Hủy kết quả</button>
+                            </div>
                           </div>
                         )}
                         {freeImportMode === 'ai' && <div>
