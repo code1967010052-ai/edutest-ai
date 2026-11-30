@@ -28,6 +28,73 @@ import {
   LoginCardBottomWave
 } from './components/EduTestVisuals';
 
+// V17.1: Hiển thị công thức toán từ nội dung AI ($...$, \\(...\\), \\[...\\]).
+// MathJax chỉ dùng ở các khu vực xem đề; không thay đổi chuỗi đáp án lưu trong Firebase.
+let eduMathJaxLoadPromise = null;
+function ensureEduMathJax() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.MathJax?.typesetPromise) return Promise.resolve(window.MathJax);
+  if (eduMathJaxLoadPromise) return eduMathJaxLoadPromise;
+  window.MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']],
+      processEscapes: true
+    },
+    options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+    startup: { typeset: false }
+  };
+  eduMathJaxLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js';
+    script.async = true;
+    script.onload = () => resolve(window.MathJax);
+    script.onerror = () => reject(new Error('Không tải được trình hiển thị công thức toán'));
+    document.head.appendChild(script);
+  }).catch(err => {
+    eduMathJaxLoadPromise = null;
+    console.warn('EduTest MathJax:', err);
+    return null;
+  });
+  return eduMathJaxLoadPromise;
+}
+
+function EduMathText({ content = '', className = '', allowHtml = false }) {
+  const elementRef = useRef(null);
+  const source = String(content ?? '');
+  useEffect(() => {
+    let active = true;
+    // Không đưa nội dung không có ký hiệu toán qua MathJax.
+    if (!/(\\\\|\\\(|\\\[|\\frac|\\sqrt|\\widehat|\$)/.test(source)) return undefined;
+    ensureEduMathJax().then(mathJax => {
+      if (!active || !mathJax?.typesetPromise || !elementRef.current) return;
+      mathJax.typesetPromise([elementRef.current]).catch(err => console.warn('Math typeset:', err));
+    });
+    return () => {
+      active = false;
+      if (elementRef.current && window.MathJax?.typesetClear) {
+        try { window.MathJax.typesetClear([elementRef.current]); } catch (_) { /* ignore cleanup */ }
+      }
+    };
+  }, [source]);
+  return allowHtml
+    ? <div ref={elementRef} className={`edutest-math-text ${className}`} dangerouslySetInnerHTML={{ __html: source }} />
+    : <div ref={elementRef} className={`edutest-math-text ${className}`}>{source}</div>;
+}
+
+// V17.2: Mã tham chiếu nối câu hỏi với lời giải, kể cả khi trang đáp án chép lại nguyên đề.
+function normalizeEduQuestionRef(ref) {
+  return String(ref || '').normalize('NFKC').toUpperCase()
+    .replace(/^(?:CÂU|CAU|QUESTION|BÀI|BAI)\s*/i, '')
+    .replace(/\(.*?ĐIỂM.*?\)/gi, '')
+    .replace(/\s+/g, '').replace(/[):]/g, '.')
+    .replace(/\.+$/g, '').replace(/^\.+/g, '');
+}
+
+function stripEduSolutionPrefix(text) {
+  return String(text || '').replace(/^\s*(?:LỜI\s*GIẢI|GIẢI\s*CHI\s*TIẾT|HƯỚNG\s*DẪN\s*GIẢI|ĐÁP\s*ÁN|SOLUTION|ANSWER\s*KEY)\s*[:：.\-]?\s*/i, '').trim();
+}
+
 // Helper tải PDF.js động để tách từng trang PDF thành ảnh nét cao cho AI đọc & cắt hình
 async function ensurePdfJsLib() {
   if (window.pdfjsLib) return window.pdfjsLib;
@@ -100,6 +167,571 @@ function cropRegionFromDataUrl(pageDataUrl, box) {
     img.onerror = () => resolve('');
     img.src = pageDataUrl;
   });
+}
+
+// EduTest AI v21: trình tách Word theo quy tắc, chạy tại trình duyệt, không dùng Gemini.
+// Blocks là các đoạn/ô bảng theo đúng thứ tự xuất hiện trong tài liệu.
+function eduParseWordBlocks(blocks) {
+  const clean = value => String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const sections = [];
+  const result = [];
+  const byNumber = new Map();
+  const answerMap = new Map();
+  const warnings = [];
+  let inAnswers = false, part = '', task = '', groupId = '', readingText = '', wordBox = '';
+  let lastQuestion = null;
+  let examTitle = '';
+  let duration = null;
+  const uid = n => `word_${Date.now()}_${n}_${Math.random().toString(36).slice(2,5)}`;
+  const pickType = () => {
+    if (/\bTRUE\s*\(?T\)?\s*OR\s*FALSE|\bTRUE\s*\/\s*FALSE|\bT\s*\(TRUE\)\s*OR\s*F\s*\(FALSE\)|ĐÚNG\s*\/\s*SAI/i.test(task)) return 'true_false';
+    if (/NAM.{0,20}BROTHER/i.test(task)) return 'mcq';
+    if (/CHOOSE|CIRCLE THE LETTER|PHONETIC|PRONOUNCED DIFFERENT/i.test(task)) return 'mcq';
+    if (/FIND AND CORRECT|TÌM VÀ SỬA/i.test(task)) return 'error_correction';
+    return 'short';
+  };
+  const newQuestion = (n, prompt, html = '') => {
+    if (byNumber.has(n)) { warnings.push(`Câu ${n} xuất hiện nhiều lần trong phần đề, cần xem lại.`); return byNumber.get(n); }
+    const type = pickType();
+    const q = {
+      id:uid(n), questionRef: String(n), type,
+      prompt: html || prompt || `Câu ${n}`, passage:'', imageUrl:'', prefixText:'',
+      options: type === 'mcq' ? ['', '', '', ''] : [], optionImages: type === 'mcq' ? ['','','',''] : [],
+      answer: '', statements: type === 'true_false' ? [{id:`tf_word_${n}`,text:prompt,answer:'T',imageUrl:''}] : [],
+      groupId, groupTitle: part || 'Đề thi', groupStem: [task, wordBox, readingText].filter(Boolean).join('\n\n'),
+      mediaUrl:'',maxPlays:0,explanation:'',explanationImageUrl:'',correctionText:'',points:0.2
+    };
+    // Với True/False, chỉ để nội dung ở nhận định (không lặp nguyên văn).
+    if (type === 'true_false') q.prompt = '';
+    byNumber.set(n,q);result.push(q);lastQuestion=q;
+    return q;
+  };
+  const parseChoices = str => {
+    const re = /(?:^|\s)([A-Da-d])[.)]\s*/g;
+    const positions = [];
+    let m;
+    while((m=re.exec(str))!==null){ positions.push({i:m.index + m[0].length, letter:m[1].toUpperCase()}); }
+    if(positions.length < 2) return null;
+    const options = ['','','',''];
+    for(let k=0;k<positions.length;k++) {
+      const p=positions[k];
+      // end dựa vào vị trí xuất hiện nhãn kế tiếp, thay vì độ dài tùy biến khoảng trắng
+      const nextPos=k+1<positions.length ? str.slice(p.i).search(/(?:^|\s)[A-Da-d][.)]\s*/) : -1;
+      const value= nextPos>=0 ? str.slice(p.i,p.i+nextPos).trim() : str.slice(p.i).trim();
+      options[p.letter.charCodeAt(0)-65] = value;
+    }
+    return options.every(Boolean) ? options : null;
+  };
+  const setAnswer = (n, value) => {
+    if(n<1 || n>300 || !value) return;
+    answerMap.set(n, clean(value));
+  };
+  const consumeAnswerText = text => {
+    const multi = /(?:^|\s)(\d{1,3})\s*[.)]?\s*([A-DTF])(?=\s|$)/gi;
+    let match, hits=[];
+    while((match=multi.exec(text))!==null) hits.push({n:Number(match[1]),answer:match[2].toUpperCase()});
+    if (hits.length>=2) {hits.forEach(h=>setAnswer(h.n,h.answer));return;}
+    const one=text.match(/^\s*(\d{1,3})\s*[.)]?\s*(.+?)\s*$/);
+    if (one) setAnswer(Number(one[1]),one[2]);
+  };
+  for(const block of blocks) {
+    const text = clean(block.text);
+    if(!text) continue;
+    if (!examTitle && /ĐỀ KHẢO SÁT|ĐỀ KIỂM TRA|FINAL TEST|ENGLISH TEST/i.test(text)) examTitle=text.slice(0,100);
+    const tm = text.match(/(?:THỜI GIAN LÀM BÀI|TIME ALLOWED)\s*[:：]?\s*(\d{1,3})/i);
+    if(tm) duration=Number(tm[1]);
+    if (!inAnswers && /(?:HDC\s*ĐỀ|HƯỚNG\s*DẪN\s*CHẤM|HƯỚNG\s*DẪN\s*GIẢI|\bANSWER\s*KEY\b|^\s*ĐÁP\s*ÁN\b|\bLỜI\s*GIẢI\b)/i.test(text) && (block.kind==='table' || /^(?:HƯỚNG|ANSWER|ĐÁP|LỜI)/i.test(text))) {
+      inAnswers=true;lastQuestion=null;continue;
+    }
+    if (inAnswers) {
+      if(block.kind==='table' && block.rows) {
+        for(const row of block.rows){
+          const match=clean(row[0]||'').match(/^(\d{1,3})\s*[.)]?\s*(.*)/);
+          if(match) {
+            const chosen = row.slice(1).findIndex(x=>/[✓✔√☑]/.test(String(x||'')));
+            if(chosen>=0) setAnswer(Number(match[1]),String(chosen));
+            else warnings.push(`Câu ${match[1]}: dấu tích trong bảng đáp án chưa đọc được; cần giáo viên chọn Nam hoặc Nam’s brother.`);
+          }
+        }
+      } else consumeAnswerText(text);
+      continue;
+    }
+    if (/^(?:PART\s+[A-E]\b|(?:PHẦN|BÀI)\s+[A-EIVX\d]+\b|[A-E]\.\s*(?:READING|LISTENING|WRITING|PHONETICS|GRAMMAR))/i.test(text)) {
+      part=text.replace(/\.pp$/i,'.').trim();task='';groupId='';readingText='';wordBox='';lastQuestion=null;sections.push(part);continue;
+    }
+    const taskMatch=text.match(/^(?:Question|Bài tập|Dạng)\s*\d+\s*[.:)]\s*(.*)/i);
+    if (taskMatch) {
+      task=taskMatch[1].trim();groupId=`wordgroup_${sections.length}_${result.length}_${task.slice(0,12).replace(/\W+/g,'_')}`;
+      readingText='';wordBox='';lastQuestion=null;
+      continue;
+    }
+    if(block.kind==='table' && block.rows) {
+      const rows=block.rows;
+      if (rows.length>2 && rows[0].some(x=>/NAM/i.test(String(x)))) {
+        rows.slice(1).forEach(row=>{
+          const mat=clean(row[0]).match(/^(\d{1,3})\s*[.)]?\s*(.*)/);
+          if (!mat) return;
+          const q=newQuestion(Number(mat[1]),mat[2]);q.type='mcq';q.options=['Nam',"Nam’s brother"];
+          q.optionImages=['',''];q.answer='';
+        });
+      } else if (/\bREADING\b/i.test(part)) {
+        wordBox=rows.flat().map(clean).filter(Boolean).join(' / ');
+      }
+      continue;
+    }
+    const numbered=text.match(/^(\d{1,3})\s*[.)]?\s*(.*)$/);
+    if(numbered && Number(numbered[1])>=1 && Number(numbered[1])<=300 && Number(numbered[1])===result.length+1) {
+      const n=Number(numbered[1]);
+      const rest=numbered[2].replace(/^\.+/,'').trim();
+      const inlineChoices=parseChoices(rest);
+      const q=newQuestion(n,inlineChoices?(/READING/i.test(part)?`Chọn đáp án cho chỗ trống (${n})`:''):rest, inlineChoices ? '' : block.html || '');
+      if(inlineChoices){q.type='mcq';q.options=inlineChoices;q.optionImages=['','','',''];q.prompt=/<u>/i.test(block.html||'') ? block.html : q.prompt;}
+      if(n>=36 && n<=40 && /READING/i.test(part)) {q.type='mcq';q.options=inlineChoices || ['','','',''];q.optionImages=['','','',''];}
+      if(n>=41 && n<=43 && /WRITING/i.test(part)) q.type='error_correction';
+      continue;
+    }
+    if (lastQuestion && lastQuestion.type==='mcq') {
+      const choices=parseChoices(text);
+      if(choices && lastQuestion.options.every(x=>!x)) {lastQuestion.options=choices;continue;}
+    }
+    // Phương án A–D có thể nằm trên một dòng riêng bên dưới câu.
+    if(lastQuestion && /^(?:A|a)[.)]\s*/.test(text)) {
+      const choices=parseChoices(text);
+      if(choices) {lastQuestion.type='mcq';lastQuestion.options=choices;lastQuestion.optionImages=['','','',''];continue;}
+    }
+    if(lastQuestion && /^(?:→|↦|⇒)/.test(text)) {
+      lastQuestion.prompt += '\n' + text;continue;
+    }
+    // Đoạn chung Reading/Word bank không sinh câu mới; câu số (31)...(35) là ô trống.
+    if (/\bREADING\b/i.test(part) && !/^(?:PART|Question)/i.test(text)) {
+      readingText += (readingText?'\n':'') + text;
+      const blanks=[...text.matchAll(/\((\d{1,3})\)\s*[_\.]{2,}/g)].map(m=>Number(m[1]));
+      if(wordBox) for(const n of blanks) { if(n===result.length+1) newQuestion(n,`Điền từ vào chỗ trống (${n})`); }
+      continue;
+    }
+    if (lastQuestion && /^(?:[A-C]\s+){2,}|^[A-C]\s+[A-C]\s+[A-C]$/i.test(text)) {
+      // Giữ chú thích gạch chân A/B/C vào cuối câu sửa lỗi; giáo viên duyệt lại.
+      lastQuestion.prompt += '\n' + text;continue;
+    }
+    if(lastQuestion && /^(?:→|There\b|Children\b|Apples\b|The television\b|How\b|You\b)/i.test(text) && /WRITING/i.test(part)) {
+      lastQuestion.prompt += '\n'+text;continue;
+    }
+    // Dòng đề dẫn sau tiêu đề Question hoặc sau khung từ.
+    if (!lastQuestion || /READING/i.test(part)) {
+      if(!/^(?:_?The end_?|Môn:|Năm học|UBND|Phòng Giáo dục)/i.test(text)) {
+        task += (task?'\n':'')+text;
+      }
+    }
+  }
+  // Tạo các câu thiếu từ các ô trống (31)..(35) và (36)..(40) trong đoạn văn đọc hiểu.
+  for(const q of result) {
+    const a=answerMap.get(Number(q.questionRef));
+    if(!a) continue;
+    if(q.type==='mcq') {
+      const letter=a.match(/^[A-D]$/i)?.[0]?.toUpperCase();
+      if(letter) q.answer=String(letter.charCodeAt(0)-65);
+      else if(/^[01]$/.test(a)) q.answer=a;
+      else {q.answer='';warnings.push(`Đáp án câu ${q.questionRef} cần xem lại: ${a}`);}
+    } else if(q.type==='true_false') {
+      const normalized=a.trim().toUpperCase();
+      if(/^[TF]$/.test(normalized)) q.statements[0].answer=normalized;
+      else warnings.push(`True/False câu ${q.questionRef} chưa chắc chắn: ${a}`);
+      q.answer=normalized;
+    } else if(q.type==='error_correction') {
+      const m=a.match(/^([A-C])\s*(?:→|->|:|-|⇒)\s*(.+)$/i);
+      if(m) {
+        const underlined=[...String(q.prompt||'').matchAll(/<u>([\s\S]*?)<\/u>/gi)].map(x=>x[1].replace(/<[^>]*>/g,'').trim());
+        const index=m[1].toUpperCase().charCodeAt(0)-65;
+        q.answer=underlined[index] || '';
+        q.correctionText=m[2];
+        if(!q.answer)warnings.push(`Câu ${q.questionRef}: không đọc được từ gạch chân ${m[1]}; cần giáo viên kiểm tra.`);
+      }
+      else q.answer=a;
+    } else q.answer=a.replace(/^(?:→|↦|⇒)\s*/,'');
+    q.explanation = 'Đáp án theo hướng dẫn chấm: '+a;
+  }
+  result.sort((a,b)=>Number(a.questionRef)-Number(b.questionRef));
+  const expected=[...Array(result.length)].map((_,i)=>i+1).filter(n=>!byNumber.has(n));
+  if(expected.length)warnings.push(`Thiếu số câu: ${expected.join(', ')}`);
+  if(result.length && result.some(q => !q.answer && q.type!=='true_false')) warnings.push('Một số câu chưa xác định được đáp án; thầy cần duyệt trước khi giao bài.');
+  return {questions:result,warnings,sections,matchedAnswers:result.filter(q=>answerMap.has(Number(q.questionRef))).length,totalAnswers:answerMap.size,duration,title:examTitle};
+}
+function eduReadWordBlocks(html) {
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const cleanText=s=>String(s||'').replace(/\u00a0/g,' ').replace(/[\t\r]+/g,' ').replace(/ +/g,' ').trim();
+  const preserveInline=(root)=>{
+    const whitelist=new Set(['U','B','STRONG','I','EM','SUP','SUB','BR']);
+    const walk=node=>{
+      if(node.nodeType===3) return node.textContent.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      if(node.nodeType!==1)return '';
+      const tag=node.tagName.toUpperCase();
+      const inner=[...node.childNodes].map(walk).join('');
+      return whitelist.has(tag) ? `<${tag.toLowerCase()}>${inner}</${tag.toLowerCase()}>` : inner;
+    };
+    return [...root.childNodes].map(walk).join('');
+  };
+  const result=[];
+  for(const child of doc.body.children) {
+    if(child.tagName==='TABLE'){
+      const rows=[...child.querySelectorAll('tr')].map(row=>[...row.querySelectorAll('th,td')].map(cell=>cleanText(cell.textContent)));
+      result.push({kind:'table',text:rows.flat().join(' '),rows});
+    } else if(child.tagName==='P'||/^H[1-6]$/.test(child.tagName)){
+      result.push({kind:'paragraph',text:cleanText(child.textContent),html:preserveInline(child)});
+    } else {
+      for(const p of child.querySelectorAll('p'))result.push({kind:'paragraph',text:cleanText(p.textContent),html:preserveInline(p)});
+    }
+  }
+  return result;
+}
+
+
+// V18: Nhập PDF trực tiếp, không gọi AI: giáo viên tự khoanh đúng vùng đề / lời giải.
+// Đây là lựa chọn an toàn với PDF Toán scan, không cố đoán công thức từ ảnh.
+async function readPdfPagesForManualImport(file, maxPages = 24) {
+  const pdfjsLib = await ensurePdfJsLib();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  if (pdf.numPages > maxPages) throw new Error(`PDF có ${pdf.numPages} trang; chế độ thủ công hỗ trợ tối đa ${maxPages} trang/lần.`);
+  const pages = [];
+  let inSolution = false;
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const viewport = page.getViewport({ scale: 1.5 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    let pageText = '';
+    try { pageText = (await page.getTextContent()).items.map(x => x.str || '').join(' '); } catch (_) { /* PDF scan */ }
+    const t = pageText.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    if (/\b(LOI GIAI|HUONG DAN GIAI|DAP AN|ANSWER KEY|SOLUTIONS?)\b/.test(t.slice(0, 500))) inSolution = true;
+    // Phát hiện khung từ lớp chữ có sẵn trong PDF; không dùng Gemini và không OCR ảnh scan.
+    const candidateLines = [];
+    try {
+      const tc = await page.getTextContent();
+      const rows = [];
+      for (const item of tc.items) {
+        const str = String(item.str || '').trim();
+        if (!str || !item.transform) continue;
+        const x = item.transform[4] * viewport.scale;
+        const y = (page.view[3] - item.transform[5]) * viewport.scale;
+        const height = Math.max(8, Math.abs(item.height || 10) * viewport.scale);
+        const width = Math.max(8, Math.abs(item.width || str.length * 5) * viewport.scale);
+        let row = rows.find(r => Math.abs(r.y - y) <= 6);
+        if (!row) { row = {y, x, left:x, right:x+width, top:y-height, bottom:y+4, tokens:[]}; rows.push(row); }
+        row.tokens.push({x,str}); row.left=Math.min(row.left,x); row.right=Math.max(row.right,x+width);
+        row.top=Math.min(row.top,y-height);row.bottom=Math.max(row.bottom,y+4);
+      }
+      rows.sort((a,b)=>a.top-b.top);
+      for (const row of rows) {row.text=row.tokens.sort((a,b)=>a.x-b.x).map(t=>t.str).join(' ').trim();}
+      const isHeader = t => /^\s*(?:Câu\s+(?:\d+|[IVXLC]+)|Bài\s+\d+|Question\s*\d+|Exercise\s*\d+|\d{1,3}[.)]\s+[^.)])/i.test(t);
+      const isSolution = t => /^(?:LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*GIẢI|ĐÁP\s*ÁN|ANSWER\s*KEY|SOLUTION)/i.test(t);
+      const starts = rows.map((r,i)=>({r,i})).filter(({r})=>isHeader(r.text) || isSolution(r.text));
+      for(let k=0;k<starts.length;k++) {
+        const {r,i}=starts[k];const next=starts[k+1]?.i ?? rows.length;
+        const section=rows.slice(i,next);
+        const minX=Math.min(...section.map(x=>x.left));const maxX=Math.max(...section.map(x=>x.right));
+        const maxY=Math.max(...section.map(x=>x.bottom));
+        const x=Math.max(0,(minX-10)/canvas.width), y=Math.max(0,(r.top-7)/canvas.height);
+        const w=Math.min(1-x,(maxX-minX+20)/canvas.width), h=Math.min(1-y,(maxY-r.top+13)/canvas.height);
+        if (h<0.01||w<0.08) continue;
+        candidateLines.push({x,y,w,h,label:r.text.slice(0,90),role:isSolution(r.text)||inSolution?'solution':'question'});
+      }
+    } catch (_) { /* PDF chỉ có ảnh sẽ khoanh thủ công */ }
+    pages.push({ image: canvas.toDataURL('image/jpeg', 0.82), role: inSolution ? 'solution' : 'exam', page: n, suggestions:candidateLines });
+  }
+  return pages;
+}
+
+// V18: tách câu bằng tiêu đề rõ ràng trong Word/TXT, không suy đoán lời giải.
+function eduSplitPlainExamText(text) {
+  const normalized = String(text || '').replace(/\r/g, '').trim();
+  if (!normalized) return [];
+  const lines = normalized.split('\n');
+  const result = [];
+  let current = [];
+  let solutionSection = false;
+  const finish = () => {
+    const prompt = current.join('\n').trim();
+    if (prompt) result.push(prompt);
+    current = [];
+  };
+  for (const line of lines) {
+    if (/^\s*(LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*GIẢI|ĐÁP\s*ÁN(?:\s*VÀ\s*THANG\s*ĐIỂM)?|ANSWER\s*KEY|SOLUTIONS?)\s*[:\-]?\s*$/i.test(line)) { finish(); solutionSection = true; break; }
+    if (/^\s*(?:Câu\s+(?:\d+|[IVX]+)|Question\s+\d+)\s*[.\):\-]/i.test(line)) finish();
+    current.push(line);
+  }
+  if (!solutionSection) finish();
+  return result.filter(Boolean);
+}
+function eduQuestionFromPlainText(prompt, i) {
+  return { id: `plain_${Date.now()}_${i}`, type: 'essay', prompt, imageUrl:'', passage:'', prefixText:'',
+    options:[], optionImages:['','','',''], answer:'', statements:[], groupTitle:'',groupStem:'',groupId:'',
+    mediaUrl:'', maxPlays:0, explanation:'',explanationImageUrl:'',correctionText:'',questionRef:'' };
+}
+
+// Dùng ảnh gốc PDF, cắt bằng toạ độ thực (không phụ thuộc Gemini / OCR).
+async function eduCropManualPage(dataUrl, rectangle) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('Không thể đọc trang PDF.'));
+    img.onload = () => {
+      const x = Math.max(0, Math.floor(rectangle.x * img.naturalWidth));
+      const y = Math.max(0, Math.floor(rectangle.y * img.naturalHeight));
+      const w = Math.min(img.naturalWidth - x, Math.floor(rectangle.w * img.naturalWidth));
+      const h = Math.min(img.naturalHeight - y, Math.floor(rectangle.h * img.naturalHeight));
+      if (w < 18 || h < 18) return reject(new Error('Khung cắt quá nhỏ, hãy kéo lại.'));
+      const ratio = Math.min(1, 1200 / w);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+      canvas.getContext('2d').drawImage(img, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.77));
+    };
+    img.src = dataUrl;
+  });
+}
+
+// V22: ghép các vùng theo thứ tự giáo viên đã chọn, cả đề lẫn lời giải.
+// Vẫn giữ một imageUrl/explanationImageUrl để tương thích màn hình chỉnh sửa và làm bài cũ.
+async function eduCombinePdfCrops(images) {
+  const all = (images || []).filter(Boolean);
+  if (!all.length) return '';
+  if (all.length === 1) return all[0];
+  const loaded = await Promise.all(all.map(src => new Promise((resolve, reject) => {
+    const img = new Image(); img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Không đọc được một vùng ảnh.')); img.src = src;
+  })));
+  const maximumWidth = 1100;
+  const gaps = 12 * (loaded.length - 1);
+  const width = Math.max(...loaded.map(im => im.naturalWidth));
+  const height = loaded.reduce((sum, im) => sum + im.naturalHeight, 0) + gaps;
+  const scale = Math.min(1, maximumWidth / width, 14000 / height);
+  if (scale < 0.38) throw new Error('Câu có quá nhiều vùng ảnh. Hãy chia thành các ý nhỏ để ảnh không bị mờ.');
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let top = 0;
+  for (const im of loaded) {
+    ctx.drawImage(im, 0, top * scale, im.naturalWidth * scale, im.naturalHeight * scale);
+    top += im.naturalHeight + 12;
+  }
+  return canvas.toDataURL('image/jpeg', .84);
+}
+
+function EduManualPdfImporter({ file, subject, onImport }) {
+  const [pages, setPages] = useState([]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [rect, setRect] = useState(null);
+  const [pendingCrops, setPendingCrops] = useState([]); // vùng chưa chốt của câu hiện tại
+  const [drafts, setDrafts] = useState([]);
+  const [phase, setPhase] = useState('questions'); // questions -> answers -> editor
+  const [answerIndex, setAnswerIndex] = useState(0);
+  const [answerKind, setAnswerKind] = useState('solution');
+  const [questionType, setQuestionType] = useState('essay');
+  const startRef = useRef(null);
+  useEffect(() => {
+    let active = true;
+    setPages([]); setDrafts([]); setRect(null); setPendingCrops([]); setPageIndex(0);
+    setError(''); setPhase('questions'); setAnswerIndex(0);
+    if (!file || !/\.pdf$/i.test(file.name)) return;
+    setBusy(true);
+    readPdfPagesForManualImport(file)
+      .then(result => { if (active) setPages(result); })
+      .catch(e => { if (active) setError(e.message || 'Không thể mở PDF.'); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [file]);
+  const current = pages[pageIndex];
+  const activeQuestion = drafts[answerIndex];
+  const pointerPosition = e => {
+    const b = e.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX-b.left)/b.width)),
+      y: Math.max(0, Math.min(1, (e.clientY-b.top)/b.height))
+    };
+  };
+  const startDrag = e => {
+    if (busy) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const at = pointerPosition(e);
+    startRef.current = at;
+    setRect({ x: at.x, y: at.y, w: 0, h: 0 });
+  };
+  const moveDrag = e => {
+    if (!startRef.current) return;
+    const p = pointerPosition(e); const a = startRef.current;
+    setRect({x:Math.min(a.x,p.x),y:Math.min(a.y,p.y),w:Math.abs(a.x-p.x),h:Math.abs(a.y-p.y)});
+  };
+  const endDrag = () => { startRef.current = null; };
+  const cropCurrentRect = async () => {
+    if (!current || !rect || rect.w < .02 || rect.h < .015) {
+      throw new Error('Hãy kéo chuột khoanh vùng ảnh trước.');
+    }
+    return eduCropManualPage(current.image, rect);
+  };
+  // Thêm vùng không tạo câu mới; vẫn giữ vùng cũ khi chuyển trang PDF.
+  const addCropPiece = async () => {
+    setBusy(true); setError('');
+    try {
+      const image = await cropCurrentRect();
+      setPendingCrops(old => [...old, {image, page: pageIndex + 1}]);
+      setRect(null);
+    } catch (e) { setError(e.message || 'Không thể thêm vùng.'); }
+    finally { setBusy(false); }
+  };
+  const saveCrop = async () => {
+    if (phase === 'answers' && !activeQuestion) {
+      setError('Chưa có câu hỏi để gắn đáp án.'); return;
+    }
+    if (!pendingCrops.length && !rect) {
+      setError('Hãy khoanh ít nhất một vùng cho câu này.'); return;
+    }
+    setBusy(true); setError('');
+    try {
+      const pieces = [...pendingCrops.map(p => p.image)];
+      // Tiện cho giáo viên: nếu còn khung đang chọn, lưu luôn cùng các vùng đã thêm.
+      if (rect) pieces.push(await cropCurrentRect());
+      if (phase === 'questions') {
+        const image = await eduCombinePdfCrops(pieces);
+        const index = drafts.length + 1;
+        const id = `manual_${Date.now()}_${index}`;
+        setDrafts(old => [...old, {
+          id, type: questionType, prompt: `Câu ${index} (xem ảnh đề gốc)`, imageUrl: image,
+          passage: '', prefixText: '', mediaUrl: '', maxPlays: 0,
+          options: questionType==='mcq' ? ['','','',''] : [],
+          optionImages:['','','',''], answer: questionType==='mcq' ? '0' : '',
+          statements:questionType==='true_false' ? [
+            {id:`${id}_a`,text:'',answer:'T',imageUrl:''},
+            {id:`${id}_b`,text:'',answer:'T',imageUrl:''}
+          ] : [],
+          groupTitle:'', groupStem:'', groupId:'',
+          explanation:'', explanationImageUrl:'', correctionText:'', questionRef:''
+        }]);
+      } else {
+        // Giữ ảnh đã có khi giáo viên quay lại khoanh bổ sung cùng câu.
+        const oldImage = activeQuestion.explanationImageUrl || '';
+        const combined = await eduCombinePdfCrops([oldImage, ...pieces]);
+        setDrafts(old => old.map((q,i) => i===answerIndex ? {
+          ...q,
+          explanationImageUrl: combined,
+          explanation: q.explanation || 'Xem ảnh đáp án và lời giải gốc đính kèm.'
+        } : q));
+        setAnswerIndex(i => Math.min(i+1, drafts.length-1));
+      }
+      setRect(null); setPendingCrops([]);
+    } catch (e) { setError(e.message || 'Không thể lưu các vùng ảnh.'); }
+    finally { setBusy(false); }
+  };
+  const warnBeforeLeavingPending = () => {
+    if (!pendingCrops.length && !rect) return false;
+    setError('Câu này còn vùng ảnh chưa chốt. Hãy nhấn “Nhận & lưu” trước khi chuyển giai đoạn hoặc câu.');
+    return true;
+  };
+  const switchToAnswers = () => {
+    if (warnBeforeLeavingPending()) return;
+    if (!drafts.length) { setError('Hãy khoanh ít nhất một câu hỏi trước.'); return; }
+    setPhase('answers'); setAnswerIndex(0); setRect(null); setError('');
+    const solutionPage = pages.findIndex(p => p.role==='solution');
+    if (solutionPage>=0) setPageIndex(solutionPage);
+  };
+  const finish = () => {
+    if (warnBeforeLeavingPending()) return;
+    if (!drafts.length) { setError('Chưa có câu hỏi nào.'); return; }
+    setError('');
+    onImport(drafts);
+  };
+  if (!file || !/\.pdf$/i.test(file.name)) return null;
+  return (
+    <div className="border border-blue-200 bg-blue-50/40 rounded-2xl p-4 space-y-4">
+      <h3 className="font-extrabold text-blue-900">QUÉT ĐỀ PDF – KHOANH TỪNG CÂU</h3>
+      <div className="flex gap-2 text-xs font-bold flex-wrap">
+        <span className={`px-3 py-2 rounded-lg ${phase==='questions'?'bg-blue-600 text-white':'bg-white text-slate-600 border'}`}>1. Khoanh câu hỏi</span>
+        <span className={`px-3 py-2 rounded-lg ${phase==='answers'?'bg-blue-600 text-white':'bg-white text-slate-600 border'}`}>2. Khoanh đáp án / lời giải</span>
+        <span className="px-3 py-2 rounded-lg bg-white border text-slate-600">3. Trang chỉnh sửa đề</span>
+      </div>
+      {busy && <p className="text-sm text-blue-700 font-semibold">Đang xử lý PDF...</p>}
+      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">{error}</p>}
+      {phase==='questions' ? (
+        <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
+          <div className="font-extrabold text-blue-800 text-lg">Đang khoanh: Câu {drafts.length+1}</div>
+          <p className="text-xs text-slate-600">Khoanh phần đầu, bấm “+ Thêm vùng”, chuyển trang rồi khoanh tiếp nếu câu kéo dài. Bấm “Nhận & lưu” mới chuyển sang Câu {drafts.length+2}. Các câu có nhiều ý có thể khoanh chung rồi tách ở trang chỉnh sửa.</p>
+          <label className="block text-xs font-semibold">Dạng câu (có thể sửa sau)
+            <select value={questionType} onChange={e=>setQuestionType(e.target.value)} className="block w-full mt-1 border rounded-lg p-2 bg-white">
+              <option value="essay">Tự luận / Nộp ảnh</option>
+              <option value="short">Trả lời ngắn</option>
+              <option value="mcq">Trắc nghiệm A–D</option>
+              <option value="true_false">{String(subject).toLowerCase().includes('anh')?'True / False':'Đúng / Sai'}</option>
+            </select>
+          </label>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl p-3 border border-blue-200 space-y-2">
+          <div className="font-extrabold text-blue-800 text-lg">Khoanh đáp án / lời giải: Câu {answerIndex+1}/{drafts.length}</div>
+          <p className="text-xs text-slate-600">Khoanh đáp án/lời giải Câu {answerIndex+1}; dùng “+ Thêm vùng” nếu lời giải kéo dài sang trang khác. Bấm “Nhận & lưu” để chuyển câu.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={answerIndex===0 || busy} onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Câu trước</button>
+            <select value={answerIndex} onChange={e=>{if(warnBeforeLeavingPending())return;setAnswerIndex(Number(e.target.value));setRect(null);}} className="border rounded-lg px-3 py-2 bg-white">
+              {drafts.map((q,i)=><option key={q.id} value={i}>Câu {i+1}</option>)}
+            </select>
+            <button type="button" disabled={answerIndex>=drafts.length-1 || busy} onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Bỏ qua / Câu tiếp →</button>
+          </div>
+          <p className="text-xs text-slate-500">Có thể thêm nhiều vùng cho cùng một câu và qua nhiều trang PDF. “+ Thêm vùng” không chuyển câu.</p>
+        </div>
+      )}
+      {current && <>
+        <div className="flex gap-2 items-center flex-wrap text-sm">
+          <button type="button" disabled={pageIndex===0 || busy} onClick={()=>{setPageIndex(i=>i-1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">← Trang trước</button>
+          <span className="font-bold">Trang {pageIndex+1}/{pages.length}</span>
+          <button type="button" disabled={pageIndex>=pages.length-1 || busy} onClick={()=>{setPageIndex(i=>i+1);setRect(null);}} className="border bg-white rounded-lg px-3 py-2 disabled:opacity-40">Trang sau →</button>
+        </div>
+        <div className="relative border rounded-xl overflow-hidden bg-white select-none touch-none cursor-crosshair" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
+          <img src={current.image} alt={`Trang ${pageIndex+1} của PDF`} className="block w-full pointer-events-none" draggable={false}/>
+          {rect && <div className="absolute pointer-events-none border-2 border-blue-600 bg-blue-400/20" style={{left:`${rect.x*100}%`,top:`${rect.y*100}%`,width:`${rect.w*100}%`,height:`${rect.h*100}%`}}/>}
+        </div>
+        {pendingCrops.length > 0 && (
+          <div className="bg-white border border-sky-200 rounded-xl p-3 space-y-2">
+            <div className="font-bold text-blue-800">Đã thêm {pendingCrops.length} vùng cho {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`} (chưa chốt)</div>
+            <div className="flex flex-wrap gap-2">
+              {pendingCrops.map((piece,i) => <div key={i} className="border rounded-lg p-2 bg-slate-50 max-w-36">
+                <img src={piece.image} alt={`Vùng ${i+1}`} className="max-h-24 max-w-full object-contain" />
+                <div className="text-xs mt-1">Vùng {i+1} · Trang {piece.page}</div>
+                <button type="button" disabled={busy} className="text-xs text-red-700 underline" onClick={()=>setPendingCrops(old=>old.filter((_,j)=>i!==j))}>Xóa vùng</button>
+              </div>)}
+            </div>
+            <p className="text-xs text-slate-600">Có thể chuyển trang PDF để khoanh thêm. Các vùng được ghép theo đúng thứ tự trên.</p>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2 items-center">
+          <button type="button" disabled={!rect || busy} onClick={addCropPiece} className="px-5 py-3 rounded-xl border-2 border-blue-500 bg-white text-blue-700 font-extrabold disabled:opacity-40">+ Thêm vùng</button>
+          <button type="button" disabled={(!rect && !pendingCrops.length) || busy} onClick={saveCrop} className="px-5 py-3 rounded-xl bg-blue-600 text-white font-extrabold disabled:opacity-40">Nhận & lưu {phase==='questions'?`Câu ${drafts.length+1}`:`đáp án Câu ${answerIndex+1}`}</button>
+          <button type="button" disabled={!rect || busy} onClick={()=>setRect(null)} className="px-3 py-2 rounded-lg border bg-white disabled:opacity-40">Khoanh lại</button>
+          {phase==='questions' ? (
+            <button type="button" disabled={!drafts.length || busy} onClick={switchToAnswers} className="px-5 py-3 rounded-xl bg-amber-500 text-white font-extrabold disabled:opacity-40">Khoanh đáp án →</button>
+          ) : (
+            <button type="button" disabled={!drafts.length || busy} onClick={finish} className="px-5 py-3 rounded-xl bg-emerald-600 text-white font-extrabold disabled:opacity-40">Hoàn thành → Trang chỉnh sửa</button>
+          )}
+        </div>
+      </>}
+      <div className="text-sm font-bold">Đã lưu {drafts.length} câu hỏi</div>
+      <div className="max-h-40 overflow-y-auto space-y-1">
+        {drafts.map((q,i)=><div key={q.id} className="bg-white border rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+          <span>Câu {i+1} {q.explanationImageUrl?'✓ đã có ảnh đáp án/lời giải':''}</span>
+          {phase==='questions' ? <button type="button" disabled={busy} onClick={()=>setDrafts(old=>old.filter(x=>x.id!==q.id).map((x,j)=>({...x,prompt:`Câu ${j+1} (xem ảnh đề gốc)`})))} className="font-semibold text-red-600">Xóa</button> :
+          <button type="button" onClick={()=>{if(warnBeforeLeavingPending())return;setAnswerIndex(i);setRect(null);}} className="font-semibold text-blue-700">Chọn câu</button>}
+        </div>)}
+      </div>
+      {phase==='answers' && <button type="button" onClick={()=>{if(warnBeforeLeavingPending())return;setPhase('questions');setRect(null);}} className="text-sm font-bold text-blue-700 underline">← Quay lại khoanh thêm câu hỏi</button>}
+      <p className="text-xs text-amber-800">Bước này chỉ lưu các ảnh đã khoanh vào bản nháp. Đáp án đúng, phân chia điểm và chỉnh nội dung thực hiện tại trang chỉnh sửa riêng. Không gọi Gemini.</p>
+    </div>
+  );
 }
 
 // Helper tải SheetJS động nếu chưa có để xuất file .xlsx chuẩn
@@ -316,8 +948,27 @@ function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleI
   if (shuffleMode === 'none') {
     return rawQs.map(q => ({ ...q }));
   }
+  // Không tách các ý thuộc cùng câu lớn khi đảo thứ tự đề.
+  const groups = [];
+  for (let i = 0; i < rawQs.length; i++) {
+    const q = rawQs[i];
+    if (q.groupId && groups.length && groups[groups.length - 1][0].groupId === q.groupId) {
+      groups[groups.length - 1].push(q);
+    } else {
+      groups.push([q]);
+    }
+  }
   if (shuffleMode === 'all') {
-    return shuffleArray(rawQs).map(cloneWithShuffledOptions);
+    return shuffleArray(groups).flatMap(group => group.map(cloneWithShuffledOptions));
+  }
+  if (shuffleMode === 'selected' && rawQs.some(q => q.groupId)) {
+    // Đảo các câu đơn lẻ đã chọn; nhóm nhiều ý giữ nguyên thứ tự và đề dẫn.
+    const targetSet = new Set(selectedShuffleIds || []);
+    const eligible = groups.map((g, idx) => g.length === 1 && !g[0].groupId && targetSet.has(g[0].id) ? idx : -1).filter(i => i >= 0);
+    const picked = shuffleArray(eligible.map(i => cloneWithShuffledOptions(groups[i][0])));
+    const result = groups.map(g => g.map(q => ({ ...q })));
+    eligible.forEach((i, pos) => { result[i] = [picked[pos]]; });
+    return result.flat();
   }
   if (shuffleMode === 'selected') {
     const targetSet = new Set(selectedShuffleIds || []);
@@ -395,7 +1046,22 @@ const QUESTION_TYPE_LABELS = {
   mcq: 'Trắc nghiệm (A/B/C/D)',
   error_correction: 'Tìm & Sửa lỗi sai',
   short: 'Điền từ / Trả lời ngắn',
-  essay: 'Tự luận / Nộp ảnh bài làm'
+  essay: 'Tự luận / Nộp ảnh bài làm',
+  true_false: 'Đúng / Sai (True / False)'
+};
+
+const isEnglishExam = (subject) => /(?:tiếng\s*anh|english|ielts)/i.test(subject || '');
+const makeTfStatements = () => [
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'T', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'F', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'T', imageUrl: '' },
+  { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'F', imageUrl: '' }
+];
+const tfAnswerLabel = (value, english = true) => value === 'T' ? (english ? 'True' : 'Đúng') : value === 'F' ? (english ? 'False' : 'Sai') : '—';
+const tfAnswerProgress = (question, value) => {
+  const statements = Array.isArray(question.statements) ? question.statements : [];
+  const selected = value && typeof value === 'object' ? value : {};
+  return statements.length > 0 && statements.every(st => selected[st.id] === 'T' || selected[st.id] === 'F');
 };
 
 const MATH_SYMBOLS = [
@@ -561,11 +1227,29 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false); // Thu gọn menu desktop: chỉ hiện icon
+
 
   // Cỡ chữ toàn trang
   const [fontScale, setFontScale] = useState(() => Number(localStorage.getItem('edutest_font_scale')) || 105);
   const [voiceEnabled, setVoiceEnabled] = useState(() => localStorage.getItem('edutest_voice_enabled') !== 'false');
   const [notifOpen, setNotifOpen] = useState(false);
+  // Chỉ ẩn thông báo của tài khoản/đơn vị hiện tại; KHÔNG xóa bài nộp Firestore.
+  const [dismissedNoticeIds, setDismissedNoticeIds] = useState([]);
+  const noticeStorageKey = `edutest_dismissed_notices_${currentUser?.id || 'guest'}_${selectedWorkspaceId || 'all'}`;
+  useEffect(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(noticeStorageKey) || '[]');
+      setDismissedNoticeIds(Array.isArray(value) ? value : []);
+    } catch { setDismissedNoticeIds([]); }
+  }, [noticeStorageKey]);
+  const dismissNotices = (ids) => {
+    setDismissedNoticeIds(previous => {
+      const next = [...new Set([...previous, ...ids.map(String)])];
+      try { localStorage.setItem(noticeStorageKey, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
   const fiveMinWarnedRef = useRef(false);
 
   useEffect(() => {
@@ -605,11 +1289,19 @@ export default function App() {
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-3.5-flash-lite');
+  const [geminiAutoFallback, setGeminiAutoFallback] = useState(true);
   const [adminMsg, setAdminMsg] = useState('');
 
   // State Đơn vị / Trường
   const [wsName, setWsName] = useState('');
   const [wsType, setWsType] = useState('Trung tâm ngoại ngữ');
+  const [wsActionTarget, setWsActionTarget] = useState(null);
+  const [wsActionConfirmText, setWsActionConfirmText] = useState('');
+  const [wsActionBusy, setWsActionBusy] = useState(false);
+  const [wsActionError, setWsActionError] = useState('');
+  const [showArchivedWorkspaces, setShowArchivedWorkspaces] = useState(false);
+
 
   // State Lớp & Học sinh (2 cột theo bản vẽ + Chi tiết lớp + Chi tiết từng học sinh)
   const [className, setClassName] = useState('');
@@ -628,6 +1320,11 @@ export default function App() {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [examSearchQuery, setExamSearchQuery] = useState('');
   const [inspectingExamId, setInspectingExamId] = useState('');
+  const [examSelectMode, setExamSelectMode] = useState(false);
+  const [selectedExamIds, setSelectedExamIds] = useState([]);
+  const [bulkExamFolderId, setBulkExamFolderId] = useState(DEFAULT_FOLDER_ID);
+  const [bulkExamBusy, setBulkExamBusy] = useState(false);
+
 
   // State Tạo / Sửa đề (2 bước: Bước 1 Nhập đề -> Bước 2 Chỉnh sửa & Chia điểm -> Modal Lưu đề)
   const [editingExamId, setEditingExamId] = useState('');
@@ -652,6 +1349,21 @@ export default function App() {
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiNumQuestions, setAiNumQuestions] = useState(10);
   const [uploadedFile, setUploadedFile] = useState(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
+  const importFileRef = useRef(null);
+  const acceptImportedFile = (file) => {
+    if (!file) return;
+    const allowed = /\.(docx|pdf|txt)$/i.test(file.name) || file.type.startsWith('image/');
+    if (!allowed) {
+      setAiErrorMsg('Định dạng chưa hỗ trợ. Hãy chọn Word (.docx), PDF, TXT hoặc ảnh.');
+      setUploadedFile(null);
+      return;
+    }
+    setUploadedFile(file);
+    setWordImportPreview(null);
+    setAiErrorMsg('');
+    setSuggestProRetry(false);
+  };
   const [rawPasteText, setRawPasteText] = useState('');
   const [aiProcessing, setAiProcessing] = useState(false);
   const [aiStatusText, setAiStatusText] = useState('');
@@ -684,6 +1396,10 @@ export default function App() {
   const [justPublishedAssignment, setJustPublishedAssignment] = useState(null);
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+  const [reportSelectMode, setReportSelectMode] = useState(false);
+  const [selectedReportIds, setSelectedReportIds] = useState([]);
+  const [bulkReportBusy, setBulkReportBusy] = useState(false);
+
   const [assignDetailSubTab, setAssignDetailSubTab] = useState('overview'); // 'overview' | 'stats'
   const [copiedLinkMsg, setCopiedLinkMsg] = useState('');
   const [assignSortBy, setAssignSortBy] = useState('newest');
@@ -695,6 +1411,8 @@ export default function App() {
   const [gradingSubmission, setGradingSubmission] = useState(null);
   const [manualEssayScores, setManualEssayScores] = useState({});
   const [teacherComment, setTeacherComment] = useState('');
+  const [gradingSaving, setGradingSaving] = useState(false);
+  const [gradingError, setGradingError] = useState('');
 
   // State Quản lý tạo tài khoản Giáo viên & Quản trị viên từ bánh răng
   const [staffMgmtSubTab, setStaffMgmtSubTab] = useState('profile'); // 'profile' | 'create_staff'
@@ -759,13 +1477,16 @@ export default function App() {
             passwordHash: defaultHash,
             displayName: 'Quản trị viên Hệ thống',
             geminiApiKey: '',
-            geminiModel: 'gemini-3-flash-preview',
+            geminiModel: 'gemini-3.5-flash-lite',
+            geminiAutoFallback: true,
             updatedAt: new Date().toISOString()
           });
         } else {
           const d = adminSnap.data();
           if (d.displayName) setAdminDisplayName(d.displayName);
           if (d.geminiApiKey) setGeminiApiKey(d.geminiApiKey);
+          if (d.geminiModel) setGeminiModel(d.geminiModel);
+          if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
         }
         setAuthReady(true);
 
@@ -775,6 +1496,8 @@ export default function App() {
               const d = snap.data();
               if (d.displayName) setAdminDisplayName(d.displayName);
               if (d.geminiApiKey !== undefined) setGeminiApiKey(d.geminiApiKey);
+              if (d.geminiModel) setGeminiModel(d.geminiModel);
+              if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
             }
           }),
           onSnapshot(TEACHERS_COL(), snap => setTeachers(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
@@ -1153,7 +1876,8 @@ export default function App() {
     const updates = {
       displayName: adminDisplayName.trim() || 'Quản trị viên Hệ thống',
       geminiApiKey: geminiApiKey.trim(),
-      geminiModel: 'gemini-3-flash-preview',
+      geminiModel,
+      geminiAutoFallback,
       updatedAt: new Date().toISOString()
     };
     if (newAdminUser.trim()) {
@@ -1197,6 +1921,84 @@ export default function App() {
     setSelectedWorkspaceId(ref.id);
     setClassWorkspaceId(ref.id);
     setWsName('');
+  };
+
+  // V24: Không xóa dây chuyền dữ liệu của trường. Chỉ xóa vĩnh viễn đơn vị trống;
+  // nếu có dữ liệu liên quan, chuyển sang lưu trữ để có thể khôi phục.
+  const canManageWorkspace = (w) => Boolean(currentUser && w && (
+    w.createdBy === currentUser.id ||
+    (currentUser.role === 'admin' && (!w.createdBy || w.createdBy === 'admin-root'))
+  ));
+
+  const workspaceUsage = (workspaceId) => ({
+    classes: classes.filter(x => x.workspaceId === workspaceId).length,
+    students: students.filter(x => x.workspaceId === workspaceId).length,
+    folders: folders.filter(x => x.workspaceId === workspaceId).length,
+    exams: exams.filter(x => x.workspaceId === workspaceId).length,
+    drafts: drafts.filter(x => x.workspaceId === workspaceId).length,
+    assignments: assignments.filter(x => x.workspaceId === workspaceId).length,
+    submissions: submissions.filter(x => x.workspaceId === workspaceId).length,
+    // Không tính tài khoản tạo ra đơn vị, vì ID liên kết sẽ được gỡ khi xóa trống.
+    otherTeachers: teachers.filter(t => t.id !== currentUser?.id &&
+      ((t.workspaceIds || []).includes(workspaceId) || t.workspaceId === workspaceId)).length
+  });
+
+  const closeWorkspaceAction = () => {
+    if (wsActionBusy) return;
+    setWsActionTarget(null);
+    setWsActionConfirmText('');
+    setWsActionError('');
+  };
+
+  const handleWorkspaceAction = async () => {
+    const w = wsActionTarget;
+    if (!w || wsActionBusy) return;
+    if (!canManageWorkspace(w)) { setWsActionError('Bạn không có quyền quản lý đơn vị này.'); return; }
+    if (wsActionConfirmText.trim() !== w.name.trim()) {
+      setWsActionError('Nhập đúng tên đơn vị để xác nhận.'); return;
+    }
+    setWsActionBusy(true);
+    setWsActionError('');
+    try {
+      const ref = doc(db, 'artifacts', appId, 'public', 'data', 'workspaces', w.id);
+      if (w.archived) {
+        await updateDoc(ref, { archived: false, restoredAt: new Date().toISOString() });
+      } else {
+        // Đọc lại số lượng tại thời điểm bấm. Các trường dữ liệu hiện được đồng bộ qua onSnapshot.
+        const usage = workspaceUsage(w.id);
+        const occupied = Object.values(usage).some(n => n > 0);
+        if (occupied) {
+          await updateDoc(ref, {
+            archived: true,
+            archivedAt: new Date().toISOString(),
+            archivedBy: currentUser.id
+          });
+        } else {
+          // Gỡ liên kết trước để tài khoản chủ sở hữu không trỏ về đơn vị đã xóa.
+          const ownerTeacher = teachers.find(t => t.id === currentUser.id);
+          if (ownerTeacher && (ownerTeacher.workspaceIds || []).includes(w.id)) {
+            const nextIds = ownerTeacher.workspaceIds.filter(id => id !== w.id);
+            await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teachers', currentUser.id), {
+              workspaceIds: nextIds
+            });
+            updateCurrentUserSession(prev => ({ ...prev, workspaceIds: nextIds }));
+          }
+          await deleteDoc(ref);
+        }
+      }
+      if (selectedWorkspaceId === w.id && !w.archived) {
+        const another = visibleWorkspaces.find(item => item.id !== w.id);
+        setSelectedWorkspaceId(another?.id || '');
+        setClassWorkspaceId(another?.id || '');
+      }
+      setWsActionTarget(null);
+      setWsActionConfirmText('');
+    } catch (error) {
+      console.error('Lỗi khi quản lý đơn vị:', error);
+      setWsActionError('Không thể thực hiện. Vui lòng kiểm tra quyền truy cập Firebase và thử lại.');
+    } finally {
+      setWsActionBusy(false);
+    }
   };
 
   const handleCreateClass = async (e) => {
@@ -1350,9 +2152,14 @@ export default function App() {
     maxPlays: 0,
     prefixText: '',
     options: type === 'mcq' ? ['', '', '', ''] : [],
+    optionImages: type === 'mcq' ? ['', '', '', ''] : [],
     answer: type === 'mcq' ? '0' : '',
+    statements: type === 'true_false' ? makeTfStatements() : [],
+    groupId: '', groupTitle: '', groupStem: '',
     correctionText: '',
     explanation: '',
+    explanationImageUrl: '',
+    questionRef: '',
     points: 1
   });
 
@@ -1364,6 +2171,24 @@ export default function App() {
     setInsertPickerAt(null);
   };
 
+  // Nhóm câu: từng ý vẫn là một câu độc lập để giữ nguyên cách nộp và chấm điểm.
+  const createQuestionGroup = (idx) => {
+    const copy = questions.map(q => ({ ...q }));
+    const groupId = 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    copy[idx] = { ...copy[idx], groupId, groupTitle: 'Câu I', groupStem: '' };
+    setQuestions(copy);
+  };
+  const addGroupPart = (idx) => {
+    const source = questions[idx];
+    if (!source?.groupId) return;
+    let last = idx;
+    while (last + 1 < questions.length && questions[last + 1].groupId === source.groupId) last++;
+    const newPart = { ...buildNewQuestion('essay'), groupId: source.groupId, groupTitle: '', groupStem: '' };
+    const copy = [...questions];
+    copy.splice(last + 1, 0, newPart);
+    setQuestions(recalcScores(copy, Number(examTotalScore) || 10));
+  };
+
   const handleChangeQuestionType = (idx, newType) => {
     const copy = [...questions];
     const old = copy[idx];
@@ -1373,7 +2198,11 @@ export default function App() {
       options: newType === 'mcq'
         ? (Array.isArray(old.options) && old.options.length >= 2 ? old.options : ['', '', '', ''])
         : [],
+      optionImages: newType === 'mcq'
+        ? (Array.isArray(old.optionImages) ? old.optionImages : ['', '', '', ''])
+        : [],
       answer: newType === 'mcq' ? '0' : (old.type === 'mcq' ? '' : old.answer),
+      statements: newType === 'true_false' ? (old.statements?.length ? old.statements : makeTfStatements()) : (old.statements || []),
       correctionText: newType === 'error_correction' ? (old.correctionText || '') : ''
     };
     setQuestions(copy);
@@ -1411,6 +2240,17 @@ export default function App() {
     setQuestions(copy);
   };
 
+  const handleAttachImageToOption = async (questionIndex, optionIndex, file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    const imageData = await compressImageToDataUrl(file, 1000, 0.82);
+    setQuestions(prev => prev.map((question, i) => {
+      if (i !== questionIndex) return question;
+      const optionImages = [...(question.optionImages || ['', '', '', ''])];
+      optionImages[optionIndex] = imageData;
+      return { ...question, optionImages };
+    }));
+  };
+
   const handleAttachAudioFileToQuestion = async (idx, file) => {
     if (!file) return;
     if (file.size > 750 * 1024) {
@@ -1431,6 +2271,9 @@ export default function App() {
     return raw.split(/[\n,;]+/).map(k => k.trim()).filter(Boolean);
   };
 
+  const [freeImportMode, setFreeImportMode] = useState('manual'); // 'manual' không gọi API / 'ai' dùng Gemini
+  const [wordImportPreview, setWordImportPreview] = useState(null); // Tương thích bản cũ
+  const [importReviewNotice, setImportReviewNotice] = useState(''); // V25: cảnh báo quét hiện ở trang chỉnh sửa
   const [aiCropFullQuestion, setAiCropFullQuestion] = useState(false);
 
   const callGeminiExtractOrGenerate = async ({ mode, overrideModel = '' }) => {
@@ -1442,103 +2285,124 @@ export default function App() {
       return;
     }
 
-    const targetModel = overrideModel || 'gemini-3-flash-preview';
+    // Chọn mô hình ưu tiên và tự dự phòng theo hạn mức thực tế, không gọi Pro (free tier = 0).
+    const primaryModel = overrideModel || geminiModel || 'gemini-3.5-flash-lite';
+    const modelPool = geminiAutoFallback
+      ? [...new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'])]
+      : [primaryModel];
+    const modelLabels = {
+      'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
+      'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite',
+      'gemini-3-flash-preview': 'Gemini 3 Flash',
+    };
     setAiProcessing(true);
     setAiPreviewList([]);
 
+    let successfulModel = null;
     let preferredKeyIdx = 0;
-    const exhaustedKeyIndices = new Set();
-
-    const isQuotaOrKeyExhaustedError = (statusCode, errMsg = '') => {
-      if (statusCode === 429 || statusCode === 403) return true;
-      const lower = String(errMsg).toLowerCase();
-      return (
-        lower.includes('quota') ||
-        lower.includes('rate limit') ||
-        lower.includes('resource_exhausted') ||
-        lower.includes('limit: 0') ||
-        lower.includes('api key not valid') ||
-        lower.includes('billing')
-      );
+    // Theo dõi cặp key/model không dùng được trong lần phân tích này.
+    const blockedCombinations = new Set();
+    const isModelUnavailable = (code, msg = '') => {
+      const t = String(msg).toLowerCase();
+      return code === 429 || code === 404 || code === 503 ||
+        t.includes('resource_exhausted') || t.includes('quota exceeded') ||
+        t.includes('rate limit') || t.includes('limit: 0') ||
+        t.includes('model is not found') || t.includes('not supported for generatecontent');
+    };
+    const friendlyGeminiError = (code, msg = '') => {
+      if (isModelUnavailable(code, msg)) return 'Mô hình đã hết hạn mức hoặc hiện không khả dụng.';
+      if (code === 401 || code === 403 || /api key not valid|permission denied/i.test(msg)) {
+        return 'API Key không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra trong Google AI Studio.';
+      }
+      if (code === 400) return 'Yêu cầu AI không hợp lệ hoặc tệp quá lớn. Hãy kiểm tra tệp và thử lại.';
+      return 'Không thể kết nối hoặc xử lý kết quả Gemini.';
     };
 
     const callSingleGeminiBatch = async (partsPayload, statusLabel) => {
       let lastError = null;
-      const orderedIndices = [];
-      for (let i = preferredKeyIdx; i < keyPool.length; i++) {
-        if (!exhaustedKeyIndices.has(i)) orderedIndices.push(i);
-      }
-      for (let i = 0; i < preferredKeyIdx; i++) {
-        if (!exhaustedKeyIndices.has(i)) orderedIndices.push(i);
-      }
-      if (orderedIndices.length === 0) {
-        for (let i = 0; i < keyPool.length; i++) orderedIndices.push(i);
-      }
-
-      for (let attempt = 0; attempt < orderedIndices.length; attempt++) {
-        const kIdx = orderedIndices[attempt];
-        const currentKey = keyPool[kIdx];
-        setAiStatusText(`${statusLabel} (Key ${kIdx + 1}/${keyPool.length})...`);
-        try {
-          const response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(currentKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ parts: partsPayload }],
-                generationConfig: {
-                  temperature: 0.15,
-                  responseMimeType: 'application/json'
-                }
-              })
-            }
-          );
-
-          if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            const msg = errData?.error?.message || `Mã lỗi HTTP ${response.status}`;
-            lastError = new Error(msg);
-            if (isQuotaOrKeyExhaustedError(response.status, msg)) {
-              exhaustedKeyIndices.add(kIdx);
-              if (attempt < orderedIndices.length - 1) {
-                setAiStatusText(`Key ${kIdx + 1} hết hạn mức, đang tự động chuyển sang Key dự phòng tiếp theo...`);
-                continue;
+      const orderedModelPool = successfulModel
+        ? [successfulModel, ...modelPool.filter(m => m !== successfulModel)]
+        : modelPool;
+      for (const model of orderedModelPool) {
+        const keyIndices = [...Array(keyPool.length).keys()];
+        keyIndices.sort((a, b) => (a === preferredKeyIdx ? -1 : b === preferredKeyIdx ? 1 : a - b));
+        for (const kIdx of keyIndices) {
+          const combo = `${model}:${kIdx}`;
+          if (blockedCombinations.has(combo)) continue;
+          setAiStatusText(`${statusLabel} — ${modelLabels[model] || model} (Key ${kIdx + 1}/${keyPool.length})`);
+          try {
+            const response = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': keyPool[kIdx] },
+                body: JSON.stringify({
+                  contents: [{ parts: partsPayload }],
+                  generationConfig: { temperature: 0.15, responseMimeType: 'application/json' }
+                })
               }
+            );
+            if (!response.ok) {
+              const errData = await response.json().catch(() => ({}));
+              const msg = errData?.error?.message || `HTTP ${response.status}`;
+              const err = new Error(friendlyGeminiError(response.status, msg));
+              lastError = err;
+              // Lỗi quota/model: thử key khác, rồi chuyển mô hình. Lỗi sai key: thử key khác.
+              if (isModelUnavailable(response.status, msg) || response.status === 401 || response.status === 403) {
+                blockedCombinations.add(combo);
+                  continue;
+              }
+              throw err;
             }
-            throw lastError;
-          }
-
-          preferredKeyIdx = kIdx;
-          const data = await response.json();
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-          return JSON.parse(cleanJson);
-        } catch (err) {
-          lastError = err;
-          if (attempt < orderedIndices.length - 1 && isQuotaOrKeyExhaustedError(0, err?.message || '')) {
-            exhaustedKeyIndices.add(kIdx);
-            continue;
-          }
-          if (attempt === orderedIndices.length - 1) {
+            const data = await response.json();
+            const rawText = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+            if (!rawText.trim()) throw new Error('Gemini chưa trả về nội dung đề; hãy thử lại hoặc chọn mô hình khác.');
+            const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+            const parsed = JSON.parse(cleanJson);
+            successfulModel = model;
+            preferredKeyIdx = kIdx;
+            return parsed;
+          } catch (err) {
+            lastError = err;
+            // Lỗi kết nối nhất thời cũng có thể thử mô hình/key khác.
+            if (/Failed to fetch|NetworkError|network request failed/i.test(err?.message || '')) {
+              blockedCombinations.add(combo);
+              continue;
+            }
             throw lastError;
           }
         }
+        if (model !== orderedModelPool[orderedModelPool.length - 1]) {
+          setAiStatusText(`Đang thử mô hình dự phòng sau ${modelLabels[model] || model}...`);
+        }
       }
-      throw lastError || new Error('Không gọi được Gemini API');
+      throw new Error(
+        geminiAutoFallback
+          ? 'Các mô hình hoặc API Key đã chọn đều hết hạn mức / không khả dụng. Hãy kiểm tra Rate limits trên Google AI Studio hoặc thử lại khi hạn mức được cấp lại.'
+          : (lastError?.message || 'Mô hình đang chọn không khả dụng. Hãy bật tự chuyển mô hình dự phòng trong Cài đặt tài khoản.')
+      );
     };
 
     try {
       const systemInstruction = [
         'Bạn là chuyên gia khảo thí EduTest AI. Nhiệm vụ của bạn là trích xuất hoặc tạo bộ câu hỏi kiểm tra chuẩn xác, giải tìm đáp án đúng và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc markdown).',
-        'Hệ thống hỗ trợ 4 loại câu hỏi ("type"):',
+        'Hệ thống hỗ trợ 5 loại câu hỏi ("type"):',
         '1. "mcq": Trắc nghiệm 4 lựa chọn A/B/C/D (kể cả câu phát âm có thẻ <u>...</u> gạch chân). Nếu thuộc đoạn văn đọc hiểu chung, điền đoạn văn vào "passage".',
         '2. "error_correction": Tìm & sửa lỗi sai (bọc từ gạch chân trong <u>...</u>, "answer" là từ sai, "correctionText" là từ sửa đúng).',
         '3. "short": Điền từ / Trả lời ngắn / Trắc nghiệm trả lời ngắn.',
-        '4. "essay": Tự luận mở hoặc câu trắc nghiệm Đúng/Sai nhiều ý a, b, c, d.',
+        '4. "essay": Tự luận mở, trình bày lời giải.',
+        '5. "true_false": Một câu gồm nhiều nhận định True/False hoặc Đúng/Sai. Trả về statements: [{"text":"...","answer":"T" hoặc "F"}]. Không biến dạng này thành essay.',
+        'Câu lớn nhiều ý: bổ sung groupTitle (ví dụ Câu I) và groupStem (đề dẫn chung). Các ý nhỏ có cùng groupTitle; không được đánh mất phần đề dẫn. Chỉ trích xuất số ý THỰC SỰ nằm trong đề, tuyệt đối không nhân bản câu hoặc coi lời giải là câu hỏi.',
+        'BẮT BUỘC PHÂN LOẠI nội dung theo VAI TRÒ chứ không chỉ vị trí trang. Có 3 loại: trang ĐỀ (exam), trang ĐÁP ÁN/LỜI GIẢI (solution), trang TRỘN (mixed). Trang lời giải có thể CHÉP LẠI CẢ ĐỀ trong khung; khung chép đề không phải câu hỏi mới.',
+        'Dấu hiệu lời giải: LỜI GIẢI, ĐÁP ÁN, HƯỚNG DẪN CHẤM, ĐÁP ÁN VÀ THANG ĐIỂM, Solution, Answer Key, các bước giải, kết luận, đáp án tô đậm sau đề. Cần dựa cả ngữ cảnh, không chỉ từ khóa.',
+        'Trích xuất câu hỏi mới VÀO questions CHỈ khi là đề cần học sinh làm; phần đáp án/giải thích đưa VÀO solutions, KHÔNG tạo câu hỏi mới từ phần này. Nếu trang solution in lại đầy đủ đề, questions phải là []. Nếu trang mixed, tách riêng đúng hai mảng.',
+        'Mỗi câu mới và mỗi lời giải PHẢI có questionRef ổn định như I.1, I.2, II.1, II.2, IV.1.a, IV.1.b, IV.2.a, III.3 để ghép đúng với đề ở trang khác. Không ghép nhầm 1) ở Câu I với 1) ở Câu II. Nếu lời giải chung của câu lớn, ref là I hoặc II.',
+        'Nếu lời giải kéo dài nhiều trang, mỗi đoạn solutions có cùng questionRef; không nhắc lại nguyên văn đề, giải thích phải là NỘI DUNG GIẢI thực sự. answer chứa đáp số ngắn hoặc đáp án chính thức nếu có.',
+        'KHÔNG tự tạo lời giải giả khi không có trong nguồn: để explanation trống nếu không chắc chắn. Khi văn bản có công thức, giữ dấu $...$ cho LaTeX, không làm mất đề dẫn chung.',
+        'QUAN TRỌNG VỀ TỌA ĐỘ CẮT ẢNH ĐỀ: Nếu câu trắc nghiệm có A/B/C/D dưới dạng ảnh, phải trả về optionBoxes là mảng 4 khung theo thứ tự A,B,C,D. Mỗi khung [ymin,xmin,ymax,xmax] trên thang 0..1000, hoặc null nếu không có ảnh/trang gốc. Giữ đúng các ký hiệu, hình và công thức nguyên bản.',
         'QUAN TRỌNG VỀ TỰ ĐỘNG CẮT ẢNH ĐỀ:',
         aiCropFullQuestion
-          ? '- Người dùng chọn CẮT TOÀN BỘ TỪNG CÂU THÀNH ẢNH: Với mỗi câu hỏi trên ảnh trang đề, hãy trả về tọa độ khung bao trọn toàn bộ câu hỏi đó trong "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000).'
+          ? '- Chế độ CẮT ẢNH NGUYÊN BẢN: Trả về imageBox bao quanh phần đề dẫn/nội dung câu hỏi, KHÔNG chứa các phương án A/B/C/D; với trắc nghiệm trả về riêng optionBoxes gồm tọa độ A,B,C,D chính xác. Nếu các phương án nằm cùng một hàng, tách theo vị trí cột. Không chép lại công thức để dùng làm ảnh.'
           : '- Nếu câu hỏi có kèm HÌNH VẼ, ĐỒ THỊ, BẢNG BIẾN THIÊN hoặc BẢNG SỐ LIỆU minh họa trên trang ảnh, hãy trả về chính xác tọa độ khung bao quanh phần hình/bảng đó trong trường "imageBox": [ymin, xmin, ymax, xmax] (thang tọa độ chuẩn hóa 0 đến 1000). Nếu câu chỉ có chữ thuần túy thì để "imageBox": null.',
         '- Hãy tự giải và điền đáp án chính xác nhất vào trường "answer" (với mcq là chuỗi "0", "1", "2" hoặc "3").',
         'Cấu trúc JSON bắt buộc:',
@@ -1546,7 +2410,8 @@ export default function App() {
         '  "suggestedTitle": "Tên đề gợi ý",',
         '  "questions": [',
         '    {',
-        '      "type": "mcq" | "error_correction" | "short" | "essay",',
+        '      "type": "mcq" | "error_correction" | "short" | "essay" | "true_false",',
+        '      "groupTitle": "", "groupStem": "", "questionRef": "I.1", "statements": [],',
         '      "passage": "",',
         '      "prompt": "Nội dung câu hỏi đầy đủ",',
         '      "prefixText": "",',
@@ -1554,15 +2419,28 @@ export default function App() {
         '      "answer": "0",',
         '      "correctionText": "",',
         '      "imageBox": [120, 450, 380, 920],',
+        '      "optionBoxes": [[400,100,450,400],[400,500,450,900],[460,100,510,400],[460,500,510,900]],',
         '      "explanation": "Lời giải ngắn gọn",',
         '      "selected": true',
         '    }',
-        '  ]',
+        '  ],',
+        '  "pageRole": "exam" | "solution" | "mixed",',
+        '  "solutions": [{ "questionRef": "I.1", "answer": "Đáp số nếu có", "explanation": "Lời giải chi tiết, không chép lại toàn bộ đề", "solutionBox": null }]',
         '}'
       ].join('\n');
 
       let allExtracted = [];
+      let allSolutions = [];
       let detectedTitle = '';
+      const collectAiDocument = (parsed, sourceImg = '') => {
+        const role = String(parsed?.pageRole || '').toLowerCase();
+        const solutions = Array.isArray(parsed?.solutions) ? parsed.solutions : [];
+        // Không đưa lại câu chép trong trang đáp án vào đề, kể cả Gemini vẫn trả về questions.
+        if (role !== 'solution') {
+          allExtracted.push(...(Array.isArray(parsed?.questions) ? parsed.questions : []).map(q => ({ ...q, _pageImg: sourceImg })));
+        }
+        allSolutions.push(...solutions.map(sol => ({ ...sol, _pageImg: sourceImg })));
+      };
 
       if (mode === 'file') {
         if (!uploadedFile && !rawPasteText.trim()) {
@@ -1582,7 +2460,7 @@ export default function App() {
               'Đang phân tích đề Word'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+            collectAiDocument(parsed);
           } else if (fileName.endsWith('.pdf')) {
             setAiStatusText('Đang tách từng trang PDF thành ảnh nét cao để AI đọc & cắt hình...');
             const pageDataUrls = await renderPdfToPageDataUrls(uploadedFile, 12, 1.65);
@@ -1591,7 +2469,7 @@ export default function App() {
               const base64Page = pageUrl.split(',')[1];
               const parsedPage = await callSingleGeminiBatch(
                 [
-                  { text: systemInstruction + `\n\nĐây là TRANG ${pIdx + 1}/${pageDataUrls.length} của đề thi. Hãy bóc tách tất cả câu hỏi trọn vẹn có trên trang này, giải tìm đáp án đúng và trả về tọa độ imageBox của hình vẽ/bảng biểu (nếu có).` },
+                  { text: systemInstruction + `\n\nĐây là TRANG ${pIdx + 1}/${pageDataUrls.length} của tài liệu. PHÂN LOẠI trang exam/solution/mixed; chỉ đưa đề bài thật vào questions và phần LỜI GIẢI/ĐÁP ÁN vào solutions. Trang lời giải có thể in lại nguyên đề: KHÔNG đưa phần in lại đó vào questions. Gắn questionRef nhất quán cho từng ý; có thể dùng thông tin cấu trúc đề ở trang trước. Trả về tọa độ imageBox cho hình của ĐỀ (nếu có).` },
                   { inlineData: { mimeType: 'image/jpeg', data: base64Page } }
                 ],
                 `Đang đọc & cắt hình Trang ${pIdx + 1}/${pageDataUrls.length}`
@@ -1599,8 +2477,7 @@ export default function App() {
               if (!detectedTitle && parsedPage?.suggestedTitle) {
                 detectedTitle = parsedPage.suggestedTitle;
               }
-              const pageQs = (parsedPage?.questions || []).map(q => ({ ...q, _pageImg: pageUrl }));
-              allExtracted.push(...pageQs);
+              collectAiDocument(parsedPage, pageUrl);
             }
           } else if (uploadedFile.type.startsWith('image/')) {
             setAiStatusText('Đang tải ảnh đề thi lên Gemini AI...');
@@ -1614,7 +2491,7 @@ export default function App() {
               'Đang phân tích & cắt hình từ ảnh đề'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: imgDataUrl }));
+            collectAiDocument(parsed, imgDataUrl);
           } else {
             const textContent = await uploadedFile.text();
             const parsed = await callSingleGeminiBatch(
@@ -1622,7 +2499,7 @@ export default function App() {
               'Đang phân tích văn bản đề'
             );
             detectedTitle = parsed?.suggestedTitle || '';
-            allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+            collectAiDocument(parsed);
           }
         } else if (rawPasteText.trim()) {
           const parsed = await callSingleGeminiBatch(
@@ -1630,7 +2507,7 @@ export default function App() {
             'Đang phân tích văn bản đề'
           );
           detectedTitle = parsed?.suggestedTitle || '';
-          allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+          collectAiDocument(parsed);
         }
       } else if (mode === 'prompt') {
         if (!aiPrompt.trim()) {
@@ -1643,11 +2520,20 @@ export default function App() {
           `AI đang soạn ${aiNumQuestions} câu hỏi`
         );
         detectedTitle = parsed?.suggestedTitle || '';
-        allExtracted = (parsed?.questions || []).map(q => ({ ...q, _pageImg: '' }));
+        collectAiDocument(parsed);
       }
 
+      // Loại câu hỏi trùng do trang đáp án in lại đề, hoặc cùng câu xuất hiện ở 2 trang.
+      const seenRefs = new Set();
+      allExtracted = allExtracted.filter(q => {
+        const ref = normalizeEduQuestionRef(q.questionRef);
+        if (!ref) return true; // câu không có mã: giữ để giáo viên kiểm duyệt, tránh bỏ nhầm.
+        if (seenRefs.has(ref)) return false;
+        seenRefs.add(ref);
+        return true;
+      });
       if (!allExtracted || allExtracted.length === 0) {
-        throw new Error('AI chưa nhận diện được cấu trúc câu hỏi trong tài liệu này.');
+        throw new Error('Không nhận diện được câu hỏi thuộc phần ĐỀ THI. Tài liệu có thể chỉ chứa đáp án/lời giải.');
       }
 
       if (!examTitle.trim() && detectedTitle) {
@@ -1655,7 +2541,7 @@ export default function App() {
       }
 
       setAiStatusText('Đang tự động cắt ảnh hình vẽ & gắn đáp án vào từng câu...');
-      const validTypes = ['mcq', 'error_correction', 'short', 'essay'];
+      const validTypes = ['mcq', 'error_correction', 'short', 'essay', 'true_false'];
       const formatted = await Promise.all(
         allExtracted.map(async (q, idx) => {
           const mappedType = q.type === 'word_bank' ? 'short' : (validTypes.includes(q.type) ? q.type : 'mcq');
@@ -1663,6 +2549,13 @@ export default function App() {
           if (q._pageImg && Array.isArray(q.imageBox) && q.imageBox.length === 4) {
             croppedImg = await cropRegionFromDataUrl(q._pageImg, q.imageBox);
           }
+          const optionImages = mappedType === 'mcq' && q._pageImg && Array.isArray(q.optionBoxes)
+            ? await Promise.all([0, 1, 2, 3].map(i =>
+                Array.isArray(q.optionBoxes[i])
+                  ? cropRegionFromDataUrl(q._pageImg, q.optionBoxes[i])
+                  : Promise.resolve('')
+              ))
+            : ['', '', '', ''];
           return {
             id: 'q_ai_' + Date.now() + '_' + idx,
             type: mappedType,
@@ -1672,24 +2565,61 @@ export default function App() {
             mediaUrl: '',
             maxPlays: 0,
             prefixText: q.prefixText || '',
+            groupTitle: q.groupTitle || '', groupStem: q.groupStem || '',
+            groupId: q.groupTitle ? 'ai_group_' + String(q.groupTitle).trim().toLowerCase().replace(/\s+/g, '_') : '',
+            statements: mappedType === 'true_false' ? (Array.isArray(q.statements) ? q.statements.map((st,si)=>({ id:'tf_ai_'+idx+'_'+si, text:st.text||'', answer: String(st.answer||'T').toUpperCase().startsWith('F') ? 'F' : 'T', imageUrl:'' })) : makeTfStatements()) : [],
             options: mappedType === 'mcq'
               ? (Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['', '', '', ''])
               : [],
+            optionImages,
             answer: q.answer !== undefined ? String(q.answer) : (mappedType === 'mcq' ? '0' : ''),
             correctionText: q.correctionText || '',
             explanation: q.explanation || '',
+            explanationImageUrl: '',
+            questionRef: q.questionRef || '',
             selected: true
           };
         })
       );
 
-      setAiPreviewList(formatted);
+      // Liên kết lời giải theo mã câu/ý, không chuyển lời giải thành câu hỏi mới.
+      const solutionMap = new Map();
+      for (const sol of allSolutions) {
+        const key = normalizeEduQuestionRef(sol.questionRef);
+        if (!key) continue;
+        const prior = solutionMap.get(key) || { explanations: [], answers: [] };
+        const explanation = stripEduSolutionPrefix(sol.explanation);
+        if (explanation && !prior.explanations.includes(explanation)) prior.explanations.push(explanation);
+        const answer = String(sol.answer ?? '').trim();
+        if (answer && !prior.answers.includes(answer)) prior.answers.push(answer);
+        solutionMap.set(key, prior);
+      }
+      let matchedSolutions = 0;
+      const formattedWithSolutions = formatted.map(q => {
+        const key = normalizeEduQuestionRef(q.questionRef);
+        const related = key ? solutionMap.get(key) : undefined;
+        if (!related) return q;
+        matchedSolutions++;
+        const explanation = [q.explanation, ...related.explanations].filter(Boolean).join('\n\n');
+        // Không tự động ghi đè đáp án của câu có đáp án đã được AI nhập từ đề.
+        const answer = String(q.answer ?? '').trim() || related.answers[0] || '';
+        return { ...q, explanation, answer };
+      });
+      const unmatchedSolutions = [...solutionMap.keys()].filter(key => !formatted.some(q => normalizeEduQuestionRef(q.questionRef) === key));
+      if (allSolutions.length && (matchedSolutions === 0 || unmatchedSolutions.length)) {
+        setAiErrorMsg(`Lưu ý: đã nhận diện ${allSolutions.length} phần lời giải, ghép được ${matchedSolutions} câu; ${unmatchedSolutions.length} phần chưa ghép được (${unmatchedSolutions.slice(0, 5).join(', ')}). Hãy kiểm tra lời giải trước khi giao đề.`);
+      }
+      // V25: Gemini hoàn tất thì mở trang chỉnh sửa độc lập, không render bản đề phía dưới chỗ tải file.
+      if (!formattedWithSolutions.length) throw new Error('Chưa nhận diện được câu nào từ tài liệu.');
+      setQuestions(old => recalcScores([...old, ...formattedWithSolutions.map(({selected, ...q}) => q)], Number(examTotalScore) || 10));
+      if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
+      setAiPreviewList([]);
+      setImportReviewNotice(`Đã chuyển ${formattedWithSolutions.length} câu sang trang chỉnh sửa. Hãy kiểm tra công thức, lời giải và điểm trước khi lưu.`);
+      setCreateStep('editor');
     } catch (err) {
       console.error(err);
       setAiErrorMsg('Lỗi khi phân tích đề: ' + err.message);
-      if (targetModel !== 'gemini-3.1-pro-preview') {
-        setSuggestProRetry(true);
-      }
+      setSuggestProRetry(false);
     } finally {
       setAiProcessing(false);
       setAiStatusText('');
@@ -1721,6 +2651,44 @@ export default function App() {
     return updated;
   };
 
+  // V21: Đọc tài liệu Word theo quy tắc, không gửi lên Gemini; xem trước rồi mới nhập đề.
+  const handleImportTextWithoutAI = async () => {
+    setAiErrorMsg(''); setWordImportPreview(null); setAiProcessing(true);
+    try {
+      if (uploadedFile && /\.docx$/i.test(uploadedFile.name)) {
+        const htmlResult = await mammoth.convertToHtml(
+          { arrayBuffer: await uploadedFile.arrayBuffer() },
+          { styleMap: ['u => u'] }
+        );
+        const blocks = eduReadWordBlocks(htmlResult.value);
+        const parsed = eduParseWordBlocks(blocks);
+        if (!parsed.questions.length) throw new Error('Không nhận diện được câu nào từ Word. Thầy có thể chuyển sang chế độ khoanh PDF hoặc soạn thủ công.');
+        const conversionWarnings = (htmlResult.messages || []).filter(m => m.type === 'warning').slice(0, 5).map(m => m.message);
+        // V25: chuyển hẳn sang trang chỉnh sửa, không đổ danh sách câu ngay dưới ô tải tệp.
+        handleImportManualQuestions(parsed.questions);
+        const warnings = [...parsed.warnings, ...conversionWarnings];
+        setImportReviewNotice(warnings.length ? `Đã nhập ${parsed.questions.length} câu. Cần kiểm tra: ${warnings.slice(0, 5).join(' • ')}` : `Đã quét ${parsed.questions.length} câu. Vui lòng rà soát đáp án và điểm trước khi lưu.`);
+      } else {
+        let raw = rawPasteText;
+        if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) raw = await uploadedFile.text();
+        else if (uploadedFile && uploadedFile.type.startsWith('image/')) throw new Error('Ảnh chưa có OCR ở chế độ không AI. Hãy chuyển ảnh thành PDF rồi khoanh vùng.');
+        const prompts = eduSplitPlainExamText(raw);
+        if(!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Hãy chọn file Word hoặc dán văn bản.');
+        handleImportManualQuestions(prompts.map(eduQuestionFromPlainText));
+        setImportReviewNotice('Văn bản TXT/dán chưa tự ghép đáp án; thầy vui lòng rà soát ở trang chỉnh sửa.');
+      }
+    } catch(e) {setAiErrorMsg('Không thể nhập đề Word: ' + (e.message || 'Lỗi không xác định'));}
+    finally {setAiProcessing(false);}
+  };
+
+  const handleImportManualQuestions = (items) => {
+    if (!items?.length) return;
+    setQuestions(old => recalcScores([...old, ...items], Number(examTotalScore) || 10));
+    if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
+    setCreateStep('editor');
+    setAiErrorMsg('');
+  };
+
   const handleApproveAiQuestions = () => {
     const approved = aiPreviewList
       .filter(q => q.selected)
@@ -1739,6 +2707,7 @@ export default function App() {
     setActiveDraftId('');
     setAutoSaveStatus('');
     setCreateStep('input');
+    setImportReviewNotice('');
     setSaveExamModalOpen(false);
     setExamTitle('');
     setExamGrade('Lớp 6');
@@ -1857,6 +2826,50 @@ export default function App() {
     if (inspectingExamId === examId) setInspectingExamId('');
   };
 
+  // Chỉ thao tác trên đề riêng thuộc đơn vị hiện tại, không tác động đề của giáo viên khác.
+  const handleBulkExamAction = async (action) => {
+    const chosen = myPrivateExams.filter(e => selectedExamIds.includes(e.id));
+    if (!chosen.length || bulkExamBusy) return;
+    if (action === 'move') {
+      const validFolder = bulkExamFolderId === DEFAULT_FOLDER_ID || myFolders.some(f => f.id === bulkExamFolderId);
+      if (!validFolder) { alert('Thư mục đích không hợp lệ.'); return; }
+    }
+    const countInUse = chosen.filter(e => assignments.some(a => a.examId === e.id)).length;
+    const message = action === 'delete'
+      ? `Xóa vĩnh viễn ${chosen.length} đề đã chọn?${countInUse ? `\nCó ${countInUse} đề đã được giao. Việc xóa có thể ảnh hưởng phần xem lại bài làm. Nên xuất hoặc lưu kết quả trước.` : ''}\nKhông thể hoàn tác.`
+      : `Chuyển ${chosen.length} đề sang thư mục được chọn?`;
+    if (!window.confirm(message)) return;
+    setBulkExamBusy(true);
+    try {
+      for (const e of chosen) {
+        const ref = doc(db, 'artifacts', appId, 'public', 'data', 'exams', e.id);
+        if (action === 'delete') await deleteDoc(ref);
+        else await updateDoc(ref, { folderId: bulkExamFolderId });
+      }
+      setSelectedExamIds([]);
+      setExamSelectMode(false);
+      alert(action === 'delete' ? `Đã xóa ${chosen.length} đề.` : `Đã chuyển ${chosen.length} đề.`);
+    } catch (err) {
+      alert('Thao tác chưa hoàn tất. Hãy tải lại danh sách và kiểm tra: ' + err.message);
+    } finally { setBulkExamBusy(false); }
+  };
+
+  const handleBulkDeleteReports = async () => {
+    const chosen = assignments.filter(a => selectedReportIds.includes(a.id) &&
+      (currentUser.role === 'admin' || visibleWorkspaces.some(w => w.id === a.workspaceId)));
+    if (!chosen.length || bulkReportBusy) return;
+    const submissionCount = submissions.filter(s => chosen.some(a => a.id === s.assignmentId)).length;
+    if (!window.confirm(`Xóa ${chosen.length} đợt giao bài khỏi mục Thống kê?\nCó ${submissionCount} bài nộp liên quan. Đề gốc vẫn được giữ, các bài nộp không bị xóa nhưng sẽ không còn gắn với đợt giao đã xóa.\nKhông thể hoàn tác thao tác xóa đợt giao bài.`)) return;
+    setBulkReportBusy(true);
+    try {
+      for (const a of chosen) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'assignments', a.id));
+      setSelectedReportIds([]);
+      setReportSelectMode(false);
+      alert(`Đã xóa ${chosen.length} đợt giao bài khỏi danh sách thống kê.`);
+    } catch (err) { alert('Chưa xóa hết. Tải lại danh sách để kiểm tra: ' + err.message); }
+    finally { setBulkReportBusy(false); }
+  };
+
   const openAssignPageForExam = (exam) => {
     if (!exam) return;
     const now = new Date();
@@ -1956,6 +2969,14 @@ export default function App() {
 
       if (q.type === 'essay') {
         hasEssay = true;
+      } else if (q.type === 'true_false') {
+        const statements = Array.isArray(q.statements) ? q.statements : [];
+        const values = rawAns && typeof rawAns === 'object' ? rawAns : {};
+        const matches = statements.filter(st => (values[st.id] === 'T' || values[st.id] === 'F') && values[st.id] === st.answer).length;
+        earned = statements.length ? Math.round(pts * matches / statements.length * 100) / 100 : 0;
+        isCorrect = statements.length > 0 && matches === statements.length;
+        autoScore += earned;
+        if (isCorrect) correctCount++; else wrongCount++;
       } else if (q.type === 'mcq') {
         if (String(rawAns ?? '') === String(q.answer)) {
           isCorrect = true;
@@ -2160,18 +3181,36 @@ export default function App() {
   };
 
   const handleSaveManualGrading = async (targetSub = gradingSubmission) => {
-    if (!targetSub) return;
-    const extraScore = Object.values(manualEssayScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
+    if (!targetSub || gradingSaving) return;
+    const gradingExam = exams.find(e => e.id === targetSub.examId);
+    const essayQuestions = gradingExam?.questions?.filter(q => q.type === 'essay') || [];
+    for (const q of essayQuestions) {
+      const value = Number(manualEssayScores[q.id] ?? 0);
+      if (!Number.isFinite(value) || value < 0 || value > Number(q.points || 0)) {
+        setGradingError(`Điểm câu ${q.questionRef || essayQuestions.indexOf(q) + 1} phải nằm từ 0 đến ${q.points || 0}.`);
+        return;
+      }
+    }
+    const extraScore = essayQuestions.reduce((sum, q) => sum + Number(manualEssayScores[q.id] ?? 0), 0);
     const totalFinal = Number((Number(targetSub.autoScore || 0) + extraScore).toFixed(2));
-    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', targetSub.id), {
-      essayScores: manualEssayScores,
-      essayScore: Number(extraScore.toFixed(2)),
-      finalScore: totalFinal,
-      teacherComment: teacherComment.trim(),
-      status: 'graded',
-      gradedAt: new Date().toISOString()
-    });
-    setGradingSubmission(null);
+    setGradingError('');
+    setGradingSaving(true);
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', targetSub.id), {
+        essayScores: Object.fromEntries(essayQuestions.map(q => [q.id, Number(manualEssayScores[q.id] ?? 0)])),
+        essayScore: Number(extraScore.toFixed(2)),
+        finalScore: totalFinal,
+        teacherComment: teacherComment.trim(),
+        status: 'graded',
+        gradedAt: new Date().toISOString()
+      });
+      setGradingSubmission(null);
+    } catch (error) {
+      setGradingError('Không lưu được điểm. Kiểm tra kết nối và quyền ghi dữ liệu rồi thử lại.');
+      console.error('EduTest: save manual grading failed', error);
+    } finally {
+      setGradingSaving(false);
+    }
   };
 
   const copyShareUrl = (code) => {
@@ -2185,12 +3224,16 @@ export default function App() {
   const visibleWorkspaces = useMemo(() => {
     if (!currentUser) return [];
     if (currentUser.role === 'admin') {
-      return workspaces.filter(w => !w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root');
+      return workspaces.filter(w => !w.archived && (!w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root'));
     }
     const liveTeacher = teachers.find(t => t.id === currentUser.id);
     const allowedIds = liveTeacher?.workspaceIds || currentUser.workspaceIds || [];
-    return workspaces.filter(w => w.createdBy === currentUser.id || allowedIds.includes(w.id));
+    return workspaces.filter(w => !w.archived && (w.createdBy === currentUser.id || allowedIds.includes(w.id)));
   }, [workspaces, teachers, currentUser]);
+
+  const archivedWorkspaces = useMemo(() => workspaces.filter(w => w.archived && (
+    w.createdBy === currentUser?.id || (currentUser?.role === 'admin' && (!w.createdBy || w.createdBy === 'admin-root'))
+  )), [workspaces, currentUser]);
 
   const currentWorkspace = useMemo(() => visibleWorkspaces.find(w => w.id === selectedWorkspaceId) || visibleWorkspaces[0], [visibleWorkspaces, selectedWorkspaceId]);
   const filteredWorkspaces = useMemo(() => {
@@ -2893,6 +3936,7 @@ useEffect(() => {
     const answeredCount = qs.filter(q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
+      if (q.type === 'true_false') return tfAnswerProgress(q, val);
       if (q.type === 'error_correction') return val && (val.choice || val.fix);
       return (val ?? '').toString().trim() !== '' || Boolean(img);
     }).length;
@@ -2932,7 +3976,7 @@ useEffect(() => {
                     <div className="text-xs space-y-1">
                       <div>
                         <strong>Bạn chọn/nhập:</strong>{' '}
-                        {q.type === 'mcq'
+                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? (userVal !== undefined ? `${String.fromCharCode(65 + Number(userVal))}. ${q.options[Number(userVal)] || ''}` : '(Bỏ trống)')
                           : q.type === 'error_correction'
                           ? `${userVal?.choice || '(Chưa chọn từ)'} → ${userVal?.fix || '(Chưa sửa)'}`
@@ -2940,13 +3984,20 @@ useEffect(() => {
                       </div>
                       <div className="text-emerald-700">
                         <strong>Đáp án chuẩn:</strong>{' '}
-                        {q.type === 'mcq'
+                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                           : q.type === 'error_correction'
                           ? `${q.answer} → ${q.correctionText}`
                           : q.answer}
                       </div>
                     </div>
+                    {(q.explanation || q.explanationImageUrl) && (
+                      <div className="mt-3 p-3 rounded-lg border border-violet-200 bg-violet-50">
+                        <strong className="text-xs text-violet-800">Lời giải / Giải thích</strong>
+                        {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
+                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-w-full h-auto object-contain rounded-lg mt-2" />}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -3037,6 +4088,19 @@ useEffect(() => {
               </div>
             </div>
 
+            {(takingAssignment.showAnswerMode || 'none') === 'after_submit' && (
+              <div className="text-left rounded-2xl border border-violet-200 bg-violet-50 p-4 space-y-3 max-h-[45vh] overflow-y-auto">
+                <h3 className="font-bold text-violet-900 text-sm">Đáp án và lời giải sau khi nộp bài</h3>
+                {(takingAssignment.exam.questions || []).map((q, idx) => (
+                  <div key={q.id} className="border-t border-violet-200 pt-3 space-y-1">
+                    <div className="text-sm font-semibold text-slate-900">Câu {idx + 1}</div>
+                    {q.type !== 'essay' && <div className="text-xs text-slate-700">Đáp án: {q.type === 'true_false' ? (q.statements || []).map((st, i) => `${i+1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq' ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options?.[Number(q.answer)] || ''}` : String(q.answer || '')}</div>}
+                    {q.explanation && <EduMathText content={q.explanation} className="text-sm whitespace-pre-wrap text-slate-800" />}
+                    {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Hình lời giải" className="max-w-full h-auto object-contain rounded-lg border border-violet-200 mt-2" />}
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
@@ -3118,7 +4182,7 @@ useEffect(() => {
             {qs.map((q, idx) => {
               const val = studentAnswers[q.id];
               const img = studentAnswerImages[q.id];
-              const hasAns = q.type === 'error_correction'
+              const hasAns = q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
                 ? Boolean(val && (val.choice || val.fix))
                 : ((val ?? '').toString().trim() !== '' || Boolean(img));
               const isFlagged = flaggedQs[q.id];
@@ -3150,6 +4214,22 @@ useEffect(() => {
 
                 return (
                   <React.Fragment key={q.id}>
+                    {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
+                      const related = qs.filter(part => part.groupId === q.groupId);
+                      const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
+                      const expectedMatch = rawTitle.match(/\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)/i);
+                      const expectedPoints = expectedMatch ? Number(expectedMatch[1].replace(',', '.')) : null;
+                      const title = rawTitle.replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*điểm\s*\)/gi, '').trim();
+                      const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
+                      const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
+                      return (
+                        <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-4 space-y-2">
+                          <div className="font-extrabold text-blue-800">{title} · {related.length} ý · Tổng điểm các ý: {Number(total.toFixed(2))}</div>
+                          {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
+                          {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
+                        </div>
+                      );
+                    })()}
                     {q.passage && (
                       <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 md:p-5 space-y-2 shadow-sm">
                         <div className="text-xs font-bold uppercase tracking-wider text-blue-700">Đoạn văn / Ngữ liệu đọc hiểu</div>
@@ -3160,7 +4240,7 @@ useEffect(() => {
                     <div id={`q-card-${idx}`} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">Câu {idx + 1}</span>
+                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${idx + 1}`}</span>
                           <span className="text-xs text-slate-500">({q.points} điểm)</span>
                         </div>
                         <button
@@ -3216,14 +4296,35 @@ useEffect(() => {
 
                       {q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
-                          <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="max-h-80 object-contain rounded-lg" />
+                          <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && (
+                        <div className="space-y-3">
+                          {q.prompt && <EduMathText content={q.prompt} className="whitespace-pre-wrap text-slate-800 font-medium" />}
+                          {(q.statements || []).map((st, si) => (
+                            <div key={st.id} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 space-y-2">
+                              <div className="text-sm text-slate-800"><strong>{si + 1}.</strong> <EduMathText content={st.text} className="inline-block align-middle" /></div>
+                              {st.imageUrl && <img src={st.imageUrl} alt={`Nhận định ${si + 1}`} className="max-h-44 max-w-full object-contain rounded" />}
+                              <div className="flex gap-4">
+                                {['T','F'].map(val => (
+                                  <label key={val} className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                                    <input type="radio" name={`${q.id}_${st.id}`} checked={studentAnswers[q.id]?.[st.id] === val}
+                                      onChange={() => setStudentAnswers(prev => ({ ...prev, [q.id]: { ...(prev[q.id] || {}), [st.id]: val } }))} />
+                                    {tfAnswerLabel(val, isEnglishExam(takingAssignment.exam?.subject))}
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
 
                       {q.type === 'mcq' && (
                         <>
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
                           <div className="space-y-2">
                             {q.options.map((opt, oIdx) => {
@@ -3241,7 +4342,10 @@ useEffect(() => {
                                     className="w-4 h-4 text-blue-600"
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
-                                  <span className="text-slate-800" dangerouslySetInnerHTML={{ __html: opt }} />
+                                  <span className="text-slate-800 flex-1 min-w-0">
+                                    {opt && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
+                                    {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="mt-1.5 max-w-full max-h-44 object-contain rounded-md bg-white" />}
+                                  </span>
                                 </label>
                               );
                             })}
@@ -3281,7 +4385,7 @@ useEffect(() => {
                                   );
                                 })
                               ) : (
-                                <span dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                                <EduMathText content={q.prompt} allowHtml />
                               )}
                             </div>
 
@@ -3304,7 +4408,7 @@ useEffect(() => {
                       {(q.type === 'short' || q.type === 'word_bank') && (
                         <>
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
                           <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2">
                             {q.prefixText && (
@@ -3326,7 +4430,7 @@ useEffect(() => {
                       {q.type === 'essay' && (
                         <div className="space-y-3">
                           {q.prompt && (
-                            <div className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: q.prompt }} />
+                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
 
                           <div className="flex flex-wrap gap-1 p-2 bg-slate-50 border border-slate-200 rounded-xl">
@@ -3491,10 +4595,14 @@ useEffect(() => {
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
+  const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
+  const gradingQs = gradingExam?.questions || [];
 
   const pendingGradeSubs = wsSubmissions.filter(s => s.status === 'pending_grading');
-  const recentSubs = [...wsSubmissions].sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt)).slice(0, 5);
-  const notifCount = pendingGradeSubs.length > 0 ? pendingGradeSubs.length : Math.min(recentSubs.length, 3);
+  const recentSubs = [...wsSubmissions]
+    .sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt))
+    .filter(sub => !dismissedNoticeIds.includes(String(sub.id)));
+  const notifCount = recentSubs.length;
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#F5F8FF] via-[#EEF4FE] to-[#E6F0FE] flex relative overflow-x-clip">
@@ -3511,14 +4619,17 @@ useEffect(() => {
 
       {/* SIDEBAR XANH HOÀNG GIA GIỐNG ẢNH MẪU */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[256px] h-[100dvh] max-h-[100dvh] shrink-0 bg-gradient-to-b from-[#04246E] via-[#07338E] to-[#0B43B0] text-white flex flex-col overflow-y-auto overscroll-contain touch-pan-y shadow-[6px_0_32px_rgba(4,36,110,0.22)] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-h-screen lg:overflow-hidden lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-[256px] ${sidebarCollapsed ? 'lg:!w-[76px]' : 'lg:!w-[256px]'} h-[100dvh] max-h-[100dvh] shrink-0 bg-gradient-to-b from-[#04246E] via-[#07338E] to-[#0B43B0] text-white flex flex-col overflow-y-auto overscroll-contain touch-pan-y shadow-[6px_0_32px_rgba(4,36,110,0.22)] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-h-screen lg:overflow-hidden lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {/* Brand Header */}
         <div className="px-5 pt-6 pb-5 flex items-center justify-between shrink-0 touch-pan-y">
-          <EduTestBrandLogo size="md" />
+          <div className={sidebarCollapsed ? 'lg:hidden' : ''}><EduTestBrandLogo size="md" /></div>
+          <button type="button" onClick={() => setSidebarCollapsed(p => !p)} title={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} aria-label={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} className="hidden lg:flex p-2 rounded-xl text-white hover:bg-white/15">
+            {sidebarCollapsed ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
+          </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -3530,7 +4641,7 @@ useEffect(() => {
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-4 py-2 space-y-1.5 overscroll-contain touch-pan-y lg:min-h-0 lg:overflow-y-auto">
+        <nav className={`flex-1 py-2 space-y-1.5 overscroll-contain touch-pan-y lg:min-h-0 lg:overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-4' : 'px-4'}`}>
           {navItems.map(item => {
             const Icon = item.icon;
             const active = activeTab === item.id || (item.id === 'reports' && activeTab === 'assign_detail') || (item.id === 'exams' && activeTab === 'assign_config');
@@ -3544,7 +4655,8 @@ useEffect(() => {
                   if (item.id === 'classes') { setViewingClassId(''); setInspectingStudentId(''); }
                   setSidebarOpen(false);
                 }}
-                className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-[18px] text-[15px] transition-all duration-200 whitespace-nowrap ${
+                title={item.label}
+                className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-[18px] text-[15px] transition-all duration-200 whitespace-nowrap ${sidebarCollapsed ? 'lg:!px-3 lg:justify-center' : ''} ${
                   active
                     ? 'bg-gradient-to-r from-[#0C71FF] via-[#1B84FF] to-[#3299FF] text-white font-semibold shadow-nav-glow ring-1 ring-white/25'
                     : 'text-blue-100/90 font-medium hover:bg-white/10 hover:text-white'
@@ -3554,7 +4666,7 @@ useEffect(() => {
                   className={`w-5 h-5 shrink-0 ${active ? 'text-white' : 'text-blue-200/90'}`}
                   strokeWidth={active ? 2.2 : 1.8}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
               </button>
             );
           })}
@@ -3562,7 +4674,7 @@ useEffect(() => {
 
         {/* Linh vật Robot đọc sách góc dưới Sidebar giống ảnh mẫu + nút Đăng xuất tinh gọn */}
         <div className="relative mt-auto shrink-0">
-          <SidebarMascotRobot />
+          {!sidebarCollapsed && <SidebarMascotRobot />}
           <button
             type="button"
             onClick={handleLogout}
@@ -3839,21 +4951,28 @@ useEffect(() => {
                 {notifOpen && (
                   <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-2rem))] bg-white rounded-2xl shadow-2xl border border-blue-100 p-3 z-50 space-y-2">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <span className="text-xs font-bold text-slate-800">Thông báo bài thi ({wsSubmissions.length} bài nộp)</span>
-                      <button type="button" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+                      <span className="text-xs font-bold text-slate-800">Thông báo bài thi ({notifCount} chưa xóa)</span>
+                      <div className="flex items-center gap-2">
+                        {recentSubs.length > 0 && (
+                          <button type="button" onClick={() => dismissNotices(recentSubs.map(sub => sub.id))} className="text-[11px] font-semibold text-red-600 hover:underline">Xóa tất cả</button>
+                        )}
+                        <button type="button" aria-label="Đóng thông báo" onClick={() => setNotifOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+                      </div>
                     </div>
                     {recentSubs.length === 0 ? (
                       <div className="py-4 text-center text-xs text-slate-400">Chưa có bài nộp mới nào.</div>
                     ) : (
                       <div className="space-y-1.5 max-h-60 overflow-y-auto">
                         {recentSubs.map(sub => (
-                          <div
-                            key={sub.id}
-                            onClick={() => { setNotifOpen(false); setSelectedAssignmentId(sub.assignmentId); setActiveTab('assign_detail'); }}
-                            className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 cursor-pointer text-xs space-y-0.5 transition"
-                          >
-                            <div className="font-bold text-slate-900">{sub.studentName} đã nộp bài</div>
-                            <div className="text-slate-500 truncate">{sub.examTitle} • Điểm: {sub.finalScore ?? sub.autoScore}đ</div>
+                          <div key={sub.id} className="flex gap-1 items-start p-2 rounded-xl bg-slate-50 text-xs">
+                            <button type="button"
+                              onClick={() => { setNotifOpen(false); setSelectedAssignmentId(sub.assignmentId); setAssignDetailSubTab('stats'); setActiveTab('assign_detail'); }}
+                              className="flex-1 min-w-0 p-1 text-left hover:bg-blue-50 rounded-lg space-y-0.5"
+                            >
+                              <div className="font-bold text-slate-900">{sub.studentName} đã nộp bài</div>
+                              <div className="text-slate-500 truncate">{sub.examTitle} • Điểm: {sub.finalScore ?? sub.autoScore}đ</div>
+                            </button>
+                            <button type="button" aria-label={`Xóa thông báo của ${sub.studentName}`} title="Xóa thông báo (không xóa bài nộp)" onClick={() => dismissNotices([sub.id])} className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><X className="w-4 h-4" /></button>
                           </div>
                         ))}
                       </div>
@@ -3868,13 +4987,13 @@ useEffect(() => {
         <main className="flex-1 px-5 lg:px-9 py-6 lg:py-8 space-y-6">
           {/* TAB: TRANG CHỦ THIẾT KẾ THEO ẢNH MẪU */}
           {activeTab === 'dashboard' && currentUser.role !== 'student' && (
-            <div className="max-w-[1260px] space-y-9 relative pb-14">
+            <div className="w-full max-w-none space-y-9 relative pb-14">
               {/* 4 Thẻ thống kê trắng sáng với sóng pastel góc phải & icon tròn */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
                 <button
                   type="button"
                   onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="blue" />
                   <div className="w-14 h-14 rounded-full bg-[#DCEBFF] text-[#1D5FD6] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -3891,7 +5010,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="green" />
                   <div className="w-14 h-14 rounded-full bg-[#D7F5E3] text-[#16A360] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -3908,7 +5027,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="amber" />
                   <div className="w-14 h-14 rounded-full bg-[#FEF0D4] text-[#F59E0B] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -3925,7 +5044,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => setActiveTab('reports')}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="purple" />
                   <div className="w-14 h-14 rounded-full bg-[#EAE2FF] text-[#6D4AFF] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -3966,11 +5085,11 @@ useEffect(() => {
                   <PaperPlaneTrailAccent />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
                   <button
                     type="button"
                     onClick={openNewExamEditor}
-                    className="group relative overflow-hidden px-6 py-6 min-h-[112px] bg-gradient-to-br from-[#007BFF] via-[#0B66FF] to-[#1D4ED8] text-white rounded-[22px] shadow-cta-blue hover:shadow-[0_20px_38px_-6px_rgba(14,102,255,0.48)] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group relative overflow-hidden px-6 xl:px-8 py-7 min-h-[152px] bg-gradient-to-br from-[#007BFF] via-[#0B66FF] to-[#1D4ED8] text-white rounded-[22px] shadow-cta-blue hover:shadow-[0_20px_38px_-6px_rgba(14,102,255,0.48)] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <PrimaryActionWave />
                     <div className="relative z-10 flex items-center gap-4">
@@ -3987,7 +5106,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <Folder className="w-8 h-8 text-[#F59E0B] shrink-0" strokeWidth={2} />
@@ -4003,7 +5122,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => setActiveTab('reports')}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <Send className="w-8 h-8 text-[#6346F5] shrink-0" strokeWidth={2} />
@@ -4019,7 +5138,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <UserPlus className="w-8 h-8 text-[#10B981] shrink-0" strokeWidth={2} />
@@ -4306,7 +5425,7 @@ useEffect(() => {
                                   <div className="text-xs bg-white p-2.5 rounded-lg border border-slate-200 space-y-1.5">
                                     <div>
                                       <strong>Học sinh chọn/nhập:</strong>{' '}
-                                      {q.type === 'mcq'
+                                      {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                         ? (ans !== undefined ? `${String.fromCharCode(65 + Number(ans))}. ${q.options[Number(ans)] || ''}` : '(Bỏ trống)')
                                         : q.type === 'error_correction'
                                         ? `${ans?.choice || '?'} → ${ans?.fix || ''}`
@@ -4315,7 +5434,7 @@ useEffect(() => {
                                     {q.type !== 'essay' && (
                                       <div className="text-emerald-700">
                                         <strong>Đáp án chuẩn:</strong>{' '}
-                                        {q.type === 'mcq'
+                                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                                           : q.type === 'error_correction'
                                           ? `${q.answer} → ${q.correctionText}`
@@ -4569,6 +5688,9 @@ useEffect(() => {
                   <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-full">{myPrivateExams.length} đề riêng</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
+                    <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn nhiều đề'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setCreatingFolder(true)}
@@ -4749,6 +5871,21 @@ useEffect(() => {
                         </div>
                       </div>
 
+                      {examSelectMode && selectedFolderId !== SHARED_BANK_FOLDER_ID && (
+                        <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-wrap gap-2 items-center">
+                          <label className="flex items-center gap-2 text-sm font-semibold text-indigo-900">
+                            <input type="checkbox" checked={folderExams.length > 0 && folderExams.every(e => selectedExamIds.includes(e.id))}
+                              onChange={e => setSelectedExamIds(e.target.checked ? [...new Set([...selectedExamIds, ...folderExams.map(x => x.id)])] : selectedExamIds.filter(id => !folderExams.some(x => x.id === id)))} />
+                            Chọn tất cả trang này ({selectedExamIds.length} đã chọn)
+                          </label>
+                          <select value={bulkExamFolderId} onChange={e => setBulkExamFolderId(e.target.value)} className="px-3 py-2 border rounded-lg text-sm">
+                            <option value={DEFAULT_FOLDER_ID}>Đề cá nhân (Mặc định)</option>
+                            {myFolders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                          </select>
+                          <button type="button" disabled={!selectedExamIds.length || bulkExamBusy} onClick={() => handleBulkExamAction('move')} className="px-3 py-2 bg-blue-600 text-white rounded-lg disabled:opacity-50 text-xs font-bold">Chuyển vào thư mục</button>
+                          <button type="button" disabled={!selectedExamIds.length || bulkExamBusy} onClick={() => handleBulkExamAction('delete')} className="px-3 py-2 bg-red-600 text-white rounded-lg disabled:opacity-50 text-xs font-bold">Xóa đề đã chọn</button>
+                        </div>
+                      )}
                       {folderExams.length === 0 ? (
                         <div className="text-center py-16 text-slate-400 space-y-2">
                           <Folder className="w-12 h-12 mx-auto opacity-40" />
@@ -4759,10 +5896,11 @@ useEffect(() => {
                           {folderExams.map(ex => (
                             <div
                               key={ex.id}
-                              onClick={() => setInspectingExamId(ex.id)}
+                              onClick={() => { if (examSelectMode) { if (selectedFolderId !== SHARED_BANK_FOLDER_ID) setSelectedExamIds(prev => prev.includes(ex.id) ? prev.filter(id => id !== ex.id) : [...prev, ex.id]); } else setInspectingExamId(ex.id); }}
                               className="p-4 bg-white hover:bg-blue-50/60 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition"
                             >
                               <div className="flex items-start gap-3">
+                                {examSelectMode && selectedFolderId !== SHARED_BANK_FOLDER_ID && <input type="checkbox" aria-label={`Chọn đề ${ex.title}`} className="mt-3 w-5 h-5" checked={selectedExamIds.includes(ex.id)} onClick={e => e.stopPropagation()} onChange={e => setSelectedExamIds(prev => e.target.checked ? [...prev, ex.id] : prev.filter(id => id !== ex.id))} />}
                                 <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
                                   <FileText className="w-5 h-5" />
                                 </div>
@@ -4773,7 +5911,7 @@ useEffect(() => {
                                   </div>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                              {!examSelectMode && <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
                                 <button
                                   type="button"
                                   onClick={() => startTakingExam(ex, true)}
@@ -4795,7 +5933,7 @@ useEffect(() => {
                                 >
                                   Giao bài
                                 </button>
-                              </div>
+                              </div>}
                             </div>
                           ))}
                         </div>
@@ -4904,15 +6042,19 @@ useEffect(() => {
                           Câu {idx + 1} ({q.points} điểm): <span className="text-slate-900 font-medium" dangerouslySetInnerHTML={{ __html: q.prompt }} />
                         </div>
                         {q.imageUrl && <img src={q.imageUrl} alt="Ảnh đề" className="max-h-40 rounded-lg border border-slate-200" />}
+                        {q.type === 'true_false' && <div className="space-y-1 text-xs pl-3">{(q.statements || []).map((st,si)=><div key={st.id}>{si+1}. {st.text} — <strong>{tfAnswerLabel(st.answer,isEnglishExam(inspectedExam.subject))}</strong></div>)}</div>}
                         {q.type === 'mcq' && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-3">
                             {q.options.map((opt, oIdx) => (
                               <div key={oIdx} className={`px-2.5 py-1 rounded-lg text-xs ${String(oIdx) === String(q.answer) ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-white text-slate-700'}`}>
                                 {String.fromCharCode(65 + oIdx)}. <span dangerouslySetInnerHTML={{ __html: opt }} />
+                                {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="max-h-28 max-w-full object-contain mt-1" />}
                               </div>
                             ))}
                           </div>
                         )}
+                        {q.explanation && <div className="rounded-lg bg-violet-50 border border-violet-200 p-2.5"><strong className="text-xs text-violet-800">Lời giải:</strong><EduMathText content={q.explanation} className="text-xs whitespace-pre-wrap mt-1" /></div>}
+                        {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Ảnh lời giải gốc" className="max-h-48 rounded-lg border border-violet-200" />}
                         {q.type === 'error_correction' && (
                           <div className="text-xs text-emerald-700 font-bold pl-3">
                             Đáp án: Từ sai "{q.answer}" → Sửa thành "{q.correctionText}"
@@ -4933,11 +6075,11 @@ useEffect(() => {
 
           {/* TAB: TẠO / CHỈNH SỬA ĐỀ KIỂM TRA (BƯỚC 1: NHẬP ĐỀ AI LỚN BÊN TRÁI + 3 CHẾ ĐỘ BÊN PHẢI -> BƯỚC 2: CHỈNH SỬA & CHIA ĐIỂM -> LƯU THƯ MỤC) */}
           {activeTab === 'create_exam' && (
-            <div className="max-w-6xl space-y-6">
+            <div className="w-full max-w-none space-y-6">
               {createStep === 'input' ? (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
                   {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
-                  <div className="lg:col-span-8 bg-white rounded-3xl border border-slate-200 p-6 sm:p-7 space-y-5 shadow-card-soft">
+                  <div className="min-w-0 bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 xl:p-6 space-y-5 shadow-card-soft">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
                       <div>
                         <h2 className="text-xl font-extrabold text-[#0F1E3D] flex items-center gap-2">
@@ -4965,7 +6107,29 @@ useEffect(() => {
 
                     {createMode === 'ai_file' && (
                       <div className="space-y-4">
-                        <div className="border-2 border-dashed border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30 rounded-2xl p-8 text-center space-y-3.5">
+                        <div className="p-3 rounded-xl bg-white border border-blue-200 space-y-2">
+                          <p className="text-sm font-extrabold text-slate-800">Cách nhập đề</p>
+                          <div className="flex flex-wrap gap-3 text-sm">
+                            <label className="flex items-center gap-2"><input type="radio" name="eduImportMode" checked={freeImportMode==='manual'} onChange={()=>setFreeImportMode('manual')}/> Không dùng AI (miễn phí, giữ nguyên ảnh PDF)</label>
+                            <label className="flex items-center gap-2"><input type="radio" name="eduImportMode" checked={freeImportMode==='ai'} onChange={()=>setFreeImportMode('ai')}/> Dùng Gemini AI</label>
+                          </div>
+                          <p className="text-xs text-slate-500">PDF: chọn trang, khoanh câu và lời giải ngay trên ảnh gốc. Word/TXT: dùng chế độ thủ công hoặc dán nội dung rồi chỉnh sửa; không tự đoán công thức từ ảnh.</p>
+                        </div>
+                        <div
+                          onDragEnter={e => { e.preventDefault(); e.stopPropagation(); setFileDragActive(true); }}
+                          onDragOver={e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setFileDragActive(true); }}
+                          onDragLeave={e => { e.preventDefault(); e.stopPropagation(); if (!e.currentTarget.contains(e.relatedTarget)) setFileDragActive(false); }}
+                          onDrop={e => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setFileDragActive(false);
+                            acceptImportedFile(e.dataTransfer.files?.[0]);
+                            if (importFileRef.current) importFileRef.current.value = '';
+                          }}
+                          className={`border-2 border-dashed rounded-2xl px-5 py-7 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
+                          role="region"
+                          aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
+                        >
                           <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mx-auto">
                             <FileUp className="w-8 h-8" />
                           </div>
@@ -4981,18 +6145,14 @@ useEffect(() => {
                             <Upload className="w-4 h-4" />
                             <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh từ máy...'}</span>
                             <input
+                              ref={importFileRef}
                               type="file"
                               accept=".docx,.pdf,.txt,image/*"
                               className="hidden"
-                              onChange={e => {
-                                if (e.target.files?.[0]) {
-                                  setUploadedFile(e.target.files[0]);
-                                  setAiErrorMsg('');
-                                  setSuggestProRetry(false);
-                                }
-                              }}
+                              onChange={e => acceptImportedFile(e.target.files?.[0])}
                             />
                           </label>
+                          <p className="text-[11px] text-slate-500">Thả tệp từ Explorer trực tiếp vào vùng nét đứt, hoặc nhấn nút Chọn tệp. Mỗi lần chọn 1 tệp.</p>
                           {uploadedFile && (
                             <div className="text-xs text-emerald-700 font-bold">
                               ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
@@ -5000,7 +6160,42 @@ useEffect(() => {
                           )}
                         </div>
 
-                        <div>
+                        {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
+                          <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
+                        )}
+                        {freeImportMode === 'manual' && (!uploadedFile || !/\.pdf$/i.test(uploadedFile.name)) && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
+                            <p className="font-bold text-sm text-emerald-900">Nhập Word / TXT / văn bản không dùng AI</p>
+                            <p className="text-xs text-slate-600">Với Word: tự nhận dạng câu được đánh số, A–D, True / False, Reading và phần hướng dẫn chấm (Việt/Anh). Không gọi Gemini. Các đáp án chưa chắc chắn sẽ được báo để thầy kiểm tra; Word có công thức phức tạp vẫn nên dùng chế độ khoanh PDF.</p>
+                            <textarea value={rawPasteText} onChange={e=>setRawPasteText(e.target.value)} rows={4} placeholder="Hoặc dán nội dung đề vào đây..." className="w-full p-3 border rounded-lg text-sm" />
+                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Quét Word / Tách câu (không AI)</button>
+                          </div>
+                        )}
+                        {freeImportMode === 'manual' && wordImportPreview && (
+                          <div className="rounded-2xl border-2 border-emerald-300 bg-white p-4 space-y-3">
+                            <div className="font-extrabold text-emerald-800">Kết quả quét Word: {wordImportPreview.questions.length} câu</div>
+                            <div className="text-xs text-slate-700">Đã tìm đáp án của {wordImportPreview.matchedAnswers || 0}/{wordImportPreview.questions.length} câu. {wordImportPreview.sections?.length ? `Các phần: ${wordImportPreview.sections.join(' • ')}.` : ''}</div>
+                            {!!wordImportPreview.warnings?.length && (
+                              <div className="rounded-xl bg-amber-50 p-3 border border-amber-200 space-y-1">
+                                <p className="font-bold text-amber-800 text-xs">Cần kiểm tra trước khi giao bài</p>
+                                {wordImportPreview.warnings.slice(0, 12).map((warning,i) => <p key={i} className="text-xs text-amber-900">• {warning}</p>)}
+                              </div>
+                            )}
+                            <div className="max-h-64 overflow-y-auto border rounded-lg divide-y text-xs">
+                              {wordImportPreview.questions.map((q,i) => (
+                                <div key={q.id || i} className="px-3 py-2 flex justify-between gap-2">
+                                  <span><strong>Câu {q.questionRef || i+1}</strong> · {q.type === 'true_false' ? 'True / False' : q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'error_correction' ? 'Sửa lỗi sai' : 'Trả lời ngắn'} · {q.groupTitle || ''}</span>
+                                  <span className={q.answer || q.type === 'true_false' ? 'text-emerald-700 font-bold' : 'text-amber-700'}>{q.answer || (q.type === 'true_false' ? q.statements?.[0]?.answer : 'Chưa có đáp án')}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="flex gap-2 flex-wrap">
+                              <button type="button" className="rounded-xl bg-emerald-600 text-white px-4 py-2 font-bold text-sm" onClick={() => { handleImportManualQuestions(wordImportPreview.questions); setWordImportPreview(null); }}>Hoàn tất quét → Trang chỉnh sửa ({wordImportPreview.questions.length} câu)</button>
+                              <button type="button" className="rounded-xl border px-4 py-2 font-bold text-sm" onClick={() => setWordImportPreview(null)}>Quét lại / Hủy kết quả</button>
+                            </div>
+                          </div>
+                        )}
+                        {freeImportMode === 'ai' && <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1.5">
                             Hoặc dán trực tiếp nội dung văn bản đề thi vào khung dưới đây:
                           </label>
@@ -5011,9 +6206,9 @@ useEffect(() => {
                             placeholder="Dán nội dung câu hỏi và đáp án vào đây để AI phân tích..."
                             className="w-full px-4 py-3 border border-slate-300 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
                           />
-                        </div>
+                        </div>}
 
-                        <label className="flex items-center gap-2.5 p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
+                        {freeImportMode === 'ai' && <label className="flex items-center gap-2.5 p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={aiCropFullQuestion}
@@ -5021,9 +6216,9 @@ useEffect(() => {
                             className="w-4 h-4 text-blue-600 rounded"
                           />
                           <span>Tự động cắt toàn bộ từng câu hỏi thành ảnh nét cao (Khuyên dùng cho đề Toán/Lý/Hóa nhiều công thức & hình vẽ)</span>
-                        </label>
+                        </label>}
 
-                        <button
+                        {freeImportMode === 'ai' && <button
                           type="button"
                           disabled={aiProcessing}
                           onClick={() => callGeminiExtractOrGenerate({ mode: 'file' })}
@@ -5031,7 +6226,7 @@ useEffect(() => {
                         >
                           <Wand2 className="w-5 h-5" />
                           {aiProcessing ? aiStatusText : 'Phân tích đề & Chuyển sang trang chỉnh sửa'}
-                        </button>
+                        </button>}
                       </div>
                     )}
 
@@ -5119,16 +6314,7 @@ useEffect(() => {
                     {aiErrorMsg && (
                       <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-sm text-red-800 space-y-2.5">
                         <div>{aiErrorMsg}</div>
-                        {suggestProRetry && (
-                          <button
-                            type="button"
-                            disabled={aiProcessing}
-                            onClick={() => callGeminiExtractOrGenerate({ mode: createMode === 'ai_prompt' ? 'prompt' : 'file', overrideModel: 'gemini-3.1-pro-preview' })}
-                            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
-                          >
-                            <Sparkles className="w-4 h-4" /> Đề khó — Thử phân tích lại bằng Gemini 3.1 Pro (Chuyên sâu)
-                          </button>
-                        )}
+
                       </div>
                     )}
 
@@ -5137,7 +6323,7 @@ useEffect(() => {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h3 className="font-bold text-emerald-900">AI đã phân tích được {aiPreviewList.length} câu hỏi!</h3>
-                            <p className="text-xs text-emerald-700">Bấm nút bên cạnh để mở trang chỉnh sửa chi tiết và chia điểm.</p>
+                            <p className="text-xs text-emerald-700">Đã gắn lời giải cho {aiPreviewList.filter(q => Boolean(q.explanation)).length}/{aiPreviewList.length} câu. Bấm Mở trang sửa để kiểm tra đề và lời giải trước khi lưu.</p>
                           </div>
                           <button
                             type="button"
@@ -5152,62 +6338,62 @@ useEffect(() => {
                   </div>
 
                   {/* CỘT PHẢI: 3 MỤC LỰA CHỌN PHƯƠNG THỨC TẠO ĐỀ */}
-                  <div className="lg:col-span-4 space-y-3">
-                    <div className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
+                  <div className="min-w-0 space-y-2 xl:sticky xl:top-20 xl:justify-self-stretch">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
                       Chọn phương thức tạo đề
                     </div>
 
                     <button
                       type="button"
                       onClick={() => setCreateMode('ai_file')}
-                      className={`w-full p-4 rounded-2xl border-2 text-left transition flex items-start gap-3.5 ${
+                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
                         createMode === 'ai_file'
                           ? 'bg-blue-50/90 border-blue-600 shadow-sm'
                           : 'bg-white border-slate-200 hover:border-blue-300'
                       }`}
                     >
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${createMode === 'ai_file' ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-600'}`}>
-                        <FileUp className="w-5 h-5" />
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'ai_file' ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-600'}`}>
+                        <FileUp className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-sm">Từ File Word, PDF, Ảnh</div>
-                        <div className="text-xs text-slate-500 mt-1">Tải đề có sẵn lên để AI bóc tách tự động thành đề thi online.</div>
+                        <div className="font-bold text-slate-900 text-xs">Từ File Word, PDF, Ảnh</div>
+                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Tải đề có sẵn lên để AI bóc tách tự động thành đề thi online.</div>
                       </div>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setCreateMode('ai_prompt')}
-                      className={`w-full p-4 rounded-2xl border-2 text-left transition flex items-start gap-3.5 ${
+                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
                         createMode === 'ai_prompt'
                           ? 'bg-blue-50/90 border-blue-600 shadow-sm'
                           : 'bg-white border-slate-200 hover:border-blue-300'
                       }`}
                     >
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${createMode === 'ai_prompt' ? 'bg-blue-600 text-white' : 'bg-purple-100 text-purple-600'}`}>
-                        <Sparkles className="w-5 h-5" />
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'ai_prompt' ? 'bg-blue-600 text-white' : 'bg-purple-100 text-purple-600'}`}>
+                        <Sparkles className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-sm">AI tự soạn đề</div>
-                        <div className="text-xs text-slate-500 mt-1">Nhập chủ đề, khối lớp và số câu để AI tự tạo mới bộ câu hỏi.</div>
+                        <div className="font-bold text-slate-900 text-xs">AI tự soạn đề</div>
+                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Nhập chủ đề, khối lớp và số câu để AI tự tạo mới bộ câu hỏi.</div>
                       </div>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setCreateMode('manual')}
-                      className={`w-full p-4 rounded-2xl border-2 text-left transition flex items-start gap-3.5 ${
+                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
                         createMode === 'manual'
                           ? 'bg-blue-50/90 border-blue-600 shadow-sm'
                           : 'bg-white border-slate-200 hover:border-blue-300'
                       }`}
                     >
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${createMode === 'manual' ? 'bg-blue-600 text-white' : 'bg-amber-100 text-amber-600'}`}>
-                        <ImageIcon className="w-5 h-5" />
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'manual' ? 'bg-blue-600 text-white' : 'bg-amber-100 text-amber-600'}`}>
+                        <ImageIcon className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-sm">Soạn tay / Dán ảnh đề</div>
-                        <div className="text-xs text-slate-500 mt-1">Tự nhập từng câu hỏi hoặc dán trực tiếp ảnh chụp đề toán/hình.</div>
+                        <div className="font-bold text-slate-900 text-xs">Soạn tay / Dán ảnh đề</div>
+                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Tự nhập từng câu hỏi hoặc dán trực tiếp ảnh chụp đề toán/hình.</div>
                       </div>
                     </button>
                   </div>
@@ -5215,6 +6401,12 @@ useEffect(() => {
               ) : (
                 /* BƯỚC 2: TRANG CHỈNH SỬA ĐỀ, CHIA ĐIỂM TRẮC NGHIỆM / TỰ LUẬN, KHUNG TÊN ĐỀ + LƯU / HỦY */
                 <div className="space-y-5">
+                  {importReviewNotice && (
+                    <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start justify-between gap-3">
+                      <span><strong>Kết quả quét:</strong> {importReviewNotice}</span>
+                      <button type="button" aria-label="Ẩn thông báo quét" onClick={() => setImportReviewNotice('')} className="text-amber-700 hover:text-amber-950 shrink-0"><X className="w-4 h-4" /></button>
+                    </div>
+                  )}
                   {/* Thanh trên cùng: Tên đề + Nút Lưu + Nút Hủy */}
                   <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-3 sticky top-16 z-20">
                     <div className="flex items-center gap-2.5 flex-1 min-w-[240px]">
@@ -5393,7 +6585,7 @@ useEffect(() => {
                                 className="px-2.5 py-1 bg-slate-100 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
                               >
                                 {Object.entries(QUESTION_TYPE_LABELS).map(([tKey, tLabel]) => (
-                                  <option key={tKey} value={tKey}>{tLabel}</option>
+                                  <option key={tKey} value={tKey}>{tKey === 'true_false' ? (isEnglishExam(examSubject) ? 'True / False' : 'Đúng / Sai') : tLabel}</option>
                                 ))}
                               </select>
                             </div>
@@ -5436,6 +6628,26 @@ useEffect(() => {
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
+                          </div>
+
+                          <div className="rounded-xl border border-dashed border-blue-200 p-2.5 bg-blue-50/40 space-y-2 text-xs">
+                            {!q.groupId ? (
+                              <button type="button" onClick={() => createQuestionGroup(idx)} className="text-blue-700 font-bold hover:underline">+ Biến câu này thành nhóm nhiều ý (Câu I, II...)</button>
+                            ) : (
+                              <>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-blue-700">Thuộc nhóm {questions.find(part => part.groupId === q.groupId)?.groupTitle || 'Câu'}</span>
+                                  <button type="button" className="px-2 py-1 rounded bg-blue-600 text-white font-bold" onClick={() => addGroupPart(idx)}>+ Thêm ý trong nhóm</button>
+                                  <button type="button" className="px-2 py-1 rounded border border-slate-300" onClick={() => setQuestions(old => old.map((part, i) => i === idx ? { ...part, groupId: '', groupTitle: '', groupStem: '' } : part))}>Tách ý khỏi nhóm</button>
+                                </div>
+                                {(idx === 0 || questions[idx - 1]?.groupId !== q.groupId) && (
+                                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                    <input className="px-2 py-1.5 border rounded-lg" value={q.groupTitle || ''} placeholder="Ví dụ: Câu I" onChange={e => { const copy=[...questions]; copy[idx] = {...q,groupTitle:e.target.value}; setQuestions(copy); }} />
+                                    <textarea className="px-2 py-1.5 border rounded-lg md:col-span-2" rows={2} value={q.groupStem || ''} placeholder="Đề dẫn chung cho tất cả các ý (nếu có)" onChange={e => { const copy=[...questions]; copy[idx] = {...q,groupStem:e.target.value}; setQuestions(copy); }} />
+                                  </div>
+                                )}
+                              </>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
@@ -5555,7 +6767,7 @@ useEffect(() => {
                           {q.type === 'mcq' && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                               {q.options.map((opt, oIdx) => (
-                                <div key={oIdx} className="flex items-center gap-2">
+                                <div key={oIdx} className="flex items-center gap-2 flex-wrap">
                                   <input
                                     type="radio"
                                     name={`ans_${q.id}`}
@@ -5578,10 +6790,71 @@ useEffect(() => {
                                     placeholder={`Phương án ${String.fromCharCode(65 + oIdx)}`}
                                     className={`flex-1 px-3 py-1.5 border rounded-lg text-sm outline-none ${String(q.answer) === String(oIdx) ? 'border-emerald-500 bg-emerald-50/40 font-medium' : 'border-slate-200'}`}
                                   />
+                                  <label className="px-2 py-1.5 border border-blue-200 text-blue-700 bg-blue-50 rounded-lg text-xs font-bold cursor-pointer" title="Tải ảnh riêng cho phương án này">
+                                    <ImageIcon className="w-4 h-4" />
+                                    <input type="file" accept="image/*" className="hidden" onChange={e => handleAttachImageToOption(idx, oIdx, e.target.files?.[0])} />
+                                  </label>
+                                  {q.optionImages?.[oIdx] && (
+                                    <div className="w-full pl-7 flex gap-2 items-start">
+                                      <img src={q.optionImages[oIdx]} alt={`Ảnh đáp án ${String.fromCharCode(65 + oIdx)}`} className="max-h-28 max-w-[90%] object-contain rounded-lg border border-slate-200 bg-white" />
+                                      <button type="button" className="text-xs text-red-600 font-semibold" onClick={() => {
+                                        const copy = [...questions];
+                                        copy[idx] = { ...copy[idx], optionImages: [...(copy[idx].optionImages || ['', '', '', ''])] };
+                                        copy[idx].optionImages[oIdx] = '';
+                                        setQuestions(copy);
+                                      }}>Xóa ảnh</button>
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                             </div>
                           )}
+
+                          {q.type === 'true_false' && (
+                            <div className="space-y-2 bg-blue-50/40 border border-blue-200 rounded-xl p-3">
+                              <div className="font-bold text-sm text-blue-800">{isEnglishExam(examSubject) ? 'True / False statements' : 'Các nhận định Đúng / Sai'} · Chia đều điểm theo số ý đúng</div>
+                              {(q.statements || []).map((st, si) => (
+                                <div key={st.id} className="rounded-lg bg-white border border-slate-200 p-2 space-y-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-xs">{si + 1}.</span>
+                                    <textarea value={st.text} rows={6} className="flex-1 min-w-0 min-h-[168px] resize-y border rounded-lg px-2 py-1.5 text-sm" placeholder="Nhập nhận định..."
+                                      onChange={e => setQuestions(prev => prev.map((part,i) => i!==idx ? part : {...part, statements:part.statements.map(x => x.id===st.id ? {...x,text:e.target.value} : x)}))} />
+                                    <button type="button" onClick={() => setQuestions(prev => prev.map((part,i) => i!==idx ? part : {...part,statements:part.statements.filter(x => x.id!==st.id)}))} className="text-red-600 text-xs">Xóa</button>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    {['T','F'].map(value => <label key={value} className="inline-flex items-center gap-1 text-xs">
+                                      <input type="radio" name={`teacher_tf_${q.id}_${st.id}`} checked={st.answer===value}
+                                        onChange={() => setQuestions(prev => prev.map((part,i)=>i!==idx ? part : {...part, statements:part.statements.map(x=>x.id===st.id ? {...x,answer:value} : x)}))} />
+                                      {tfAnswerLabel(value,isEnglishExam(examSubject))}
+                                    </label>)}
+                                    <label className="cursor-pointer text-xs text-blue-700 font-bold">+ Ảnh nhận định
+                                      <input type="file" accept="image/*" className="hidden" onChange={e => { const file=e.target.files?.[0]; if (!file) return; const reader=new FileReader(); reader.onload=()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:part.statements.map(x=>x.id===st.id ? {...x,imageUrl:reader.result} : x)})); reader.readAsDataURL(file); }} />
+                                    </label>
+                                  </div>
+                                  {st.imageUrl && <div className="flex items-start gap-2"><img src={st.imageUrl} alt="Ảnh nhận định" className="max-h-28 object-contain" /><button type="button" className="text-red-600 text-xs" onClick={()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:part.statements.map(x=>x.id===st.id?{...x,imageUrl:''}:x)}))}>Xóa ảnh</button></div>}
+                                </div>
+                              ))}
+                              <button type="button" className="px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 text-xs font-bold" onClick={()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:[...(part.statements||[]),{id:'tf_'+Date.now(),text:'',answer:'T',imageUrl:''}]}))}>+ Thêm nhận định</button>
+                            </div>
+                          )}
+
+                          <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-3 space-y-2">
+                            <div className="text-xs font-bold text-violet-800">Lời giải / Giải thích sau khi nộp bài (không hiện khi học sinh đang làm)</div>
+                            <textarea rows={3} value={q.explanation || ''}
+                              placeholder="AI sẽ ghép lời giải từ trang đáp án vào đây. Giáo viên có thể sửa hoặc nhập thêm lời giải."
+                              onChange={e => setQuestions(prev => prev.map((part,i)=>i===idx ? {...part, explanation:e.target.value} : part))}
+                              className="w-full rounded-lg border border-violet-200 bg-white px-3 py-2 text-sm outline-none" />
+                            <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-violet-700">
+                              <ImageIcon className="w-4 h-4" /> + Thêm ảnh lời giải gốc (không hiện khi đang làm bài)
+                              <input type="file" accept="image/*" className="hidden" onChange={async e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const image = await compressImageToDataUrl(file, 900, 0.65);
+                                setQuestions(prev => prev.map((part,i)=>i===idx ? {...part, explanationImageUrl:image} : part));
+                              }} />
+                            </label>
+                            {q.explanationImageUrl && <div className="flex items-start gap-2"><img src={q.explanationImageUrl} alt="Ảnh lời giải" className="max-h-48 max-w-[85%] object-contain rounded-md border border-violet-200" /><button type="button" className="text-xs text-red-600" onClick={() => setQuestions(prev=>prev.map((part,i)=>i===idx ? {...part, explanationImageUrl:''} : part))}>Xóa ảnh</button></div>}
+                          </div>
 
                           {q.type === 'error_correction' && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -6281,12 +7554,14 @@ useEffect(() => {
               <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-card-soft">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                   <div>
+                    <button type="button" onClick={() => setActiveTab('dashboard')} className="mb-2 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 hover:underline"><ArrowLeft className="w-4 h-4" /> Quay lại trang chủ</button>
                     <h2 className="text-xl font-extrabold text-[#0F1E3D]">Thống kê báo cáo các đợt giao bài ({allTeacherAssignments.length})</h2>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Bấm vào từng đợt để xem chi tiết học sinh đang làm / đã xong, xếp hạng điểm và xuất Excel. Xóa đợt giao bài sẽ không làm mất đề gốc trong Kho đề.
                     </p>
                   </div>
 
+                  <button type="button" onClick={() => { setReportSelectMode(p => !p); setSelectedReportIds([]); }} className="px-3 py-2 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl text-sm font-bold flex items-center gap-2"><CheckSquare className="w-4 h-4" />{reportSelectMode ? 'Hủy chọn' : 'Chọn nhiều thống kê'}</button>
                   {/* Thanh bộ lọc */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-auto">
                     <select
@@ -6334,6 +7609,12 @@ useEffect(() => {
                   </div>
                 </div>
 
+                {reportSelectMode && (
+                  <div className="p-3 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 text-sm">
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={allTeacherAssignments.length > 0 && allTeacherAssignments.every(a => selectedReportIds.includes(a.id))} onChange={e => setSelectedReportIds(e.target.checked ? [...new Set([...selectedReportIds, ...allTeacherAssignments.map(a => a.id)])] : selectedReportIds.filter(id => !allTeacherAssignments.some(a => a.id === id)))} /> Chọn tất cả ({selectedReportIds.length})</label>
+                    <button type="button" disabled={!selectedReportIds.length || bulkReportBusy} onClick={handleBulkDeleteReports} className="rounded-xl bg-red-600 text-white px-4 py-2 disabled:opacity-50 font-bold">Xóa các thống kê đã chọn</button>
+                  </div>
+                )}
                 {allTeacherAssignments.length === 0 ? (
                   <div className="text-center py-16 space-y-3">
                     <p className="text-sm text-slate-500">Chưa có đợt giao bài nào. Hãy vào <strong>Kho đề</strong> và bấm nút <strong>Giao bài</strong> trên đề muốn phát hành.</p>
@@ -6362,11 +7643,12 @@ useEffect(() => {
                       return (
                         <div
                           key={a.id}
-                          onClick={() => { setSelectedAssignmentId(a.id); setAssignDetailSubTab('overview'); setActiveTab('assign_detail'); }}
+                          onClick={() => { if (reportSelectMode) setSelectedReportIds(prev => prev.includes(a.id) ? prev.filter(id => id !== a.id) : [...prev, a.id]); else { setSelectedAssignmentId(a.id); setAssignDetailSubTab('overview'); setActiveTab('assign_detail'); } }}
                           className="p-4 sm:p-5 border border-slate-200 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-blue-400 hover:bg-blue-50/30 cursor-pointer transition"
                         >
                           <div className="space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
+                              {reportSelectMode && <input type="checkbox" aria-label={`Chọn thống kê ${a.examTitle}`} checked={selectedReportIds.includes(a.id)} onClick={e => e.stopPropagation()} onChange={e => setSelectedReportIds(prev => e.target.checked ? [...prev, a.id] : prev.filter(id => id !== a.id))} className="w-5 h-5" />}
                               <span className="font-extrabold text-slate-900 text-base">{a.examTitle}</span>
                               <span className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full ${isExpired ? 'bg-slate-100 text-slate-600' : 'bg-emerald-100 text-emerald-700'}`}>
                                 {isExpired ? 'Đã kết thúc' : 'Đang mở thi'}
@@ -6385,7 +7667,7 @@ useEffect(() => {
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
+                          {!reportSelectMode && <div className="flex flex-wrap items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => copyShareUrl(a.shareCode || a.id)}
@@ -6408,7 +7690,7 @@ useEffect(() => {
                             >
                               Chi tiết ({assignSubs.length})
                             </button>
-                          </div>
+                          </div>}
                         </div>
                       );
                     })}
@@ -6609,7 +7891,9 @@ useEffect(() => {
                       <button
                         type="button"
                         onClick={async () => {
+                          if (!window.confirm('Xóa đợt giao bài này khỏi thống kê? Đề gốc vẫn được giữ; các bài nộp sẽ không còn gắn với đợt đã xóa.')) return;
                           await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'assignments', activeAssignment.id));
+                          setSelectedAssignmentId('');
                           setActiveTab('reports');
                         }}
                         className="w-full flex items-center justify-center gap-2 px-3 py-2 text-red-600 hover:bg-red-50 rounded-xl text-xs font-bold"
@@ -6843,6 +8127,7 @@ useEffect(() => {
                                       setGradingSubmission(sub);
                                       setManualEssayScores(sub.essayScores || {});
                                       setTeacherComment(sub.teacherComment || '');
+                                      setGradingError('');
                                     }}
                                     className="w-full py-2 bg-white hover:bg-blue-50 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
                                   >
@@ -7145,6 +8430,20 @@ useEffect(() => {
                           placeholder={"Dán 1 hoặc nhiều mã AIzaSy... (mỗi dòng 1 mã để tự động chuyển dự phòng khi nhiều giáo viên dùng cùng lúc)"}
                           className="w-full px-3.5 py-2 bg-white border border-blue-200 rounded-xl outline-none text-xs font-mono"
                         />
+                        <div className="pt-3 border-t border-blue-200 space-y-2">
+                          <label htmlFor="gemini-model" className="block text-sm font-bold text-blue-900">3. Mô hình Gemini ưu tiên</label>
+                          <select id="gemini-model" value={geminiModel} onChange={e => setGeminiModel(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-blue-200 text-sm">
+                            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite — ưu tiên miễn phí</option>
+                            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite — dự phòng</option>
+                            <option value="gemini-3-flash-preview">Gemini 3 Flash — hạn mức thấp hơn</option>
+                          </select>
+                          <label className="flex items-start gap-2 text-sm text-blue-900 cursor-pointer">
+                            <input type="checkbox" checked={geminiAutoFallback} onChange={e => setGeminiAutoFallback(e.target.checked)}
+                              className="mt-1 w-4 h-4 accent-blue-600" />
+                            <span><b>Tự chuyển mô hình khi hết hạn mức</b><span className="block text-xs text-blue-700 mt-1">Thứ tự dự phòng: 3.5 Flash Lite → 3.1 Flash Lite → 3 Flash. Hệ thống cũng thử các API Key dự phòng đã lưu. Không tự bật thanh toán.</span></span>
+                          </label>
+                        </div>
                       </div>
                     )}
 
@@ -7158,11 +8457,58 @@ useEffect(() => {
             </div>
           )}
 
+          {/* V24 – xác nhận quản lý đơn vị, không tự động xóa dữ liệu liên quan */}
+          {wsActionTarget && activeTab === 'settings' && (
+            <div className="fixed inset-0 z-[210] bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Xác nhận quản lý đơn vị">
+              <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-lg font-extrabold text-slate-900">
+                    {wsActionTarget.archived ? 'Khôi phục đơn vị / Trường' : 'Xóa đơn vị / Trường'}
+                  </h3>
+                  <button type="button" disabled={wsActionBusy} onClick={closeWorkspaceAction} title="Đóng" className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+                </div>
+                <p className="text-sm text-slate-700">Đơn vị: <strong>{wsActionTarget.name}</strong></p>
+                {!wsActionTarget.archived && (() => {
+                  const usage = workspaceUsage(wsActionTarget.id);
+                  const occupied = Object.values(usage).some(n => n > 0);
+                  return (
+                    <div className={`text-sm p-3 rounded-xl ${occupied ? 'bg-amber-50 border border-amber-200 text-amber-900' : 'bg-rose-50 border border-rose-200 text-rose-900'}`}>
+                      {occupied ? (
+                        <>
+                          <strong>Đơn vị đang có dữ liệu, chỉ được lưu trữ.</strong>
+                          <div className="mt-1">{usage.classes} lớp, {usage.students} học sinh, {usage.exams} đề, {usage.drafts} bản nháp, {usage.assignments} lượt giao bài, {usage.submissions} bài nộp, {usage.folders} thư mục, {usage.otherTeachers} giáo viên khác.</div>
+                          <div className="mt-1">Dữ liệu không bị xóa. Đơn vị ẩn khỏi danh sách hoạt động và có thể khôi phục.</div>
+                        </>
+                      ) : (
+                        <><strong>Đơn vị chưa có dữ liệu liên quan.</strong> Xác nhận để xóa vĩnh viễn đơn vị này.</>
+                      )}
+                    </div>
+                  );
+                })()}
+                {wsActionTarget.archived && <div className="text-sm p-3 bg-blue-50 rounded-xl">Khôi phục sẽ đưa đơn vị trở lại danh sách hoạt động; dữ liệu cũ vẫn giữ nguyên.</div>}
+                <label className="block text-sm font-semibold text-slate-700">
+                  Nhập chính xác tên đơn vị để xác nhận:
+                  <input type="text" autoFocus value={wsActionConfirmText} onChange={e => setWsActionConfirmText(e.target.value)}
+                    placeholder={wsActionTarget.name} className="mt-2 w-full border border-slate-300 rounded-xl px-3 py-2.5" />
+                </label>
+                {wsActionError && <p className="text-sm text-red-600" role="alert">{wsActionError}</p>}
+                <div className="flex items-center justify-end gap-2">
+                  <button type="button" disabled={wsActionBusy} onClick={closeWorkspaceAction} className="px-4 py-2.5 bg-slate-100 rounded-xl font-semibold">Hủy</button>
+                  <button type="button" disabled={wsActionBusy || wsActionConfirmText.trim() !== wsActionTarget.name.trim()}
+                    onClick={handleWorkspaceAction}
+                    className="px-4 py-2.5 bg-blue-600 disabled:opacity-40 text-white rounded-xl font-semibold">
+                    {wsActionBusy ? 'Đang xử lý...' : wsActionTarget.archived ? 'Xác nhận khôi phục' : Object.values(workspaceUsage(wsActionTarget.id)).some(n => n > 0) ? 'Xác nhận lưu trữ' : 'Xác nhận xóa vĩnh viễn'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* TAB: ĐƠN VỊ / TRƯỜNG (BỐ CỤC 2 CỘT: DANH SÁCH ĐƠN VỊ BÊN TRÁI | TẠO ĐƠN VỊ MỚI BÊN PHẢI) */}
           {activeTab === 'settings' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start max-w-6xl">
+            <div className="w-full max-w-none grid grid-cols-1 xl:grid-cols-12 gap-6 xl:gap-8 items-start">
               {/* CỘT TRÁI: DANH SÁCH ĐƠN VỊ */}
-              <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-card-soft">
+              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <h3 className="text-lg font-extrabold text-[#0F1E3D]">Danh sách đơn vị ({visibleWorkspaces.length})</h3>
                   <span className="text-xs text-slate-500">Chọn đơn vị để quản lý lớp & đề</span>
@@ -7182,7 +8528,7 @@ useEffect(() => {
                         <div
                           key={w.id}
                           onClick={() => { setSelectedWorkspaceId(w.id); setClassWorkspaceId(w.id); }}
-                          className={`p-4 rounded-2xl border-2 cursor-pointer flex items-center justify-between gap-3 transition ${
+                          className={`p-5 xl:p-6 min-h-[96px] rounded-2xl border-2 cursor-pointer flex items-center justify-between gap-3 transition ${
                             isCurrent
                               ? 'border-blue-600 bg-blue-50/60 shadow-sm'
                               : 'border-slate-200 hover:border-blue-300 bg-white'
@@ -7194,22 +8540,49 @@ useEffect(() => {
                               {w.type} • Mã: <strong className="font-mono">{w.code}</strong> • {clsCnt} lớp, {stuCnt} HS
                             </div>
                           </div>
-                          <span
-                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 ${
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`px-3.5 py-1.5 rounded-xl text-xs font-bold ${
                               isCurrent ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {isCurrent ? 'Đang chọn' : 'Chuyển sang'}
-                          </span>
+                            }`}>
+                              {isCurrent ? 'Đang chọn' : 'Chuyển sang'}
+                            </span>
+                            {canManageWorkspace(w) && (
+                              <button type="button" title={`Xóa hoặc lưu trữ ${w.name}`}
+                                onClick={(e) => { e.stopPropagation(); setWsActionTarget(w); setWsActionConfirmText(''); setWsActionError(''); }}
+                                className="p-2 text-rose-600 hover:bg-rose-100 rounded-xl border border-rose-200" aria-label={`Xóa đơn vị ${w.name}`}>
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
+                {archivedWorkspaces.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2">
+                    <button type="button" onClick={() => setShowArchivedWorkspaces(v => !v)}
+                      className="text-sm font-bold text-slate-600 hover:text-blue-700">
+                      {showArchivedWorkspaces ? 'Ẩn' : 'Hiện'} đơn vị đã lưu trữ ({archivedWorkspaces.length})
+                    </button>
+                    {showArchivedWorkspaces && archivedWorkspaces.map(w => (
+                      <div key={w.id} className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-800 truncate">{w.name}</div>
+                          <div className="text-xs text-amber-700">Đã lưu trữ – dữ liệu vẫn được giữ</div>
+                        </div>
+                        <button type="button" className="px-3 py-2 rounded-lg text-xs font-bold bg-white border border-amber-300 text-amber-800"
+                          onClick={() => { setWsActionTarget(w); setWsActionConfirmText(''); setWsActionError(''); }}>
+                          Khôi phục
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* CỘT PHẢI: KHUNG TẠO TRƯỜNG HỌC / TRUNG TÂM / LỚP ĐỘC LẬP */}
-              <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-card-soft">
+              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
                 <div className="border-b border-slate-100 pb-3">
                   <h2 className="text-lg font-extrabold text-[#0F1E3D]">Tạo Trường học / Trung tâm / Lớp độc lập</h2>
                   <p className="text-xs text-slate-500 mt-0.5">Tạo không gian quản lý riêng cho từng trường, trung tâm ngoại ngữ hoặc lớp dạy thêm.</p>
@@ -7224,7 +8597,7 @@ useEffect(() => {
                       value={wsName}
                       onChange={e => setWsName(e.target.value)}
                       placeholder="Ví dụ: Trung tâm Anh ngữ Ipro, Trường Tiểu học Ba Đình..."
-                      className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                      className="w-full px-4 py-3.5 border border-slate-300 rounded-xl text-base outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
                   <div>
@@ -7232,7 +8605,7 @@ useEffect(() => {
                     <select
                       value={wsType}
                       onChange={e => setWsType(e.target.value)}
-                      className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold outline-none bg-slate-50"
+                      className="w-full px-4 py-3.5 border border-slate-300 rounded-xl text-base font-semibold outline-none bg-slate-50"
                     >
                       <option>Trung tâm ngoại ngữ</option>
                       <option>Trường học</option>
@@ -7440,6 +8813,78 @@ useEffect(() => {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+          {/* V23 – Chi tiết bài làm từ bảng thống kê: kiểm tra bài nộp và chấm tay tự luận. */}
+          {gradingSubmission && currentUser.role !== 'student' && (
+            <div className="fixed inset-0 z-[100] bg-slate-950/60 p-3 sm:p-6 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget && !gradingSaving) setGradingSubmission(null); }}>
+              <div role="dialog" aria-modal="true" aria-label="Xem bài làm và chấm điểm" className="bg-white w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-extrabold text-slate-900">Chi tiết bài làm & Chấm điểm</h2>
+                    <div className="text-sm text-slate-600">{gradingSubmission.studentName} · {gradingSubmission.studentCode} · {gradingSubmission.examTitle}</div>
+                    <div className="text-xs text-blue-700">Điểm tự động: {gradingSubmission.autoScore ?? 0} · Trạng thái: {gradingSubmission.status === 'graded' ? 'Đã chấm' : 'Chờ giáo viên chấm'}</div>
+                  </div>
+                  <button type="button" aria-label="Đóng chi tiết bài làm" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+                </div>
+                <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                  {gradingQs.length === 0 && <p className="p-3 rounded-xl bg-amber-50 text-amber-900 text-sm">Không tìm thấy đề gốc tương ứng. Chưa thể hiển thị từng câu để chấm. Vui lòng kiểm tra kho đề.</p>}
+                  {gradingQs.map((q, i) => {
+                    const value = gradingSubmission.answers?.[q.id];
+                    const answerImg = gradingSubmission.answerImages?.[q.id];
+                    const result = evaluateSubmission([q], gradingSubmission.answers || {}).details[0];
+                    const studentText = q.type === 'true_false'
+                      ? (q.statements || []).map((st, n) => `${n + 1}. ${tfAnswerLabel(value?.[st.id], isEnglishExam(gradingExam?.subject))}`).join(' · ')
+                      : q.type === 'mcq'
+                      ? (value === undefined || value === '' ? '(Chưa trả lời)' : `${String.fromCharCode(65 + Number(value))}. ${q.options?.[Number(value)] || ''}`)
+                      : q.type === 'error_correction' ? `${value?.choice || ''} → ${value?.fix || ''}`
+                      : (typeof value === 'string' ? value : '');
+                    return (
+                      <div key={q.id} className="border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3">
+                        <div className="flex justify-between items-center gap-2 text-sm">
+                          <strong className="text-blue-800">Câu {q.questionRef || i + 1} · {QUESTION_TYPE_LABELS[q.type] || q.type}</strong>
+                          <span className="text-slate-500">Tối đa {q.points || 0} điểm</span>
+                        </div>
+                        {q.groupStem && <div className="text-xs p-2 bg-blue-50 rounded-lg whitespace-pre-wrap">{q.groupStem}</div>}
+                        {q.passage && <div className="text-xs p-2 bg-slate-50 rounded-lg whitespace-pre-wrap">{q.passage}</div>}
+                        {q.prompt && <div className="text-sm whitespace-pre-wrap" dangerouslySetInnerHTML={{ __html: q.prompt }} />}
+                        {q.imageUrl && <img src={q.imageUrl} alt={`Đề câu ${i + 1}`} className="max-w-full max-h-96 object-contain rounded-lg border" />}
+                        <div className="rounded-lg bg-slate-50 p-3 space-y-2 text-sm">
+                          <div><strong>Bài làm:</strong> <span className="whitespace-pre-wrap">{studentText || (answerImg ? 'Có ảnh bài làm' : '(Bỏ trống)')}</span></div>
+                          {answerImg && <img src={answerImg} alt={`Bài làm bằng ảnh câu ${i + 1}`} className="max-w-full max-h-[500px] object-contain rounded-lg border" />}
+                          {q.type !== 'essay' && (
+                            <div className="text-xs font-semibold text-blue-800">Chấm tự động: {result?.earned ?? 0}/{q.points || 0} điểm</div>
+                          )}
+                          {q.answer && <div className="text-xs text-emerald-800"><strong>Đáp án mẫu:</strong> {String(q.answer)}</div>}
+                        </div>
+                        {q.type === 'essay' && (
+                          <label className="flex flex-wrap items-center gap-3 text-sm font-semibold">
+                            Điểm giáo viên chấm:
+                            <input type="number" min="0" max={Number(q.points || 0)} step="0.01"
+                              value={manualEssayScores[q.id] ?? ''}
+                              onChange={e => setManualEssayScores(prev => ({ ...prev, [q.id]: e.target.value }))}
+                              placeholder="0"
+                              className="w-28 px-3 py-2 border border-blue-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-200" />
+                            <span className="text-xs text-slate-500">/ {q.points || 0} điểm</span>
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <label className="block text-sm font-semibold text-slate-800 space-y-2">
+                    <span>Nhận xét của giáo viên</span>
+                    <textarea rows={3} value={teacherComment} onChange={e => setTeacherComment(e.target.value)}
+                      placeholder="Nhận xét về bài làm của học sinh..." className="w-full border border-slate-300 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
+                  </label>
+                  <div className="p-3 rounded-xl bg-blue-50 text-xs text-blue-900">Chấm tự luận thủ công. AI chấm theo band IELTS Writing/Speaking chưa được tích hợp; giáo viên xác nhận điểm chính thức.</div>
+                  {gradingError && <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-700">{gradingError}</div>}
+                </div>
+                <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+                  <button type="button" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-semibold">Đóng</button>
+                  <button type="button" disabled={gradingSaving || gradingQs.length === 0} onClick={() => handleSaveManualGrading()}
+                    className="px-4 py-2 bg-blue-600 disabled:opacity-50 hover:bg-blue-700 text-white rounded-xl text-sm font-bold">{gradingSaving ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}</button>
+                </div>
+              </div>
             </div>
           )}
         </main>
