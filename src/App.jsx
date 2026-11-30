@@ -1294,6 +1294,12 @@ export default function App() {
   // State Đơn vị / Trường
   const [wsName, setWsName] = useState('');
   const [wsType, setWsType] = useState('Trung tâm ngoại ngữ');
+  const [wsActionTarget, setWsActionTarget] = useState(null);
+  const [wsActionConfirmText, setWsActionConfirmText] = useState('');
+  const [wsActionBusy, setWsActionBusy] = useState(false);
+  const [wsActionError, setWsActionError] = useState('');
+  const [showArchivedWorkspaces, setShowArchivedWorkspaces] = useState(false);
+
 
   // State Lớp & Học sinh (2 cột theo bản vẽ + Chi tiết lớp + Chi tiết từng học sinh)
   const [className, setClassName] = useState('');
@@ -1904,6 +1910,84 @@ export default function App() {
     setSelectedWorkspaceId(ref.id);
     setClassWorkspaceId(ref.id);
     setWsName('');
+  };
+
+  // V24: Không xóa dây chuyền dữ liệu của trường. Chỉ xóa vĩnh viễn đơn vị trống;
+  // nếu có dữ liệu liên quan, chuyển sang lưu trữ để có thể khôi phục.
+  const canManageWorkspace = (w) => Boolean(currentUser && w && (
+    w.createdBy === currentUser.id ||
+    (currentUser.role === 'admin' && (!w.createdBy || w.createdBy === 'admin-root'))
+  ));
+
+  const workspaceUsage = (workspaceId) => ({
+    classes: classes.filter(x => x.workspaceId === workspaceId).length,
+    students: students.filter(x => x.workspaceId === workspaceId).length,
+    folders: folders.filter(x => x.workspaceId === workspaceId).length,
+    exams: exams.filter(x => x.workspaceId === workspaceId).length,
+    drafts: drafts.filter(x => x.workspaceId === workspaceId).length,
+    assignments: assignments.filter(x => x.workspaceId === workspaceId).length,
+    submissions: submissions.filter(x => x.workspaceId === workspaceId).length,
+    // Không tính tài khoản tạo ra đơn vị, vì ID liên kết sẽ được gỡ khi xóa trống.
+    otherTeachers: teachers.filter(t => t.id !== currentUser?.id &&
+      ((t.workspaceIds || []).includes(workspaceId) || t.workspaceId === workspaceId)).length
+  });
+
+  const closeWorkspaceAction = () => {
+    if (wsActionBusy) return;
+    setWsActionTarget(null);
+    setWsActionConfirmText('');
+    setWsActionError('');
+  };
+
+  const handleWorkspaceAction = async () => {
+    const w = wsActionTarget;
+    if (!w || wsActionBusy) return;
+    if (!canManageWorkspace(w)) { setWsActionError('Bạn không có quyền quản lý đơn vị này.'); return; }
+    if (wsActionConfirmText.trim() !== w.name.trim()) {
+      setWsActionError('Nhập đúng tên đơn vị để xác nhận.'); return;
+    }
+    setWsActionBusy(true);
+    setWsActionError('');
+    try {
+      const ref = doc(db, 'artifacts', appId, 'public', 'data', 'workspaces', w.id);
+      if (w.archived) {
+        await updateDoc(ref, { archived: false, restoredAt: new Date().toISOString() });
+      } else {
+        // Đọc lại số lượng tại thời điểm bấm. Các trường dữ liệu hiện được đồng bộ qua onSnapshot.
+        const usage = workspaceUsage(w.id);
+        const occupied = Object.values(usage).some(n => n > 0);
+        if (occupied) {
+          await updateDoc(ref, {
+            archived: true,
+            archivedAt: new Date().toISOString(),
+            archivedBy: currentUser.id
+          });
+        } else {
+          // Gỡ liên kết trước để tài khoản chủ sở hữu không trỏ về đơn vị đã xóa.
+          const ownerTeacher = teachers.find(t => t.id === currentUser.id);
+          if (ownerTeacher && (ownerTeacher.workspaceIds || []).includes(w.id)) {
+            const nextIds = ownerTeacher.workspaceIds.filter(id => id !== w.id);
+            await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teachers', currentUser.id), {
+              workspaceIds: nextIds
+            });
+            updateCurrentUserSession(prev => ({ ...prev, workspaceIds: nextIds }));
+          }
+          await deleteDoc(ref);
+        }
+      }
+      if (selectedWorkspaceId === w.id && !w.archived) {
+        const another = visibleWorkspaces.find(item => item.id !== w.id);
+        setSelectedWorkspaceId(another?.id || '');
+        setClassWorkspaceId(another?.id || '');
+      }
+      setWsActionTarget(null);
+      setWsActionConfirmText('');
+    } catch (error) {
+      console.error('Lỗi khi quản lý đơn vị:', error);
+      setWsActionError('Không thể thực hiện. Vui lòng kiểm tra quyền truy cập Firebase và thử lại.');
+    } finally {
+      setWsActionBusy(false);
+    }
   };
 
   const handleCreateClass = async (e) => {
@@ -3073,12 +3157,16 @@ export default function App() {
   const visibleWorkspaces = useMemo(() => {
     if (!currentUser) return [];
     if (currentUser.role === 'admin') {
-      return workspaces.filter(w => !w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root');
+      return workspaces.filter(w => !w.archived && (!w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root'));
     }
     const liveTeacher = teachers.find(t => t.id === currentUser.id);
     const allowedIds = liveTeacher?.workspaceIds || currentUser.workspaceIds || [];
-    return workspaces.filter(w => w.createdBy === currentUser.id || allowedIds.includes(w.id));
+    return workspaces.filter(w => !w.archived && (w.createdBy === currentUser.id || allowedIds.includes(w.id)));
   }, [workspaces, teachers, currentUser]);
+
+  const archivedWorkspaces = useMemo(() => workspaces.filter(w => w.archived && (
+    w.createdBy === currentUser?.id || (currentUser?.role === 'admin' && (!w.createdBy || w.createdBy === 'admin-root'))
+  )), [workspaces, currentUser]);
 
   const currentWorkspace = useMemo(() => visibleWorkspaces.find(w => w.id === selectedWorkspaceId) || visibleWorkspaces[0], [visibleWorkspaces, selectedWorkspaceId]);
   const filteredWorkspaces = useMemo(() => {
@@ -8262,6 +8350,53 @@ useEffect(() => {
             </div>
           )}
 
+          {/* V24 – xác nhận quản lý đơn vị, không tự động xóa dữ liệu liên quan */}
+          {wsActionTarget && activeTab === 'settings' && (
+            <div className="fixed inset-0 z-[210] bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Xác nhận quản lý đơn vị">
+              <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-lg font-extrabold text-slate-900">
+                    {wsActionTarget.archived ? 'Khôi phục đơn vị / Trường' : 'Xóa đơn vị / Trường'}
+                  </h3>
+                  <button type="button" disabled={wsActionBusy} onClick={closeWorkspaceAction} title="Đóng" className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+                </div>
+                <p className="text-sm text-slate-700">Đơn vị: <strong>{wsActionTarget.name}</strong></p>
+                {!wsActionTarget.archived && (() => {
+                  const usage = workspaceUsage(wsActionTarget.id);
+                  const occupied = Object.values(usage).some(n => n > 0);
+                  return (
+                    <div className={`text-sm p-3 rounded-xl ${occupied ? 'bg-amber-50 border border-amber-200 text-amber-900' : 'bg-rose-50 border border-rose-200 text-rose-900'}`}>
+                      {occupied ? (
+                        <>
+                          <strong>Đơn vị đang có dữ liệu, chỉ được lưu trữ.</strong>
+                          <div className="mt-1">{usage.classes} lớp, {usage.students} học sinh, {usage.exams} đề, {usage.drafts} bản nháp, {usage.assignments} lượt giao bài, {usage.submissions} bài nộp, {usage.folders} thư mục, {usage.otherTeachers} giáo viên khác.</div>
+                          <div className="mt-1">Dữ liệu không bị xóa. Đơn vị ẩn khỏi danh sách hoạt động và có thể khôi phục.</div>
+                        </>
+                      ) : (
+                        <><strong>Đơn vị chưa có dữ liệu liên quan.</strong> Xác nhận để xóa vĩnh viễn đơn vị này.</>
+                      )}
+                    </div>
+                  );
+                })()}
+                {wsActionTarget.archived && <div className="text-sm p-3 bg-blue-50 rounded-xl">Khôi phục sẽ đưa đơn vị trở lại danh sách hoạt động; dữ liệu cũ vẫn giữ nguyên.</div>}
+                <label className="block text-sm font-semibold text-slate-700">
+                  Nhập chính xác tên đơn vị để xác nhận:
+                  <input type="text" autoFocus value={wsActionConfirmText} onChange={e => setWsActionConfirmText(e.target.value)}
+                    placeholder={wsActionTarget.name} className="mt-2 w-full border border-slate-300 rounded-xl px-3 py-2.5" />
+                </label>
+                {wsActionError && <p className="text-sm text-red-600" role="alert">{wsActionError}</p>}
+                <div className="flex items-center justify-end gap-2">
+                  <button type="button" disabled={wsActionBusy} onClick={closeWorkspaceAction} className="px-4 py-2.5 bg-slate-100 rounded-xl font-semibold">Hủy</button>
+                  <button type="button" disabled={wsActionBusy || wsActionConfirmText.trim() !== wsActionTarget.name.trim()}
+                    onClick={handleWorkspaceAction}
+                    className="px-4 py-2.5 bg-blue-600 disabled:opacity-40 text-white rounded-xl font-semibold">
+                    {wsActionBusy ? 'Đang xử lý...' : wsActionTarget.archived ? 'Xác nhận khôi phục' : Object.values(workspaceUsage(wsActionTarget.id)).some(n => n > 0) ? 'Xác nhận lưu trữ' : 'Xác nhận xóa vĩnh viễn'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* TAB: ĐƠN VỊ / TRƯỜNG (BỐ CỤC 2 CỘT: DANH SÁCH ĐƠN VỊ BÊN TRÁI | TẠO ĐƠN VỊ MỚI BÊN PHẢI) */}
           {activeTab === 'settings' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start max-w-6xl">
@@ -8298,16 +8433,43 @@ useEffect(() => {
                               {w.type} • Mã: <strong className="font-mono">{w.code}</strong> • {clsCnt} lớp, {stuCnt} HS
                             </div>
                           </div>
-                          <span
-                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 ${
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`px-3.5 py-1.5 rounded-xl text-xs font-bold ${
                               isCurrent ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {isCurrent ? 'Đang chọn' : 'Chuyển sang'}
-                          </span>
+                            }`}>
+                              {isCurrent ? 'Đang chọn' : 'Chuyển sang'}
+                            </span>
+                            {canManageWorkspace(w) && (
+                              <button type="button" title={`Xóa hoặc lưu trữ ${w.name}`}
+                                onClick={(e) => { e.stopPropagation(); setWsActionTarget(w); setWsActionConfirmText(''); setWsActionError(''); }}
+                                className="p-2 text-rose-600 hover:bg-rose-100 rounded-xl border border-rose-200" aria-label={`Xóa đơn vị ${w.name}`}>
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
+                  </div>
+                )}
+                {archivedWorkspaces.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2">
+                    <button type="button" onClick={() => setShowArchivedWorkspaces(v => !v)}
+                      className="text-sm font-bold text-slate-600 hover:text-blue-700">
+                      {showArchivedWorkspaces ? 'Ẩn' : 'Hiện'} đơn vị đã lưu trữ ({archivedWorkspaces.length})
+                    </button>
+                    {showArchivedWorkspaces && archivedWorkspaces.map(w => (
+                      <div key={w.id} className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-800 truncate">{w.name}</div>
+                          <div className="text-xs text-amber-700">Đã lưu trữ – dữ liệu vẫn được giữ</div>
+                        </div>
+                        <button type="button" className="px-3 py-2 rounded-lg text-xs font-bold bg-white border border-amber-300 text-amber-800"
+                          onClick={() => { setWsActionTarget(w); setWsActionConfirmText(''); setWsActionError(''); }}>
+                          Khôi phục
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
