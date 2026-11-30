@@ -4987,13 +4987,13 @@ useEffect(() => {
         <main className="flex-1 px-5 lg:px-9 py-6 lg:py-8 space-y-6">
           {/* TAB: TRANG CHỦ THIẾT KẾ THEO ẢNH MẪU */}
           {activeTab === 'dashboard' && currentUser.role !== 'student' && (
-            <div className="max-w-[1260px] space-y-9 relative pb-14">
+            <div className="w-full max-w-none space-y-9 relative pb-14">
               {/* 4 Thẻ thống kê trắng sáng với sóng pastel góc phải & icon tròn */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
                 <button
                   type="button"
                   onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="blue" />
                   <div className="w-14 h-14 rounded-full bg-[#DCEBFF] text-[#1D5FD6] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -5010,7 +5010,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="green" />
                   <div className="w-14 h-14 rounded-full bg-[#D7F5E3] text-[#16A360] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -5027,7 +5027,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="amber" />
                   <div className="w-14 h-14 rounded-full bg-[#FEF0D4] text-[#F59E0B] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -5044,7 +5044,7 @@ useEffect(() => {
                 <button
                   type="button"
                   onClick={() => setActiveTab('reports')}
-                  className="group relative overflow-hidden bg-white p-6 rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
+                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
                 >
                   <StatCardWave tone="purple" />
                   <div className="w-14 h-14 rounded-full bg-[#EAE2FF] text-[#6D4AFF] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
@@ -5085,11 +5085,11 @@ useEffect(() => {
                   <PaperPlaneTrailAccent />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
                   <button
                     type="button"
                     onClick={openNewExamEditor}
-                    className="group relative overflow-hidden px-6 py-6 min-h-[112px] bg-gradient-to-br from-[#007BFF] via-[#0B66FF] to-[#1D4ED8] text-white rounded-[22px] shadow-cta-blue hover:shadow-[0_20px_38px_-6px_rgba(14,102,255,0.48)] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group relative overflow-hidden px-6 xl:px-8 py-7 min-h-[152px] bg-gradient-to-br from-[#007BFF] via-[#0B66FF] to-[#1D4ED8] text-white rounded-[22px] shadow-cta-blue hover:shadow-[0_20px_38px_-6px_rgba(14,102,255,0.48)] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <PrimaryActionWave />
                     <div className="relative z-10 flex items-center gap-4">
@@ -5106,7 +5106,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <Folder className="w-8 h-8 text-[#F59E0B] shrink-0" strokeWidth={2} />
@@ -5122,7 +5122,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => setActiveTab('reports')}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <Send className="w-8 h-8 text-[#6346F5] shrink-0" strokeWidth={2} />
@@ -5138,7 +5138,7 @@ useEffect(() => {
                   <button
                     type="button"
                     onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                    className="group px-6 py-6 min-h-[112px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
+                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
                   >
                     <div className="flex items-center gap-4">
                       <UserPlus className="w-8 h-8 text-[#10B981] shrink-0" strokeWidth={2} />
@@ -8506,9 +8506,9 @@ useEffect(() => {
 
           {/* TAB: ĐƠN VỊ / TRƯỜNG (BỐ CỤC 2 CỘT: DANH SÁCH ĐƠN VỊ BÊN TRÁI | TẠO ĐƠN VỊ MỚI BÊN PHẢI) */}
           {activeTab === 'settings' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start max-w-6xl">
+            <div className="w-full max-w-none grid grid-cols-1 xl:grid-cols-12 gap-6 xl:gap-8 items-start">
               {/* CỘT TRÁI: DANH SÁCH ĐƠN VỊ */}
-              <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-card-soft">
+              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <h3 className="text-lg font-extrabold text-[#0F1E3D]">Danh sách đơn vị ({visibleWorkspaces.length})</h3>
                   <span className="text-xs text-slate-500">Chọn đơn vị để quản lý lớp & đề</span>
@@ -8528,7 +8528,7 @@ useEffect(() => {
                         <div
                           key={w.id}
                           onClick={() => { setSelectedWorkspaceId(w.id); setClassWorkspaceId(w.id); }}
-                          className={`p-4 rounded-2xl border-2 cursor-pointer flex items-center justify-between gap-3 transition ${
+                          className={`p-5 xl:p-6 min-h-[96px] rounded-2xl border-2 cursor-pointer flex items-center justify-between gap-3 transition ${
                             isCurrent
                               ? 'border-blue-600 bg-blue-50/60 shadow-sm'
                               : 'border-slate-200 hover:border-blue-300 bg-white'
@@ -8582,7 +8582,7 @@ useEffect(() => {
               </div>
 
               {/* CỘT PHẢI: KHUNG TẠO TRƯỜNG HỌC / TRUNG TÂM / LỚP ĐỘC LẬP */}
-              <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-card-soft">
+              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
                 <div className="border-b border-slate-100 pb-3">
                   <h2 className="text-lg font-extrabold text-[#0F1E3D]">Tạo Trường học / Trung tâm / Lớp độc lập</h2>
                   <p className="text-xs text-slate-500 mt-0.5">Tạo không gian quản lý riêng cho từng trường, trung tâm ngoại ngữ hoặc lớp dạy thêm.</p>
@@ -8597,7 +8597,7 @@ useEffect(() => {
                       value={wsName}
                       onChange={e => setWsName(e.target.value)}
                       placeholder="Ví dụ: Trung tâm Anh ngữ Ipro, Trường Tiểu học Ba Đình..."
-                      className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                      className="w-full px-4 py-3.5 border border-slate-300 rounded-xl text-base outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
                   <div>
@@ -8605,7 +8605,7 @@ useEffect(() => {
                     <select
                       value={wsType}
                       onChange={e => setWsType(e.target.value)}
-                      className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold outline-none bg-slate-50"
+                      className="w-full px-4 py-3.5 border border-slate-300 rounded-xl text-base font-semibold outline-none bg-slate-50"
                     >
                       <option>Trung tâm ngoại ngữ</option>
                       <option>Trường học</option>
