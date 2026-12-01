@@ -746,26 +746,42 @@ async function ensureXlsxLib() {
   });
 }
 
-// Helper Giọng nói AI chào mừng & cổ vũ học sinh/giáo viên
+// V29: Ưu tiên giọng nữ tiếng Việt và đọc chậm, rõ cho học sinh.
+// Web Speech phụ thuộc các giọng đã được cài trên thiết bị/trình duyệt.
+function chooseEduVietnameseVoice() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  const vietnamese = voices.filter(v => /^vi(?:-|$)/i.test(v.lang || ''));
+  if (!vietnamese.length) return null;
+  const femaleHints = /hoai.?my|hoài.?my|female|woman|nữ|linh|mai|thao|thảo|an.?nhi|ngoc|ngọc|google tiếng việt/i;
+  const maleHints = /nam.?minh|male|man|giọng nam/i;
+  const score = v => {
+    const name = v.name || '';
+    return (femaleHints.test(name.toLowerCase()) ? 100 : 0)
+      - (maleHints.test(name.toLowerCase()) ? 100 : 0)
+      + (v.localService ? 2 : 5)
+      + (/vi-VN/i.test(v.lang || '') ? 10 : 0);
+  };
+  return [...vietnamese].sort((a, b) => score(b) - score(a))[0];
+}
+
 function speakAiVoice(text, enabled = true) {
-  if (!enabled || !text) return;
+  if (!enabled || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'vi-VN';
-      utter.rate = 0.98;
-      utter.pitch = 1.03;
-      const voices = window.speechSynthesis.getVoices();
-      const viVoice = voices.find(v => v.lang && v.lang.toLowerCase().includes('vi'));
-      if (viVoice) utter.voice = viVoice;
-      window.speechSynthesis.speak(utter);
-    }
+    const synthesis = window.speechSynthesis;
+    synthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(String(text));
+    utter.lang = 'vi-VN';
+    utter.rate = 0.88; // Nhịp đọc chậm, dễ nghe cho học sinh
+    utter.pitch = 1.1; // Không dùng pitch để giả giọng nữ nếu máy không có giọng nữ
+    utter.volume = 1;
+    const voice = chooseEduVietnameseVoice();
+    if (voice) utter.voice = voice;
+    synthesis.speak(utter);
   } catch (e) {
     console.warn('Speech synthesis skipped:', e);
   }
 }
-
 
 
 function playParentAlertSound() {
@@ -787,13 +803,7 @@ function playParentAlertSound() {
         osc.stop(ctx.currentTime + i * 0.14 + 0.45);
       });
     }
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance('Em đã hoàn thành bài kiểm tra. Mời phụ huynh kiểm tra kết quả.');
-      utter.lang = 'vi-VN';
-      utter.rate = 0.98;
-      window.speechSynthesis.speak(utter);
-    }
+    speakAiVoice('Em đã hoàn thành bài kiểm tra. Mời phụ huynh kiểm tra kết quả.');
   } catch (e) {
     console.warn('Audio alert skipped:', e);
   }
@@ -1211,6 +1221,25 @@ export default function App() {
   // Kích hoạt lần đầu học sinh
   const [activatingStudent, setActivatingStudent] = useState(null);
   const [newStudentPass, setNewStudentPass] = useState('');
+  // V30 - chọn nhiều học sinh, đổi MK mặc định và yêu cầu khôi phục
+  const [bulkStudentMode, setBulkStudentMode] = useState(false);
+  const [bulkStudentIds, setBulkStudentIds] = useState([]);
+  const [bulkStudentPassword, setBulkStudentPassword] = useState('');
+  const [bulkStudentBusy, setBulkStudentBusy] = useState(false);
+  const [studentPasswordNotice, setStudentPasswordNotice] = useState('');
+  const [resetRequests, setResetRequests] = useState([]);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotStudentCode, setForgotStudentCode] = useState('');
+  const [forgotResetCode, setForgotResetCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotMessage, setForgotMessage] = useState('');
+  const [passwordApprovalCode, setPasswordApprovalCode] = useState(null);
+  const [studentPasswordOld, setStudentPasswordOld] = useState('');
+  const [studentPasswordNew, setStudentPasswordNew] = useState('');
+  const [studentPasswordConfirm, setStudentPasswordConfirm] = useState('');
+  const [studentPasswordBusy, setStudentPasswordBusy] = useState(false);
+
 
   // Dữ liệu Firestore
   const [teachers, setTeachers] = useState([]);
@@ -1504,6 +1533,7 @@ export default function App() {
           onSnapshot(WORKSPACES_COL(), snap => setWorkspaces(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), snap => setResetRequests(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(FOLDERS_COL(), snap => setFolders(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(EXAMS_COL(), snap => setExams(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(DRAFTS_COL(), snap => setDrafts(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
@@ -1835,7 +1865,8 @@ export default function App() {
     await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', activatingStudent.id), {
       passwordHash: hash,
       activated: true,
-      activationCode: ''
+      activationCode: '',
+      passwordSelfChanged: true, passwordManagedByTeacher: false
     });
     updateCurrentUserSession({
       role: 'student',
@@ -2065,6 +2096,101 @@ export default function App() {
       });
     }
     setBulkStudentsText('');
+  };
+
+  const handleBulkSetStudentPassword = async () => {
+    const chosen = students.filter(st => bulkStudentIds.includes(st.id) && st.classId === viewingClassId);
+    const eligible = chosen.filter(st => !st.passwordSelfChanged && (!st.activated || st.passwordManagedByTeacher === true));
+    if (bulkStudentPassword.length < 8) {
+      setStudentPasswordNotice('Mật khẩu phải có ít nhất 8 ký tự.'); return;
+    }
+    if (!eligible.length) {
+      setStudentPasswordNotice('Không có học sinh nào đủ điều kiện đổi mật khẩu hàng loạt.'); return;
+    }
+    if (!window.confirm(`Đổi mật khẩu cho ${eligible.length} học sinh? Bỏ qua ${chosen.length - eligible.length} em đã tự đổi mật khẩu.`)) return;
+    setBulkStudentBusy(true);
+    try {
+      const hash = await sha256(bulkStudentPassword);
+      // Dùng bản ghi mới nhất để tránh ghi đè tài khoản vừa tự đổi mật khẩu.
+      let updated = 0, skipped = 0;
+      for (const st of eligible) {
+        const ref = doc(db, 'artifacts', appId, 'public', 'data', 'students', st.id);
+        const snap = await getDoc(ref);
+        if (!snap.exists() || snap.data().passwordSelfChanged || (snap.data().activated && snap.data().passwordManagedByTeacher !== true)) { skipped++; continue; }
+        await updateDoc(ref, { passwordHash: hash, activated: true, activationCode: '', passwordSelfChanged: false, passwordManagedByTeacher: true });
+        updated++;
+      }
+      setStudentPasswordNotice(`Đã cập nhật ${updated} tài khoản, bỏ qua ${chosen.length - updated} tài khoản.`);
+      setBulkStudentPassword(''); setBulkStudentIds([]); setBulkStudentMode(false);
+    } catch(e) { setStudentPasswordNotice('Không thể cập nhật: ' + e.message); }
+    finally { setBulkStudentBusy(false); }
+  };
+
+  const handleStudentRequestReset = async () => {
+    const code = forgotStudentCode.trim().toUpperCase();
+    const st = students.find(x => x.studentCode === code);
+    if (!st) { setForgotMessage('Không tìm thấy mã học sinh. Vui lòng kiểm tra và liên hệ giáo viên.'); return; }
+    try {
+      const pending = resetRequests.find(r => r.studentId === st.id && r.status === 'pending');
+      if (!pending) await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), {
+        studentId: st.id, studentCode: st.studentCode, workspaceId: st.workspaceId, classId: st.classId,
+        status: 'pending', createdAt: new Date().toISOString()
+      });
+      setForgotMessage('Đã gửi yêu cầu. Hãy liên hệ giáo viên và chờ duyệt.');
+    } catch (e) { setForgotMessage('Chưa gửi được yêu cầu: ' + e.message); }
+  };
+
+  const handleTeacherApproveReset = async (request) => {
+    const student = students.find(st => st.id === request.studentId);
+    if (!student || student.workspaceId !== selectedWorkspaceId || currentUser.role === 'student') return;
+    // Mã 10 chữ số ngẫu nhiên, hết hạn 30 phút, dùng một lần. Gửi riêng cho học sinh.
+    const a = new Uint32Array(3); crypto.getRandomValues(a);
+    const code = Array.from(a, v => String(v % 10000).padStart(4,'0')).join('').slice(0,10);
+    const hash = await sha256(`${student.id}:${code}`);
+    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests', request.id), {
+      status:'approved', codeHash:hash, approvedAt: new Date().toISOString(),
+      expiresAt: Date.now() + 30 * 60 * 1000, approvedBy: currentUser.id
+    });
+    setPasswordApprovalCode({ studentName:student.fullName, studentCode:student.studentCode, code });
+  };
+
+  const handleCompleteForgotPassword = async () => {
+    const st = students.find(x => x.studentCode === forgotStudentCode.trim().toUpperCase());
+    if (!st) { setForgotMessage('Mã học sinh không hợp lệ.'); return; }
+    if (forgotNewPassword.length < 8 || forgotNewPassword !== forgotConfirmPassword) {
+      setForgotMessage('Mật khẩu cần ít nhất 8 ký tự và hai ô phải trùng nhau.'); return;
+    }
+    const codeHash = await sha256(`${st.id}:${forgotResetCode.trim()}`);
+    const r = resetRequests.find(x => x.studentId === st.id && x.status === 'approved' && x.codeHash === codeHash && Number(x.expiresAt) > Date.now());
+    if (!r) { setForgotMessage('Mã xác nhận không đúng hoặc đã hết hạn. Hãy xin giáo viên cấp lại.'); return; }
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', st.id), {
+        passwordHash: await sha256(forgotNewPassword), activated: true, passwordSelfChanged: true, passwordManagedByTeacher:false, activationCode:''
+      });
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests', r.id), {status:'used', usedAt:new Date().toISOString(), codeHash:''});
+      setForgotMessage('Đã đặt lại mật khẩu. Em có thể quay về đăng nhập.');
+      setForgotNewPassword('');setForgotConfirmPassword('');setForgotResetCode('');
+    } catch (e) {setForgotMessage('Chưa đổi được mật khẩu: ' + e.message);}
+  };
+
+  const handleStudentChangePassword = async () => {
+    const st = students.find(x => x.id === currentUser.id);
+    if (!st) return;
+    if (studentPasswordNew.length < 8 || studentPasswordNew !== studentPasswordConfirm) {
+      setStudentPasswordNotice('Mật khẩu phải dài ít nhất 8 ký tự và xác nhận phải khớp.');return;
+    }
+    setStudentPasswordBusy(true);
+    try {
+      if (await sha256(studentPasswordOld) !== st.passwordHash) {
+        setStudentPasswordNotice('Mật khẩu hiện tại không đúng.');return;
+      }
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', st.id), {
+        passwordHash: await sha256(studentPasswordNew), passwordSelfChanged:true, passwordManagedByTeacher:false
+      });
+      setStudentPasswordOld('');setStudentPasswordNew('');setStudentPasswordConfirm('');
+      setStudentPasswordNotice('Đã đổi mật khẩu cá nhân.');
+    } catch(e) {setStudentPasswordNotice('Không đổi được mật khẩu: '+e.message);}
+    finally {setStudentPasswordBusy(false);}
   };
 
   // Cấm / Mở khóa học sinh thi
@@ -3729,6 +3855,23 @@ useEffect(() => {
                       <span>{loadingLogin ? 'Đang xác thực...' : 'Đăng nhập'}</span>
                     </button>
                   </div>
+
+                  {loginMode === 'student' && (
+                    <div className="text-center">
+                      <button type="button" onClick={() => {setForgotMode(v=>!v);setForgotMessage('');setForgotStudentCode(usernameInput.trim().toUpperCase());}} className="text-sm font-semibold text-blue-600 hover:underline">{forgotMode ? 'Đóng khôi phục mật khẩu' : 'Quên mật khẩu?'}</button>
+                      {forgotMode && <div className="mt-3 p-4 text-left bg-blue-50 border border-blue-200 rounded-xl space-y-2">
+                        <div className="font-bold text-blue-900 text-sm">Xin giáo viên duyệt đặt lại mật khẩu</div>
+                        <input className="w-full border rounded-lg p-2 text-sm" placeholder="Mã học sinh (VD: HS123456)" value={forgotStudentCode} onChange={e=>setForgotStudentCode(e.target.value.toUpperCase())}/>
+                        <button type="button" onClick={handleStudentRequestReset} className="w-full bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Gửi yêu cầu cho giáo viên</button>
+                        <div className="text-xs text-slate-600">Sau khi duyệt, giáo viên gửi riêng cho em mã xác nhận một lần. Không chia sẻ mã với người khác.</div>
+                        <input className="w-full border rounded-lg p-2 text-sm" placeholder="Mã xác nhận giáo viên cấp" value={forgotResetCode} onChange={e=>setForgotResetCode(e.target.value)}/>
+                        <input type="password" className="w-full border rounded-lg p-2 text-sm" placeholder="Mật khẩu mới (ít nhất 8 ký tự)" value={forgotNewPassword} onChange={e=>setForgotNewPassword(e.target.value)}/>
+                        <input type="password" className="w-full border rounded-lg p-2 text-sm" placeholder="Nhập lại mật khẩu mới" value={forgotConfirmPassword} onChange={e=>setForgotConfirmPassword(e.target.value)}/>
+                        <button type="button" onClick={handleCompleteForgotPassword} className="w-full bg-emerald-600 text-white rounded-lg py-2 text-sm font-bold">Xác nhận mật khẩu mới</button>
+                        {forgotMessage && <p className="text-sm text-slate-700">{forgotMessage}</p>}
+                      </div>}
+                    </div>
+                  )}
 
                   {loginMode === 'staff' && (
                     <div className="pt-2 space-y-3.5 text-center">
@@ -5476,6 +5619,22 @@ useEffect(() => {
                       </div>
                     </div>
 
+                    {/* V30: Giáo viên duyệt yêu cầu quên mật khẩu */}
+                    {resetRequests.filter(r=>r.classId===viewingClassId && r.status==='pending').length>0 && <div className="bg-white p-4 border rounded-xl space-y-3">
+                      <h3 className="font-bold text-slate-900">Yêu cầu quên mật khẩu ({resetRequests.filter(r=>r.classId===viewingClassId && r.status==='pending').length})</h3>
+                      {resetRequests.filter(r=>r.classId===viewingClassId && r.status==='pending').map(r=><div key={r.id} className="flex flex-wrap justify-between items-center gap-2 bg-amber-50 p-3 rounded-lg text-sm">
+                        <span>{students.find(st=>st.id===r.studentId)?.fullName || 'Học sinh'} — {r.studentCode}</span>
+                        <div className="flex gap-2"><button className="bg-blue-600 text-white rounded-lg px-3 py-2" onClick={()=>handleTeacherApproveReset(r)}>Duyệt và cấp mã</button><button className="bg-slate-200 rounded-lg px-3 py-2" onClick={()=>updateDoc(doc(db,'artifacts',appId,'public','data','password_reset_requests',r.id),{status:'rejected'})}>Từ chối</button></div>
+                      </div>)}
+                    </div>}
+                    {passwordApprovalCode && <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-sm space-y-2">
+                      <strong>Đã duyệt: {passwordApprovalCode.studentName} ({passwordApprovalCode.studentCode})</strong>
+                      <p>Gửi riêng mã này cho đúng học sinh, mã hết hạn sau 30 phút:</p>
+                      <div className="font-mono text-xl tracking-widest font-bold">{passwordApprovalCode.code}</div>
+                      <button className="px-3 py-2 rounded-lg bg-emerald-600 text-white" onClick={()=>{navigator.clipboard?.writeText(passwordApprovalCode.code);}}>Sao chép mã</button>
+                      <button className="ml-2 px-3 py-2 rounded-lg bg-slate-200" onClick={()=>setPasswordApprovalCode(null)}>Đóng</button>
+                    </div>}
+
                     {/* Khung thêm học sinh vào lớp */}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 bg-white p-5 rounded-2xl border border-slate-200">
                       <form onSubmit={handleAddSingleStudent} className="space-y-2.5">
@@ -5524,6 +5683,19 @@ useEffect(() => {
                       <div className="p-4 border-b border-slate-100 text-xs text-slate-500">
                         Bấm vào từng học sinh bên dưới để xem chi tiết quá trình làm bài, số lần thoát màn hình, xóa lượt thi hoặc cấm thi.
                       </div>
+                      <div className="px-4 py-3 flex flex-wrap items-center gap-3 border-b bg-slate-50">
+                        <button type="button" className="px-3 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold" onClick={()=>{setBulkStudentMode(x=>!x);setBulkStudentIds([]);setStudentPasswordNotice('');}}>{bulkStudentMode?'Hủy chọn':'Chọn học sinh'}</button>
+                        {bulkStudentMode && <>
+                          <label className="flex items-center gap-1 text-sm cursor-pointer"><input type="checkbox" checked={classStudents.length>0 && classStudents.every(st=>bulkStudentIds.includes(st.id))} onChange={e=>setBulkStudentIds(e.target.checked?classStudents.map(st=>st.id):[])}/> Chọn tất cả</label>
+                          <span className="text-sm text-slate-600">Đã chọn {bulkStudentIds.length}</span>
+                        </>}
+                      </div>
+                      {bulkStudentMode && <div className="p-4 bg-blue-50 space-y-2 border-b">
+                        <div className="font-semibold text-sm">Đổi mật khẩu ban đầu cho học sinh đã chọn</div>
+                        <div className="text-xs text-amber-800">Không đổi tài khoản đã tự đặt mật khẩu. Chỉ dùng cho lớp và tài khoản do thầy/cô quản lý.</div>
+                        <div className="flex flex-wrap gap-2"><input type="password" className="flex-1 min-w-48 px-3 py-2 border rounded-lg text-sm" placeholder="Mật khẩu mới (ít nhất 8 ký tự)" value={bulkStudentPassword} onChange={e=>setBulkStudentPassword(e.target.value)}/><button type="button" disabled={bulkStudentBusy||!bulkStudentIds.length} className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold text-sm disabled:opacity-50" onClick={handleBulkSetStudentPassword}>Đổi mật khẩu đã chọn</button></div>
+                      </div>}
+                      {studentPasswordNotice && <div className="p-3 text-sm text-blue-900 bg-blue-50">{studentPasswordNotice}</div>}
                       {classStudents.length === 0 ? (
                         <div className="p-10 text-center text-sm text-slate-400">Chưa có học sinh nào trong lớp này.</div>
                       ) : (
@@ -5537,12 +5709,14 @@ useEffect(() => {
                               <div
                                 key={stu.id}
                                 onClick={() => {
+                                  if (bulkStudentMode) {setBulkStudentIds(ids=>ids.includes(stu.id)?ids.filter(id=>id!==stu.id):[...ids,stu.id]);return;}
                                   setInspectingStudentId(stu.id);
                                   setSelectedAttemptIdx(0);
                                 }}
                                 className="p-4 hover:bg-blue-50/70 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition"
                               >
                                 <div className="flex items-center gap-3">
+                                  {bulkStudentMode && <input type="checkbox" checked={bulkStudentIds.includes(stu.id)} onChange={e=>{e.stopPropagation();setBulkStudentIds(ids=>e.target.checked?[...new Set([...ids,stu.id])]:ids.filter(id=>id!==stu.id));}} onClick={e=>e.stopPropagation()}/>}
                                   <span className="w-7 text-xs font-bold text-slate-400">{idx + 1}.</span>
                                   <div>
                                     <div className="font-bold text-slate-900 text-base flex items-center gap-2">
@@ -5552,6 +5726,7 @@ useEffect(() => {
                                     <div className="text-xs text-slate-500 mt-0.5">
                                       Mã HS: <strong className="text-blue-600 font-mono">{stu.studentCode}</strong>
                                       {!stu.activated && <span className="ml-2 px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded font-mono">Mã KH: {stu.activationCode}</span>}
+                                      {(stu.passwordSelfChanged || (stu.activated && !stu.passwordManagedByTeacher)) && <span className="ml-2 text-emerald-700">Đã tự đổi mật khẩu</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -8628,6 +8803,15 @@ useEffect(() => {
           {activeTab === 'student_home' && currentUser.role === 'student' && (
             <div className="space-y-4">
               <h2 className="text-lg font-bold text-slate-900">Bài kiểm tra được giao cho lớp của bạn</h2>
+              <details className="rounded-xl bg-white border p-4"><summary className="font-bold cursor-pointer text-blue-700">Tài khoản của em → Đổi mật khẩu</summary>
+                <div className="grid gap-2 mt-3 max-w-md">
+                  <input className="border rounded-lg p-2 text-sm" type="password" placeholder="Mật khẩu hiện tại" value={studentPasswordOld} onChange={e=>setStudentPasswordOld(e.target.value)}/>
+                  <input className="border rounded-lg p-2 text-sm" type="password" placeholder="Mật khẩu mới (ít nhất 8 ký tự)" value={studentPasswordNew} onChange={e=>setStudentPasswordNew(e.target.value)}/>
+                  <input className="border rounded-lg p-2 text-sm" type="password" placeholder="Xác nhận mật khẩu mới" value={studentPasswordConfirm} onChange={e=>setStudentPasswordConfirm(e.target.value)}/>
+                  <button disabled={studentPasswordBusy} type="button" className="bg-blue-600 text-white rounded-lg py-2" onClick={handleStudentChangePassword}>Lưu mật khẩu mới</button>
+                  {studentPasswordNotice && <p className="text-sm">{studentPasswordNotice}</p>}
+                </div>
+              </details>
               {assignments.filter(a => a.classId === currentUser.classId || a.classId === 'all_students').length === 0 ? (
                 <div className="bg-white p-6 rounded-2xl border border-slate-200 text-sm text-slate-500">
                   Hiện chưa có bài kiểm tra nào được giao.
