@@ -2537,19 +2537,75 @@ export default function App() {
     }));
   };
 
+  // v34: Tải MP3 lên Google Drive theo từng chunk 1 MiB.
+  // Chế độ thử nghiệm: chỉ quản trị viên có mã bí mật riêng; chưa mở cho mọi giáo viên.
+  const [listeningUploadState, setListeningUploadState] = useState({ idx: -1, progress: 0, busy: false, error: '' });
+  const [listeningAdminKey, setListeningAdminKey] = useState(''); // Chỉ giữ trong bộ nhớ phiên, không đưa vào Firebase.
+  const requestListeningAdminKey = () => {
+    if (listeningAdminKey) return listeningAdminKey;
+    const key = window.prompt('Mã quản trị tải MP3 thử nghiệm (LISTENING_ADMIN_KEY trên Vercel):');
+    if (key) setListeningAdminKey(key.trim());
+    return (key || '').trim();
+  };
+  const listeningAdminRequest = async (path, key, payload) => {
+    const response = await fetch(path, { method: 'POST', headers: { 'content-type':'application/json', 'x-edutest-admin-key': key }, body: JSON.stringify(payload || {}) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  };
+  const connectListeningGoogle = async () => {
+    try {
+      const key = requestListeningAdminKey();
+      if (!key) return;
+      const popup = window.open('about:blank', '_blank');
+      try {
+        const data = await listeningAdminRequest('/api/google/start', key, {});
+        if (popup) popup.location.replace(data.url);
+        else window.location.assign(data.url);
+      } catch (error) {
+        if (popup) popup.close();
+        throw error;
+      }
+    } catch (error) { alert(`Không mở được Google OAuth: ${error.message}`); }
+  };
+  const createListeningAppFolder = async () => {
+    try {
+      const key = requestListeningAdminKey();
+      if (!key) return;
+      if (!window.confirm('Tạo một thư mục MỚI do EduTest AI sở hữu trong Drive? Chỉ cần tạo một lần. Thư mục cũ vẫn giữ nguyên.')) return;
+      const result = await listeningAdminRequest('/api/google/folder', key, {});
+      await navigator.clipboard?.writeText(result.id).catch(() => {});
+      alert(`Đã tạo ${result.name}.\nMã thư mục: ${result.id}\n\nMã đã được sao chép nếu trình duyệt cho phép. Hãy thay GOOGLE_DRIVE_FOLDER_ID trong Vercel Preview bằng mã này và triển khai lại Preview.`);
+    } catch (error) { alert(`Chưa tạo được thư mục: ${error.message}`); }
+  };
   const handleAttachAudioFileToQuestion = async (idx, file) => {
     if (!file) return;
-    if (file.size > 750 * 1024) {
-      alert('Tệp âm thanh vượt quá 750 KB. Thầy vui lòng tải lên Google Drive rồi dán link Drive vào ô bên cạnh — hệ thống sẽ tự nhúng trình phát tại chỗ không mở sang trang khác!');
-      return;
+    if (!/\.(mp3|wav|ogg|m4a)$/i.test(file.name)) { alert('Chỉ hỗ trợ MP3, WAV, OGG hoặc M4A.'); return; }
+    if (file.size > 50 * 1024 * 1024) { alert('Giới hạn thử nghiệm: tối đa 50 MB/file.'); return; }
+    const key = requestListeningAdminKey();
+    if (!key) return;
+    setListeningUploadState({ idx, progress: 0, busy: true, error: '' });
+    try {
+      const begin = await listeningAdminRequest('/api/listening/start', key, { name: file.name, size: file.size, mimeType: file.type });
+      let offset = 0;
+      let completed = null;
+      while (offset < file.size) {
+        const slice = file.slice(offset, Math.min(file.size, offset + begin.chunkSize));
+        const response = await fetch('/api/listening/chunk', { method: 'PUT', headers: { 'x-edutest-admin-key': key, 'x-edutest-upload-session': begin.session, 'x-edutest-offset': String(offset), 'content-type': 'application/octet-stream' }, body: slice });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        offset += slice.size;
+        completed = data.done ? data : null;
+        setListeningUploadState({ idx, progress: Math.min(100, Math.round(offset * 100 / file.size)), busy: true, error: '' });
+      }
+      if (!completed?.mediaUrl) throw new Error('Google Drive chưa xác nhận hoàn tất file.');
+      setQuestions(prev => prev.map((question, questionIdx) => questionIdx === idx ? { ...question, mediaUrl: completed.mediaUrl } : question));
+      setListeningUploadState({ idx, progress: 100, busy: false, error: '' });
+      alert('Đã tải MP3 lên Drive. Hãy lưu đề và kiểm tra phát bài nghe.');
+    } catch (error) {
+      setListeningUploadState({ idx, progress: 0, busy: false, error: error.message });
+      alert(`Không tải được MP3: ${error.message}\n\nNếu lỗi 403/404 tại thư mục, cần tạo thư mục dành cho ứng dụng và đổi GOOGLE_DRIVE_FOLDER_ID.`);
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const copy = [...questions];
-      copy[idx].mediaUrl = reader.result;
-      setQuestions(copy);
-    };
-    reader.readAsDataURL(file);
   };
 
   const getApiKeyPool = () => {
@@ -7043,6 +7099,11 @@ useEffect(() => {
                             )}
                           </div>
 
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-semibold text-slate-600">Kho bài nghe (thử nghiệm quản trị viên):</span>
+                            <button type="button" onClick={connectListeningGoogle} className="rounded-lg border px-2 py-1 text-blue-700">Kết nối Google Drive</button>
+                            <button type="button" onClick={createListeningAppFolder} className="rounded-lg border px-2 py-1 text-blue-700">Tạo thư mục ứng dụng</button>
+                          </div>
                           <div className="flex flex-wrap items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
                             <Volume2 className="w-4 h-4 text-blue-600 shrink-0" />
                             <input
@@ -7057,14 +7118,20 @@ useEffect(() => {
                               className="flex-1 min-w-[200px] px-2.5 py-1 bg-white border border-slate-200 rounded-lg outline-none"
                             />
                             <label className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg font-semibold cursor-pointer shrink-0">
-                              Hoặc tải file MP3 (&lt;750KB)
+                              Tải MP3 vào Google Drive (≤50 MB)
                               <input
                                 type="file"
-                                accept="audio/*,video/*"
+                                accept=".mp3,.m4a,.wav,.ogg,audio/*"
                                 className="hidden"
                                 onChange={e => e.target.files?.[0] && handleAttachAudioFileToQuestion(idx, e.target.files[0])}
                               />
                             </label>
+                            {listeningUploadState.idx === idx && listeningUploadState.busy && (
+                              <span className="text-blue-700 font-bold">Đang tải: {listeningUploadState.progress}%</span>
+                            )}
+                            {listeningUploadState.idx === idx && listeningUploadState.error && (
+                              <span className="text-red-700" title={listeningUploadState.error}>Lỗi tải file – thử lại</span>
+                            )}
                             {q.mediaUrl && (
                               <>
                                 <select
