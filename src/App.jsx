@@ -2537,72 +2537,111 @@ export default function App() {
     }));
   };
 
-  // V35: Giáo viên chỉ đăng nhập Google một lần trong phiên để xác minh
-  // quyền tải lên trên server. Không có hộp thoại mã quản trị trong trang sửa đề.
+  // V36: Kết nối bài nghe có hộp hướng dẫn rõ ràng thay vì alert/JSON thô.
   const [listeningUploadState, setListeningUploadState] = useState({ idx: -1, progress: 0, busy: false, error: '' });
   const [listeningGoogleIdentity, setListeningGoogleIdentity] = useState(null);
   const [listeningGoogleError, setListeningGoogleError] = useState('');
+  const [listeningDialogOpen, setListeningDialogOpen] = useState(false);
+  const [listeningCheckVersion, setListeningCheckVersion] = useState(0);
+  const [listeningConnectionStatus, setListeningConnectionStatus] = useState('idle');
   const googleSignInDiv = useRef(null);
 
+  // Chặn lỗi "Unexpected token ... is not valid JSON" khi Vercel trả trang HTML/404.
+  const readListeningJson = async (response) => {
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    const raw = await response.text();
+    if (!contentType.includes('application/json')) {
+      const likelyMissing = [404, 405].includes(response.status) || /^\s*</.test(raw) || /The page could not be found/i.test(raw);
+      throw new Error(likelyMissing
+        ? 'Website chưa nhận được API Listening. Hãy kiểm tra các tệp trong thư mục api/ ở gốc GitHub và mở đúng bản Vercel Preview. Chỉ thay App.jsx là chưa đủ.'
+        : `Máy chủ trả dữ liệu không đúng định dạng (HTTP ${response.status}). Hãy kiểm tra Vercel → Deployments → Functions/Logs.`);
+    }
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { throw new Error(`API Listening trả dữ liệu JSON không hợp lệ (HTTP ${response.status}). Kiểm tra Vercel Logs.`); }
+    if (!response.ok) throw new Error(data?.error || `API Listening gặp lỗi HTTP ${response.status}.`);
+    return data;
+  };
+
   useEffect(() => {
-    if (currentUser?.role === 'student' || !googleSignInDiv.current || listeningGoogleIdentity) return;
+    if (!listeningDialogOpen || listeningGoogleIdentity || currentUser?.role === 'student') return;
     let cancelled = false;
-    let timeoutId;
+    let pollTimer;
     const setup = async () => {
+      setListeningConnectionStatus('checking');
+      setListeningGoogleError('');
       try {
+        // Kiểm tra API trước, không gọi Google khi server chưa triển khai.
+        const resp = await fetch('/api/listening/config', {cache:'no-store'});
+        const cfg = await readListeningJson(resp);
+        if (!cfg.clientId) throw new Error('API Listening chưa trả GOOGLE_CLIENT_ID. Kiểm tra biến trên Vercel Preview.');
         if (!window.google?.accounts?.id) {
           await new Promise((resolve, reject) => {
             const existing = document.querySelector('script[data-edutest-google-identity]');
             if (existing && window.google?.accounts?.id) return resolve();
             if (existing) {
-              let count=0; const poll=() => {
+              let count=0;
+              const poll=() => {
                 if (window.google?.accounts?.id) resolve();
-                else if (++count>=40) reject(new Error('Không tải được Google Identity.'));
-                else timeoutId=setTimeout(poll,250);
-              }; poll(); return;
+                else if (++count>=40) reject(new Error('Google Sign-In chưa tải được. Kiểm tra mạng hoặc trình chặn quảng cáo.'));
+                else pollTimer=setTimeout(poll,250);
+              };
+              poll(); return;
             }
             const script=document.createElement('script');
             script.src='https://accounts.google.com/gsi/client';
             script.async=true; script.defer=true;
             script.dataset.edutestGoogleIdentity='1';
-            script.onload=resolve; script.onerror=()=>reject(new Error('Không tải được dịch vụ đăng nhập Google.'));
+            script.onload=resolve;
+            script.onerror=()=>reject(new Error('Không tải được Google Sign-In. Kiểm tra mạng hoặc trình chặn quảng cáo.'));
             document.head.appendChild(script);
           });
         }
-        const resp=await fetch('/api/listening/config');
-        const cfg=await resp.json();
-        if (!resp.ok) throw new Error(cfg.error || 'Chưa cấu hình Google');
         if (cancelled || !googleSignInDiv.current) return;
         window.google.accounts.id.initialize({client_id:cfg.clientId, callback:async response => {
           if (!response?.credential) return;
+          setListeningConnectionStatus('checking');
           try {
-            const verify=await fetch('/api/listening/me', {method:'POST', headers:{authorization:`Bearer ${response.credential}`}});
-            const info=await verify.json();
-            if (!verify.ok) throw new Error(info.error || 'Không được phép tải MP3');
+            const verify=await fetch('/api/listening/me', {method:'POST',headers:{authorization:`Bearer ${response.credential}`}});
+            const info=await readListeningJson(verify);
+            if (cancelled) return;
             setListeningGoogleIdentity({token:response.credential,email:info.email});
             setListeningGoogleError('');
-          } catch(error) {setListeningGoogleError(error.message);setListeningGoogleIdentity(null);}
+            setListeningConnectionStatus('connected');
+            setListeningDialogOpen(false);
+          } catch(error) {
+            if (!cancelled) { setListeningGoogleError(error.message);setListeningGoogleIdentity(null);setListeningConnectionStatus('error'); }
+          }
         }});
         googleSignInDiv.current.replaceChildren();
-        window.google.accounts.id.renderButton(googleSignInDiv.current, {theme:'outline',size:'medium',text:'signin_with',width:220});
-      } catch (error) {if (!cancelled) setListeningGoogleError(error.message);}
+        window.google.accounts.id.renderButton(googleSignInDiv.current, {theme:'outline',size:'large',text:'signin_with',width:280});
+        setListeningConnectionStatus('ready');
+      } catch(error) {
+        if (!cancelled) {setListeningGoogleError(error.message);setListeningConnectionStatus('error');}
+      }
     };
     setup();
-    return () => {cancelled=true;clearTimeout(timeoutId);};
-  }, [activeTab, currentUser?.role, listeningGoogleIdentity]);
+    return () => {cancelled=true;clearTimeout(pollTimer);};
+  }, [listeningDialogOpen, currentUser?.role, listeningGoogleIdentity, listeningCheckVersion]);
 
   const listeningTeacherRequest = async (path, payload) => {
-    if (!listeningGoogleIdentity?.token) throw new Error('Giáo viên cần xác minh Google một lần trước khi tải MP3.');
+    if (!listeningGoogleIdentity?.token) throw new Error('Hãy kết nối tài khoản Google trước khi tải bài nghe.');
     const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${listeningGoogleIdentity.token}`},body:JSON.stringify(payload || {})});
-    const data=await response.json().catch(()=>({}));
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
+    return await readListeningJson(response);
   };
   const handleAttachAudioFileToQuestion = async (idx, file) => {
     if (!file) return;
-    if (!/\.(mp3|wav|ogg|m4a)$/i.test(file.name)) { alert('Chỉ hỗ trợ MP3, WAV, OGG hoặc M4A.'); return; }
-    if (file.size > 50*1024*1024) { alert('Mỗi file tối đa 50 MB.'); return; }
-    if (!listeningGoogleIdentity?.token) { alert('Thầy/cô nhấn Đăng nhập Google một lần ở mục Âm thanh để xác minh quyền tải lên. Không cần mã quản trị.'); return; }
+    if (!/\.(mp3|wav|ogg|m4a)$/i.test(file.name)) {
+      setListeningGoogleError('Chỉ hỗ trợ MP3, WAV, OGG hoặc M4A.');setListeningDialogOpen(true);return;
+    }
+    if (file.size > 50*1024*1024) {
+      setListeningGoogleError('Mỗi file tối đa 50 MB.');setListeningDialogOpen(true);return;
+    }
+    if (!listeningGoogleIdentity?.token) {
+      setListeningDialogOpen(true);
+      setListeningGoogleError('Hãy nhấn Đăng nhập bằng Google trong hộp thoại, sau đó chọn lại file MP3.');
+      return;
+    }
     setListeningUploadState({idx,progress:0,busy:true,error:''});
     try {
       const begin=await listeningTeacherRequest('/api/listening/start',{name:file.name,size:file.size,mimeType:file.type});
@@ -2610,18 +2649,17 @@ export default function App() {
       while(offset<file.size) {
         const slice=file.slice(offset,Math.min(file.size,offset+begin.chunkSize));
         const response=await fetch('/api/listening/chunk',{method:'PUT',headers:{authorization:`Bearer ${listeningGoogleIdentity.token}`,'x-edutest-upload-session':begin.session,'x-edutest-offset':String(offset),'content-type':'application/octet-stream'},body:slice});
-        const data=await response.json().catch(()=>({}));
-        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        const data=await readListeningJson(response);
         offset+=slice.size; completed=data.done?data:null;
         setListeningUploadState({idx,progress:Math.min(100,Math.round(offset*100/file.size)),busy:true,error:''});
       }
-      if (!completed?.mediaUrl) throw new Error('Drive chưa xác nhận hoàn tất file.');
+      if (!completed?.mediaUrl) throw new Error('Google Drive chưa xác nhận hoàn tất file.');
       setQuestions(prev=>prev.map((q,i)=>i===idx?{...q,mediaUrl:completed.mediaUrl}:q));
       setListeningUploadState({idx,progress:100,busy:false,error:''});
-      alert('Tải MP3 thành công. Hãy lưu đề để cập nhật bài nghe.');
+      // Trạng thái thành công ngay cạnh câu; không dùng alert trình duyệt.
     } catch(error) {
       setListeningUploadState({idx,progress:0,busy:false,error:error.message});
-      alert(`Không tải được MP3: ${error.message}`);
+      if (/hết hạn|401|xác thực/i.test(error.message)) {setListeningGoogleIdentity(null);setListeningGoogleError(error.message);setListeningDialogOpen(true);}
     }
   };
 
@@ -3790,6 +3828,33 @@ useEffect(() => {
     return (
       <div className="min-h-screen bg-gradient-to-b from-[#F4F8FF] via-[#EEF5FF] to-[#E6F0FE] flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
         <DashboardWaveBackdrop />
+      {/* V36: Hướng dẫn kết nối MP3 ngay giữa màn hình, không dùng alert. */}
+      {listeningDialogOpen && currentUser?.role !== 'student' && (
+        <div className="fixed inset-0 z-[300] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4" role="presentation">
+          <section role="dialog" aria-modal="true" aria-labelledby="listening-dialog-title" className="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden border border-blue-100">
+            <div className="bg-blue-700 text-white px-5 py-4 flex justify-between items-center gap-3">
+              <div className="flex gap-2 items-center"><Volume2 className="w-6 h-6"/><h2 id="listening-dialog-title" className="text-lg font-extrabold">Kết nối bài nghe MP3</h2></div>
+              <button type="button" aria-label="Đóng hướng dẫn" onClick={() => setListeningDialogOpen(false)} className="p-2 rounded-lg hover:bg-blue-600"><X className="w-5 h-5"/></button>
+            </div>
+            <div className="p-5 sm:p-6 space-y-4 text-sm text-slate-700">
+              <p>Để tải file lên kho Google Drive của EduTest AI, thầy/cô chỉ cần <strong>đăng nhập bằng Google một lần</strong>. Không cần nhập mã quản trị.</p>
+              <div className="bg-blue-50 rounded-xl p-3 space-y-1">
+                <p><strong>Bước 1:</strong> Nhấn nút đăng nhập Google bên dưới.</p>
+                <p><strong>Bước 2:</strong> Chọn tài khoản giáo viên được cấp quyền.</p>
+                <p><strong>Bước 3:</strong> Trở lại câu hỏi và nhấn <strong>Tải MP3</strong>.</p>
+              </div>
+              {listeningConnectionStatus === 'checking' && <p className="flex items-center gap-2 text-blue-700 font-semibold"><RefreshCw className="w-4 h-4 animate-spin"/> Đang kiểm tra kết nối máy chủ...</p>}
+              <div ref={googleSignInDiv} className="min-h-[42px] flex justify-center" />
+              {listeningGoogleError && <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800"><p className="font-bold mb-1">Chưa kết nối được</p><p className="break-words">{listeningGoogleError}</p></div>}
+              {window.location.hostname === 'edutest-ai-one.vercel.app' && <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-amber-900"><strong>Chú ý:</strong> Thầy/cô đang ở tên miền Production. Nếu API và biến Google mới được cài tại Preview, cần mở URL Preview của nhánh <code>edutest-v16</code> để thử.</div>}
+              <div className="flex flex-wrap gap-2 justify-end">
+                <button type="button" onClick={() => setListeningDialogOpen(false)} className="border border-slate-300 rounded-xl px-4 py-2 font-semibold">Đóng</button>
+                <button type="button" onClick={() => {setListeningGoogleIdentity(null);setListeningCheckVersion(n => n + 1);}} className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-4 py-2 font-bold">Thử lại kết nối</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
         <div className="relative z-10 max-w-[530px] w-full bg-white rounded-[34px] shadow-[0_24px_70px_-10px_rgba(37,117,252,0.22),0_0_40px_rgba(96,165,250,0.2)] ring-2 ring-white/95 overflow-hidden">
           <LoginHeaderBanner />
 
@@ -7119,11 +7184,11 @@ useEffect(() => {
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-semibold text-slate-600">Âm thanh bài nghe:</span>
                             {listeningGoogleIdentity ? (
-                              <span className="text-green-700 font-semibold">✓ Đã xác minh tài khoản tải lên: {listeningGoogleIdentity.email}</span>
+                              <span className="text-green-700 font-semibold">✓ Đã kết nối Google: {listeningGoogleIdentity.email}</span>
                             ) : (
-                              <><span className="text-slate-600">{idx === 0 ? 'Xác minh Google một lần, không cần mã quản trị:' : 'Dùng tài khoản Google đã xác minh ở câu đầu tiên.'}</span>{idx === 0 && <div ref={googleSignInDiv} />}</>
+                              <button type="button" onClick={() => setListeningDialogOpen(true)} className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 font-bold shadow-sm">Kết nối Google để tải MP3</button>
                             )}
-                            {listeningGoogleError && <span className="text-red-700">{listeningGoogleError}</span>}
+                            <span className="text-slate-500">Kết nối một lần, không cần nhập mã quản trị.</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
                             <Volume2 className="w-4 h-4 text-blue-600 shrink-0" />
