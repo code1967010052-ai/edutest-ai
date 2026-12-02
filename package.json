@@ -10,7 +10,7 @@
   },
  "dependencies": {
   "firebase": "^11.0.0",
-  "firebase-admin": "^14.5.1",
+  "firebase-admin": "13.4.0",
   "lucide-react": "^0.454.0",
   "mammoth": "^1.8.0",
   "react": "^18.3.1",
