@@ -3631,7 +3631,7 @@ export default function App() {
     mode === 'after_submit' || (mode === 'after_all' && allAssignedStudentsSubmitted(assignment));
 
   const copyShareUrl = (code) => {
-    const url = `${window.location.origin}/?exam=${code}`;
+    const url = `https://edutest-ai-one.vercel.app/?exam=${code}`;
     navigator.clipboard?.writeText(url);
     setCopiedLinkMsg(code);
     setTimeout(() => setCopiedLinkMsg(''), 2500);
@@ -7610,7 +7610,7 @@ useEffect(() => {
                     <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl space-y-3">
                       <div className="text-sm font-bold text-blue-950">{justPublishedAssignment.examTitle}</div>
                       <div className="p-3 bg-white border border-blue-200 rounded-xl font-mono text-sm text-blue-700 break-all select-all">
-                        {`${window.location.origin}/?exam=${justPublishedAssignment.shareCode}`}
+                        {`https://edutest-ai-one.vercel.app/?exam=${justPublishedAssignment.shareCode}`}
                       </div>
                       <div className="flex flex-wrap justify-center gap-2.5">
                         <button
@@ -8247,7 +8247,7 @@ useEffect(() => {
               const matchStatus = subStatusFilter === 'all' || s.status === subStatusFilter;
               return matchQ && matchStatus;
             });
-            const shareUrl = `${window.location.origin}/?exam=${activeAssignment.shareCode || activeAssignment.id}`;
+            const shareUrl = `https://edutest-ai-one.vercel.app/?exam=${activeAssignment.shareCode || activeAssignment.id}`;
 
             // Danh sách học sinh đang làm / chưa nộp thuộc đợt giao này
             const expectedRoster = activeAssignment.targetType === 'class' && activeAssignment.classId !== 'all_students'
