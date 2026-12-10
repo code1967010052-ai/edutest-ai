@@ -18,6 +18,7 @@ export const db = getFirestore(app);
 export const appId = "edutest-ai-ca2d3";
 
 export const ensureAuth = async () => {
+  if (typeof auth.authStateReady === "function") await auth.authStateReady();
   if (!auth.currentUser) {
     await signInAnonymously(auth);
   }

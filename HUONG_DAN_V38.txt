@@ -1,0 +1,85 @@
+EDUTEST AI v38 - THỬ NGHIỆM TẢI MP3 DÀNH CHO GIÁO VIÊN
+Ngày tạo: 02/12/2026
+
+QUAN TRỌNG: Đây là BẢN PILOT, KHÔNG PHẢI PHIÊN BẢN BẢO MẬT SẴN SÀNG ĐỂ TRIỂN KHAI CÔNG KHAI.
+Bộ đăng nhập giáo viên hiện hành của EduTest AI dựa vào dữ liệu Firestore và mã băm SHA-256 trên trình duyệt.
+Nếu Firestore cho phép người dùng ẩn danh đọc/ghi hồ sơ giáo viên, việc ràng buộc vai trò từ hồ sơ đó vẫn có thể bị làm giả.
+Cần chuyển hẳn đăng nhập giáo viên sang Firebase Auth + bảo vệ hồ sơ giáo viên bằng Firestore Security Rules
+trước khi cho mọi giáo viên ngoài nhóm thử nghiệm tự do tải lên. Không coi email xác minh là bằng chứng vai trò giáo viên.
+
+1. TỆP CẦN ĐƯA LÊN GITHUB (CHỌN NHÁNH THỬ NGHIỆM edutest-v16, KHÔNG TẢI LÊN main)
+   - src/App.jsx: thay thế toàn bộ, KHÔNG chỉ dán một phần.
+   - src/firebase.js: thay thế (bổ sung authStateReady để không phá phiên Firebase đã đăng nhập).
+   - api/: thay thế hoặc hợp nhất ĐẦY ĐỦ các tệp cùng tên ở thư mục gốc repo.
+   - package.json: thay thế hoặc thêm dependency "firebase-admin": "^13.4.0".
+   - Giữ nguyên các tệp khác, đặc biệt src/components/EduTestVisuals.jsx.
+   - Vercel Preview cần build lại sau khi cập nhật và sau khi chỉnh biến môi trường.
+
+2. FIREBASE CONSOLE
+   - Firebase Console -> dự án edutest-ai-ca2d3 -> Authentication -> Sign-in method.
+   - BẬT Email/Password. Không tắt Anonymous (ứng dụng còn dùng phiên ẩn danh cho dữ liệu cũ).
+   - Firebase Console -> Project settings -> Service accounts -> Generate new private key.
+   - Tệp JSON service account cực kỳ nhạy cảm; KHÔNG đưa GitHub, không gửi chat, không gửi ảnh.
+   - Dán TOÀN BỘ JSON vào Vercel -> Project -> Settings -> Environment Variables,
+     key FIREBASE_SERVICE_ACCOUNT_JSON, Type Secret, chọn Preview.
+   - Tài khoản dịch vụ này có quyền đọc/ghi Firestore; giới hạn quyền IAM, xoay khóa nếu lộ.
+
+3. VERCEL - ENVIRONMENT VARIABLES CHO PREVIEW
+   Bắt buộc: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN,
+     GOOGLE_DRIVE_FOLDER_ID, FIREBASE_SERVICE_ACCOUNT_JSON.
+   Thiết lập một lần cho CHỦ hệ thống: LISTENING_ADMIN_KEY (chuỗi >=24 ký tự ngẫu nhiên).
+   Tùy chọn: LISTENING_DAILY_FILES_PER_TEACHER=3, LISTENING_DAILY_FILES_GLOBAL=30.
+   Không cần biến LISTENING_TEACHER_EMAILS nữa: bản v38 không tra danh sách Gmail thủ công.
+   Không thêm tiền tố VITE_ cho secrets.
+
+4. KẾT NỐI DRIVE CỦA CHỦ HỆ THỐNG (CHỈ MỘT LẦN, KHÁC VỚI GIÁO VIÊN)
+   Nếu thiếu GOOGLE_REFRESH_TOKEN thì hệ thống CHƯA kết nối Drive, dù /api/listening/config đã trả JSON.
+   Trên Preview, truy cập https://<preview-domain>/api/google/setup.
+   Đăng nhập Drive bằng Gmail của chủ kho; nhập LISTENING_ADMIN_KEY tại trang thiết lập chỉ chủ hệ thống.
+   Nhấn "Kết nối Drive" -> Google OAuth (thêm callback Preview chính xác vào Authorized redirect URIs).
+   Lấy GOOGLE_REFRESH_TOKEN từ trang trả về, chỉ nhập trong Vercel Preview, rồi redeploy.
+   Nhấn "Tạo thư mục ứng dụng" trong trang thiết lập, sử dụng ID mới cho GOOGLE_DRIVE_FOLDER_ID.
+   THƯ MỤC EduTest-AI-Listening tạo thủ công trước đó KHÔNG tự động cấp quyền cho scope drive.file.
+   Không chia sẻ công khai thư mục. Trong Google OAuth Testing, refresh token có thể hết hạn sau 7 ngày.
+   Chỉ kết nối khi bản thử nghiệm đã được kiểm tra và bạn tin tưởng mã API.
+
+5. QUY TRÌNH GIÁO VIÊN THỬ
+   (a) Đăng nhập tài khoản giáo viên EduTest AI như bình thường.
+   (b) Ở trang chỉnh đề, bấm "Kích hoạt tải MP3" trong lần đầu.
+   (c) Nhập email hợp lệ + mật khẩu (khuyên dùng cùng mật khẩu đăng nhập EduTest, >=8 ký tự).
+   (d) Kiểm tra thư xác minh email của Firebase, xác minh rồi nhấn "Kiểm tra đã xác minh".
+   (e) Từ lần sau giáo viên đăng nhập EduTest bằng tên tài khoản/mật khẩu cũ;
+       App cố đăng nhập Firebase Auth bằng chính mật khẩu đó; nếu không trùng phải kích hoạt/đăng nhập lại.
+   (f) Chọn MP3, xem phần trăm tải, lưu đề. Học sinh mở đề để nghe.
+   - Không nhập mã quản trị mỗi lần và không cần nhấn "Đăng nhập Google" riêng.
+   - Bản PILOT giới hạn 3 file/giáo viên/ngày, 30 file trên hệ thống/ngày (có thể chỉnh env).
+   - Tối đa 50 MB/file; hỗ trợ mp3,m4a,wav,ogg; tải theo khối ~1 MiB.
+   - Thư mục Drive phải do API tạo, không phải thư mục tạo thủ công khi dùng scope drive.file.
+
+6. ĐÁNH GIÁ VỚI 2-3 GIÁO VIÊN
+   - Giáo viên mới: kích hoạt email, tải MP3 2MB và 5MB, phát bằng điện thoại.
+   - Giáo viên cũ: đăng nhập lại và thử chọn MP3 mà không phải nhấn Google lần hai.
+   - Học sinh: nghe đủ lượt, điều hướng, nộp bài, xem kết quả.
+   - Học sinh không thể tải MP3; phiên ẩn danh bị API từ chối.
+   - Thử MP3 khác loại và tải vượt giới hạn: phải báo lỗi bằng tiếng Việt.
+   - Kiểm tra Drive có đúng tên tệp và đề hiển thị URL dạng /api/listening/audio?id=...
+   - Đảm bảo thử trên Preview và giữ dữ liệu thực tế trên main không bị ảnh hưởng.
+
+7. GIỚI HẠN CÒN LẠI / CHƯA KIỂM THỬ ĐƯỢC
+   - Chưa chạy thử thực tế với Firebase, Google Drive, OAuth và Vercel dự án của thầy.
+   - Chưa kiểm thử end-to-end việc xác thực/đăng ký bằng Email/Password.
+   - Phần xác thực danh tính Firebase đã xác minh ở SERVER, nhưng liên kết danh tính với hồ sơ giáo viên
+     hiện phụ thuộc quyền Firestore cũ. PHẢI khóa quyền ghi hồ sơ và thay đăng nhập cũ trước khi mở rộng.
+   - Audio endpoint vẫn phát bằng URL có mã tệp khó đoán, chưa kiểm soát chi tiết học sinh được giao đề.
+   - Drive 5 TB có dung lượng lớn nhưng Drive API/phát đồng thời có quota riêng, chưa phải CDN âm thanh.
+   - Nếu muốn triển khai chính thức cho toàn bộ giáo viên, cần hoàn tất migration Firebase Auth, Firestore rules,
+     kiểm soát tải xuống, chống lạm dụng, logging và chính sách lưu/xóa MP3.
+
+8. XỬ LÝ LỖI
+   - 503 FIREBASE_SERVICE_ACCOUNT_JSON: chưa cấu hình Firebase Admin service account đúng Vercel Preview.
+   - 403 email chưa xác minh: kiểm tra inbox/spam, nhấn link xác minh rồi tải lại.
+   - 403 chưa liên kết: đăng nhập đúng giáo viên, kích hoạt và lưu liên kết UID/email lên Firestore.
+   - 503 GOOGLE_REFRESH_TOKEN: chủ Drive chưa làm bước kết nối OAuth một lần.
+   - 403 Drive thư mục: dùng trang setup để tạo folder bằng ứng dụng (scope drive.file).
+   - Lỗi Google 400 origin_mismatch: JavaScript origin/callback phải đúng origin ở Google Cloud.
+   - Nếu build đỏ: kiểm tra Vercel Logs, src/App.jsx đã dán đủ, package.json có firebase-admin.
