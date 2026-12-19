@@ -6651,7 +6651,40 @@ useEffect(() => {
                             acceptImportedFile(e.dataTransfer.files?.[0]);
                             if (importFileRef.current) importFileRef.current.value = '';
                           }}
-                          {createMode === 'primary' && (
+                          className={`border-2 border-dashed rounded-2xl px-5 py-7 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
+                          role="region"
+                          aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
+                        >
+                          <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mx-auto">
+                            <FileUp className="w-8 h-8" />
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900">
+                              Kéo thả hoặc tải lên tệp Word (.docx), PDF, Ảnh chụp đề thi
+                            </p>
+                            <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
+                              AI tự động giữ nguyên gạch chân phát âm, nhận diện câu trắc nghiệm, sửa lỗi sai, điền từ và câu tự luận.
+                            </p>
+                          </div>
+                          <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-blue-300 text-blue-700 font-bold text-sm rounded-xl cursor-pointer hover:bg-blue-50 shadow-sm transition">
+                            <Upload className="w-4 h-4" />
+                            <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh từ máy...'}</span>
+                            <input
+                              ref={importFileRef}
+                              type="file"
+                              accept=".docx,.pdf,.txt,image/*"
+                              className="hidden"
+                              onChange={e => acceptImportedFile(e.target.files?.[0])}
+                            />
+                          </label>
+                          <p className="text-[11px] text-slate-500">Thả tệp từ Explorer trực tiếp vào vùng nét đứt, hoặc nhấn nút Chọn tệp. Mỗi lần chọn 1 tệp.</p>
+                          {uploadedFile && (
+                            <div className="text-xs text-emerald-700 font-bold">
+                              ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
+                            </div>
+                          )}
+                        </div>
+{createMode === 'primary' && (
   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
     <div>
       <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
@@ -6763,7 +6796,7 @@ useEffect(() => {
         }}
         className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
       >
-        Tách riêng Audio Script &amp; Answer Key
+        Tách riêng Audio Script & Answer Key
       </button>
     </div>
 
@@ -6782,40 +6815,6 @@ useEffect(() => {
     )}
   </div>
 )}
-                          className={`border-2 border-dashed rounded-2xl px-5 py-7 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
-                          role="region"
-                          aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
-                        >
-                          <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mx-auto">
-                            <FileUp className="w-8 h-8" />
-                          </div>
-                          <div>
-                            <p className="text-base font-bold text-slate-900">
-                              Kéo thả hoặc tải lên tệp Word (.docx), PDF, Ảnh chụp đề thi
-                            </p>
-                            <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
-                              AI tự động giữ nguyên gạch chân phát âm, nhận diện câu trắc nghiệm, sửa lỗi sai, điền từ và câu tự luận.
-                            </p>
-                          </div>
-                          <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-blue-300 text-blue-700 font-bold text-sm rounded-xl cursor-pointer hover:bg-blue-50 shadow-sm transition">
-                            <Upload className="w-4 h-4" />
-                            <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh từ máy...'}</span>
-                            <input
-                              ref={importFileRef}
-                              type="file"
-                              accept=".docx,.pdf,.txt,image/*"
-                              className="hidden"
-                              onChange={e => acceptImportedFile(e.target.files?.[0])}
-                            />
-                          </label>
-                          <p className="text-[11px] text-slate-500">Thả tệp từ Explorer trực tiếp vào vùng nét đứt, hoặc nhấn nút Chọn tệp. Mỗi lần chọn 1 tệp.</p>
-                          {uploadedFile && (
-                            <div className="text-xs text-emerald-700 font-bold">
-                              ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
-                            </div>
-                          )}
-                        </div>
-
                         {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
                           <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
                         )}
