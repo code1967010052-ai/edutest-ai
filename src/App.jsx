@@ -587,6 +587,8 @@ function eduSplitPrimaryExamText(rawText, autoSplit = true) {
 
 function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options = {}) {
   const keepExample = options.keepExample !== false;
+  const includeExampleItems = Boolean(options.includeExampleItems);
+  const maxPlaysVal = Number(options.maxPlays) || 0;
   const rawPts = Number(options.pointsPerQuestion);
   const defaultPts = Number.isFinite(rawPts) && rawPts > 0
     ? Number(rawPts.toFixed(2))
@@ -773,7 +775,37 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
       lastQuestion = null;
       if (keepExample) {
         ensureGroup('Hướng dẫn & Example mẫu');
-        currentGroupStemLines.push(line);
+        if (includeExampleItems) {
+          const exItem = {
+            id: `pri_ex_${stamp}_${questions.length + 1}_${Math.random().toString(36).slice(2, 6)}`,
+            questionRef: 'Example',
+            isExample: true,
+            isListening: /LISTENING|NGHE/i.test(`${currentPart} ${currentTask}`),
+            type: 'short',
+            prompt: line,
+            passage: '',
+            imageUrl: '',
+            mediaUrl: '',
+            maxPlays: 0,
+            prefixText: '',
+            options: [],
+            optionImages: [],
+            answer: '',
+            acceptedAnswers: [],
+            statements: [],
+            groupId: currentGroupId,
+            groupTitle: currentGroupTitle,
+            groupStem: currentGroupStemLines.join('\n'),
+            correctionText: '',
+            explanation: '',
+            explanationImageUrl: '',
+            points: 0,
+          };
+          questions.push(exItem);
+          lastQuestion = exItem;
+        } else {
+          currentGroupStemLines.push(line);
+        }
         lastWasKeptExample = true;
         skippingExampleContinuation = false;
       } else {
@@ -787,7 +819,11 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
       continue;
     }
     if (lastWasKeptExample && /^[A-Da-d][.)]\s+/.test(line)) {
-      currentGroupStemLines.push(line);
+      if (includeExampleItems && lastQuestion?.isExample) {
+        lastQuestion.prompt = `${lastQuestion.prompt}\n${line}`.trim();
+      } else {
+        currentGroupStemLines.push(line);
+      }
       continue;
     }
     skippingExampleContinuation = false;
@@ -802,19 +838,23 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
       const qPts = detectSectionPoints(rest) ?? currentSectionPts ?? defaultPts;
       const promptText = inlineChoice ? (inlineChoice.prefix || `Câu ${n}`) : rest;
       const opts = inlineChoice ? inlineChoice.options : (inferredType === 'mcq' ? ['', '', '', ''] : []);
+      const isListeningQ = /LISTENING|NGHE/i.test(`${currentPart} ${currentTask}`);
       const q = {
         id: `pri_${stamp}_${questions.length + 1}_${Math.random().toString(36).slice(2, 6)}`,
         questionRef: String(n),
+        isExample: false,
+        isListening: isListeningQ,
         type: inferredType,
         prompt: inferredType === 'true_false' ? '' : promptText,
         passage: '',
         imageUrl: '',
         mediaUrl: '',
-        maxPlays: 0,
+        maxPlays: isListeningQ ? maxPlaysVal : 0,
         prefixText: '',
         options: opts,
         optionImages: opts.map(() => ''),
         answer: '',
+        acceptedAnswers: [],
         statements: inferredType === 'true_false'
           ? [{ id: `tf_pri_${stamp}_${questions.length + 1}`, text: promptText, answer: 'T', imageUrl: '' }]
           : [],
@@ -887,6 +927,9 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
       const item = eduQuestionFromPlainText(chunk, idx);
       item.id = `pri_plain_${stamp}_${idx + 1}`;
       item.questionRef = String(idx + 1);
+      item.isExample = false;
+      item.isListening = false;
+      item.acceptedAnswers = [];
       item.points = defaultPts;
       questions.push(item);
     });
@@ -897,6 +940,8 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
     questions.push({
       id: `pri_ex_${stamp}_1`,
       questionRef: '1',
+      isExample: false,
+      isListening: false,
       type: 'mcq',
       prompt: '',
       passage: '',
@@ -907,6 +952,7 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
       options: ['', '', '', ''],
       optionImages: ['', '', '', ''],
       answer: '0',
+      acceptedAnswers: [],
       statements: [],
       groupId: currentGroupId,
       groupTitle: currentGroupTitle || 'Phần 1',
@@ -923,6 +969,7 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
   if (answerEntries.length > 0 && questions.length > 0) {
     const queue = [...answerEntries];
     for (const q of questions) {
+      if (q.isExample) continue;
       const qNum = Number(q.questionRef);
       if (!Number.isFinite(qNum)) continue;
       const hitIdx = queue.findIndex((entry) => entry.num === qNum);
@@ -947,7 +994,9 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
           matchedAnswers += 1;
         }
       } else {
-        q.answer = ans;
+        const parts = ans.split(/\s*\|\s*/).map((s) => clean(s)).filter(Boolean);
+        q.answer = parts[0] || ans;
+        q.acceptedAnswers = parts.slice(1);
         matchedAnswers += 1;
       }
     }
@@ -959,6 +1008,96 @@ function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options =
     matchedAnswers,
     totalParsedAnswers: answerEntries.length,
     exampleCount,
+  };
+}
+
+function eduFormatPrimaryClock(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function eduGradePrimaryPreview(items = [], answersMap = {}, scoreOverrides = {}, defaultPoints = 0.25) {
+  const safeDefault = Number.isFinite(Number(defaultPoints)) && Number(defaultPoints) > 0
+    ? Number(Number(defaultPoints).toFixed(2))
+    : 0.25;
+  const gradedItems = (items || []).filter((q) => !q.isExample);
+  const details = [];
+  let answeredCount = 0;
+  let correctCount = 0;
+
+  for (const q of gradedItems) {
+    const rawPts = Number(q.points);
+    const maxPts = Number.isFinite(rawPts) && rawPts >= 0 ? Number(rawPts.toFixed(2)) : safeDefault;
+    const rawAns = answersMap[q.id];
+    const hasAnswer = q.type === 'true_false'
+      ? (rawAns === 'T' || rawAns === 'F')
+      : String(rawAns ?? '').trim() !== '';
+    if (hasAnswer) answeredCount += 1;
+
+    let isCorrect = false;
+    let autoEarned = 0;
+
+    if (q.type === 'mcq') {
+      const variants = [
+        String(q.answer ?? '').trim(),
+        ...(Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []),
+      ].filter((v) => v !== '').map((v) => {
+        const upper = String(v).trim().toUpperCase();
+        if (/^[A-D]$/.test(upper)) return String(upper.charCodeAt(0) - 65);
+        return String(v).trim();
+      });
+      if (hasAnswer && variants.includes(String(rawAns).trim())) {
+        isCorrect = true;
+        autoEarned = maxPts;
+      }
+    } else if (q.type === 'true_false') {
+      const expected = String(q.statements?.[0]?.answer || q.answer || '').trim().toUpperCase();
+      if (hasAnswer && expected && String(rawAns).trim().toUpperCase() === expected) {
+        isCorrect = true;
+        autoEarned = maxPts;
+      }
+    } else {
+      const validList = [
+        ...String(q.answer || '').split('|'),
+        ...(Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []),
+      ].map((v) => normalizeAnswer(v)).filter(Boolean);
+      if (hasAnswer && validList.length > 0 && validList.includes(normalizeAnswer(rawAns))) {
+        isCorrect = true;
+        autoEarned = maxPts;
+      }
+    }
+
+    const overrideVal = scoreOverrides[q.id];
+    const hasOverride = overrideVal !== undefined && overrideVal !== '' && Number.isFinite(Number(overrideVal));
+    const earned = hasOverride
+      ? Number(Math.max(0, Number(overrideVal)).toFixed(2))
+      : Number(autoEarned.toFixed(2));
+    if (earned > 0 && (isCorrect || hasOverride)) correctCount += 1;
+
+    details.push({
+      id: q.id,
+      maxPts,
+      autoEarned: Number(autoEarned.toFixed(2)),
+      earned,
+      isCorrect,
+      hasAnswer,
+      hasOverride,
+    });
+  }
+
+  const totalEarned = Number(details.reduce((s, d) => s + d.earned, 0).toFixed(2));
+  const totalMax = Number(details.reduce((s, d) => s + d.maxPts, 0).toFixed(2));
+
+  return {
+    totalEarned,
+    totalMax,
+    gradedCount: gradedItems.length,
+    answeredCount,
+    correctCount,
+    details,
+    detailMap: Object.fromEntries(details.map((d) => [d.id, d])),
   };
 }
 
@@ -1936,9 +2075,50 @@ export default function App() {
   const [primaryAutoSplitKey, setPrimaryAutoSplitKey] = useState(true);
   const [primaryKeepExample, setPrimaryKeepExample] = useState(true);
   const [primaryPointsPerQuestion, setPrimaryPointsPerQuestion] = useState(0.25);
+  const [primaryMaxPlays, setPrimaryMaxPlays] = useState(2);
+  const [primaryAudioUrl, setPrimaryAudioUrl] = useState('');
+  const [primaryAudioName, setPrimaryAudioName] = useState('');
   const [primaryRawText, setPrimaryRawText] = useState('');
   const [primaryAnswerKeyRaw, setPrimaryAnswerKeyRaw] = useState('');
   const [primarySplitStatus, setPrimarySplitStatus] = useState('');
+  const [primaryDetectedTitle, setPrimaryDetectedTitle] = useState('');
+  const [primaryFileDragActive, setPrimaryFileDragActive] = useState(false);
+  const [primaryFileBusy, setPrimaryFileBusy] = useState(false);
+  const [primaryUploadedFileName, setPrimaryUploadedFileName] = useState('');
+  const [primaryAttachments, setPrimaryAttachments] = useState([]);
+  const [primaryDraftQuestions, setPrimaryDraftQuestions] = useState([]);
+  const [primaryVariantInputs, setPrimaryVariantInputs] = useState({});
+  const [primaryResultViewMode, setPrimaryResultViewMode] = useState('with_answers'); // 'score_only' | 'with_answers'
+  const [primaryPreviewOpen, setPrimaryPreviewOpen] = useState(false);
+  const [primaryPreviewTimeLeft, setPrimaryPreviewTimeLeft] = useState(0);
+  const [primaryPreviewAnswers, setPrimaryPreviewAnswers] = useState({});
+  const [primaryPreviewFlagged, setPrimaryPreviewFlagged] = useState({});
+  const [primaryPreviewPlayCounts, setPrimaryPreviewPlayCounts] = useState({});
+  const [primaryPreviewAudioActive, setPrimaryPreviewAudioActive] = useState({});
+  const [primaryPreviewPlayingKey, setPrimaryPreviewPlayingKey] = useState('');
+  const [primaryPreviewSubmitted, setPrimaryPreviewSubmitted] = useState(false);
+  const [primaryPreviewConfirmOpen, setPrimaryPreviewConfirmOpen] = useState(false);
+  const [primaryPreviewScoreOverrides, setPrimaryPreviewScoreOverrides] = useState({});
+  const [primaryPreviewTeacherEditMode, setPrimaryPreviewTeacherEditMode] = useState(false);
+  const primaryPreviewAudioRefs = useRef({});
+  const primaryFileInputRef = useRef(null);
+  const primaryImageInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!primaryPreviewOpen || primaryPreviewSubmitted) return undefined;
+    const timer = setInterval(() => {
+      setPrimaryPreviewTimeLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          setPrimaryPreviewConfirmOpen(false);
+          setPrimaryPreviewSubmitted(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [primaryPreviewOpen, primaryPreviewSubmitted]);
   const importFileRef = useRef(null);
   const acceptImportedFile = (file) => {
     if (!file) return;
@@ -3535,50 +3715,276 @@ export default function App() {
     setAiErrorMsg('');
   };
 
-  const handleSplitPrimaryExam = () => {
-    const raw = String(primaryRawText || '');
-    if (!raw.trim()) {
-      setPrimarySplitStatus('Vui lòng dán nội dung đề trước khi tách.');
-      return;
-    }
-    if (!primaryAutoSplitKey) {
-      setPrimarySplitStatus('Đang tắt tùy chọn "Tự tách ANSWER KEY & Audio Script" — giữ nguyên toàn bộ nội dung đề.');
-      return;
-    }
-    const { studentText, teacherKeyRaw, didSplit } = eduSplitPrimaryExamText(raw, true);
-    if (didSplit) {
-      setPrimaryRawText(studentText);
-      setPrimaryAnswerKeyRaw(teacherKeyRaw);
-      setPrimarySplitStatus('Đã tách riêng phần đề học sinh và chuyển ANSWER KEY / Audio Script vào khung ẩn bên dưới.');
-    } else {
-      setPrimarySplitStatus('Không tìm thấy mục ANSWER KEY / ĐÁP ÁN / AUDIO SCRIPT / TAPE SCRIPT trong phần đề hiện tại.');
-    }
-  };
-
-  const handleSyncPrimaryToEditor = () => {
-    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
-    const durationVal = Number(primaryDurationMin) || 35;
+  const buildPrimaryDraftFromSource = (sourceText, existingKeyRaw = '') => {
     const rawPts = Number(primaryPointsPerQuestion);
     const pointStep = Number.isFinite(rawPts) && rawPts > 0 ? Number(rawPts.toFixed(2)) : 0.25;
-
-    let studentText = String(primaryRawText || '').trim();
-    let finalKeyRaw = String(primaryAnswerKeyRaw || '').trim();
+    let studentText = String(sourceText || '').trim();
+    let finalKeyRaw = String(existingKeyRaw || '').trim();
+    let didSplit = false;
 
     if (primaryAutoSplitKey && studentText) {
       const splitRes = eduSplitPrimaryExamText(studentText, true);
       if (splitRes.didSplit) {
         studentText = splitRes.studentText;
         finalKeyRaw = splitRes.teacherKeyRaw || finalKeyRaw;
-        setPrimaryRawText(studentText);
-        setPrimaryAnswerKeyRaw(finalKeyRaw);
+        didSplit = true;
       }
     }
 
     const parsed = eduParsePrimaryExamQuestions(studentText, finalKeyRaw, {
       keepExample: primaryKeepExample,
+      includeExampleItems: true,
       pointsPerQuestion: pointStep,
+      maxPlays: Number(primaryMaxPlays) || 0,
     });
 
+    return { studentText, finalKeyRaw, didSplit, parsed, pointStep };
+  };
+
+  const handleSplitPrimaryExam = () => {
+    const raw = String(primaryRawText || '');
+    if (!raw.trim()) {
+      setPrimarySplitStatus('Vui lòng dán nội dung đề hoặc tải file (.docx, .pdf, .txt) trước khi tách.');
+      return;
+    }
+    const { studentText, finalKeyRaw, didSplit, parsed } = buildPrimaryDraftFromSource(raw, primaryAnswerKeyRaw);
+    if (primaryAutoSplitKey && didSplit) {
+      setPrimaryRawText(studentText);
+      setPrimaryAnswerKeyRaw(finalKeyRaw);
+    }
+    if (parsed.detectedTitle) setPrimaryDetectedTitle(parsed.detectedTitle);
+    setPrimaryDraftQuestions(parsed.questions);
+    setPrimaryPreviewScoreOverrides({});
+
+    const gradedCnt = parsed.questions.filter((q) => !q.isExample).length;
+    const exCnt = parsed.questions.filter((q) => q.isExample).length;
+    if (!primaryAutoSplitKey) {
+      setPrimarySplitStatus(`Đang tắt tự tách key — đã phân tích ${gradedCnt} câu tính điểm${exCnt ? ` và ${exCnt} câu Example (0đ)` : ''} để thầy/cô chỉnh sửa bên dưới.`);
+    } else if (didSplit) {
+      setPrimarySplitStatus(`Đã tách riêng phần đề học sinh (${gradedCnt} câu tính điểm${exCnt ? `, ${exCnt} Example mẫu 0đ` : ''}, ghép ${parsed.matchedAnswers} đáp án) và chuyển ANSWER KEY / Audio Script vào khung ẩn.`);
+    } else {
+      setPrimarySplitStatus(`Đã phân tích ${gradedCnt} câu${exCnt ? ` và ${exCnt} Example mẫu (0đ)` : ''}. Không phát hiện thêm mục ANSWER KEY / AUDIO SCRIPT mới trong phần đề.`);
+    }
+  };
+
+  const handlePrimaryImportFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    setPrimaryFileBusy(true);
+    setPrimarySplitStatus('');
+    try {
+      const addedImages = [];
+      let extractedDocText = '';
+      let docName = '';
+
+      for (const file of files) {
+        const isImg = /^image\/(png|jpeg|jpg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
+        if (isImg) {
+          const dataUrl = await compressImageToDataUrl(file, 1100, 0.82);
+          addedImages.push({
+            id: `pimg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || `anh_${addedImages.length + 1}.png`,
+            dataUrl,
+            targetRef: 'shared',
+          });
+          continue;
+        }
+
+        if (/\.docx$/i.test(file.name)) {
+          const buf = await file.arrayBuffer();
+          const res = await mammoth.extractRawText({ arrayBuffer: buf });
+          extractedDocText = String(res.value || '').trim();
+          docName = file.name;
+          continue;
+        }
+
+        if (/\.txt$/i.test(file.name)) {
+          extractedDocText = String(await file.text() || '').trim();
+          docName = file.name;
+          continue;
+        }
+
+        if (/\.pdf$/i.test(file.name)) {
+          const pdfjsLib = await ensurePdfJsLib();
+          const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+          const pageTexts = [];
+          const maxPages = Math.min(pdf.numPages, 20);
+          for (let p = 1; p <= maxPages; p++) {
+            const page = await pdf.getPage(p);
+            let txt = '';
+            try {
+              const tc = await page.getTextContent();
+              txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+            } catch (_) { /* PDF scan */ }
+            if (txt) {
+              pageTexts.push(txt);
+            } else {
+              const viewport = page.getViewport({ scale: 1.4 });
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.round(viewport.width);
+              canvas.height = Math.round(viewport.height);
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({ canvasContext: ctx, viewport }).promise;
+              addedImages.push({
+                id: `ppdf_${Date.now()}_${p}`,
+                name: `${file.name} (Trang ${p})`,
+                dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+                targetRef: 'shared',
+              });
+            }
+          }
+          extractedDocText = pageTexts.join('\n').trim();
+          docName = file.name;
+        }
+      }
+
+      if (addedImages.length > 0) {
+        setPrimaryAttachments((prev) => [...prev, ...addedImages]);
+      }
+
+      if (extractedDocText) {
+        setPrimaryUploadedFileName(docName);
+        const { studentText, finalKeyRaw, didSplit, parsed } = buildPrimaryDraftFromSource(extractedDocText, primaryAnswerKeyRaw);
+        setPrimaryRawText(primaryAutoSplitKey && didSplit ? studentText : extractedDocText);
+        if (primaryAutoSplitKey && didSplit) {
+          setPrimaryAnswerKeyRaw(finalKeyRaw);
+        }
+        if (parsed.detectedTitle) setPrimaryDetectedTitle(parsed.detectedTitle);
+        else if (docName && !primaryDetectedTitle) setPrimaryDetectedTitle(docName.replace(/\.[^.]+$/, ''));
+        setPrimaryDraftQuestions(parsed.questions);
+        setPrimaryPreviewScoreOverrides({});
+        const gradedCnt = parsed.questions.filter((q) => !q.isExample).length;
+        setPrimarySplitStatus(`Đã nhập tệp "${docName}" (${gradedCnt} câu tính điểm${didSplit ? ', đã tự tách ANSWER KEY / Audio Script' : ''})${addedImages.length ? ` và ${addedImages.length} ảnh minh họa` : ''}.`);
+      } else if (addedImages.length > 0) {
+        setPrimarySplitStatus(`Đã thêm ${addedImages.length} ảnh minh họa (PNG/JPG/WEBP). Chọn câu hoặc phần để gắn ảnh bên dưới.`);
+      } else {
+        setPrimarySplitStatus('Định dạng chưa hỗ trợ. Hãy chọn ảnh (PNG/JPG/WEBP) hoặc tệp đề (.docx, .pdf, .txt).');
+      }
+    } catch (err) {
+      setPrimarySplitStatus(`Không thể đọc tệp: ${err?.message || 'Lỗi không xác định'}`);
+    } finally {
+      setPrimaryFileBusy(false);
+    }
+  };
+
+  const handlePrimaryPasteMedia = async (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imgFiles = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type && /^image\/(png|jpeg|jpg|webp)$/i.test(items[i].type)) {
+        const f = items[i].getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await handlePrimaryImportFiles(imgFiles);
+    }
+  };
+
+  const handlePrimaryAttachImageToQuestion = async (qId, fileOrBlob) => {
+    if (!fileOrBlob) return;
+    const dataUrl = await compressImageToDataUrl(fileOrBlob, 1100, 0.82);
+    setPrimaryDraftQuestions((prev) => prev.map((q) => (q.id === qId ? { ...q, imageUrl: dataUrl } : q)));
+  };
+
+  const handlePrimaryAssignAttachment = (attId, targetRef) => {
+    const att = primaryAttachments.find((a) => a.id === attId);
+    setPrimaryAttachments((prev) => prev.map((a) => (a.id === attId ? { ...a, targetRef } : a)));
+    if (att && targetRef && targetRef !== 'shared' && targetRef !== 'none') {
+      setPrimaryDraftQuestions((prev) => prev.map((q) => (q.id === targetRef ? { ...q, imageUrl: att.dataUrl } : q)));
+    }
+  };
+
+  const handlePrimaryAudioUpload = (file) => {
+    if (!file) return;
+    const objUrl = URL.createObjectURL(file);
+    setPrimaryAudioUrl(objUrl);
+    setPrimaryAudioName(file.name);
+  };
+
+  const handlePrimaryUpdateQuestion = (qId, patch) => {
+    setPrimaryDraftQuestions((prev) => prev.map((q) => {
+      if (q.id !== qId) return q;
+      const next = typeof patch === 'function' ? patch(q) : { ...q, ...patch };
+      if (next.isExample) {
+        next.points = 0;
+      }
+      return next;
+    }));
+  };
+
+  const handlePrimaryAddVariant = (qId) => {
+    const raw = String(primaryVariantInputs[qId] || '').trim();
+    if (!raw) return;
+    const tokens = raw.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+    if (!tokens.length) return;
+    setPrimaryDraftQuestions((prev) => prev.map((q) => {
+      if (q.id !== qId) return q;
+      const existing = Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [];
+      const merged = [...existing];
+      for (const tok of tokens) {
+        if (!merged.some((e) => normalizeAnswer(e) === normalizeAnswer(tok))) {
+          merged.push(tok);
+        }
+      }
+      return { ...q, acceptedAnswers: merged };
+    }));
+    setPrimaryVariantInputs((prev) => ({ ...prev, [qId]: '' }));
+  };
+
+  const handlePrimaryRemoveVariant = (qId, variantIdx) => {
+    setPrimaryDraftQuestions((prev) => prev.map((q) => {
+      if (q.id !== qId) return q;
+      const next = (q.acceptedAnswers || []).filter((_, i) => i !== variantIdx);
+      return { ...q, acceptedAnswers: next };
+    }));
+  };
+
+  const handlePrimaryAddQuestion = (asExample = false) => {
+    const rawPts = Number(primaryPointsPerQuestion);
+    const pointStep = Number.isFinite(rawPts) && rawPts > 0 ? Number(rawPts.toFixed(2)) : 0.25;
+    const gradedLen = primaryDraftQuestions.filter((q) => !q.isExample).length;
+    const newItem = {
+      id: `pri_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      questionRef: asExample ? 'Example' : String(gradedLen + 1),
+      isExample: Boolean(asExample),
+      isListening: false,
+      type: asExample ? 'short' : 'mcq',
+      prompt: asExample ? 'Example: 0. ...' : '',
+      passage: '',
+      imageUrl: '',
+      mediaUrl: '',
+      maxPlays: Number(primaryMaxPlays) || 0,
+      prefixText: '',
+      options: asExample ? [] : ['', '', '', ''],
+      optionImages: asExample ? [] : ['', '', '', ''],
+      answer: asExample ? '' : '0',
+      acceptedAnswers: [],
+      statements: [],
+      groupId: '',
+      groupTitle: '',
+      groupStem: '',
+      correctionText: '',
+      explanation: '',
+      explanationImageUrl: '',
+      points: asExample ? 0 : pointStep,
+    };
+    setPrimaryDraftQuestions((prev) => [...prev, newItem]);
+  };
+
+  const handlePrimaryApplyDefaultPoints = () => {
+    const rawPts = Number(primaryPointsPerQuestion);
+    const pointStep = Number.isFinite(rawPts) && rawPts > 0 ? Number(rawPts.toFixed(2)) : 0.25;
+    setPrimaryDraftQuestions((prev) => prev.map((q) => (q.isExample ? { ...q, points: 0 } : { ...q, points: pointStep })));
+    setPrimaryPreviewScoreOverrides({});
+  };
+
+  const getPrimaryExamTitle = () => {
+    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
     const cleanSchool = primarySchoolName.trim();
     const cleanClass = primaryClassName.trim();
     const classLabel = cleanClass ? (/^lớp\s+/i.test(cleanClass) ? cleanClass : `Lớp ${cleanClass}`) : '';
@@ -3587,20 +3993,153 @@ export default function App() {
       classLabel,
       cleanSchool,
     ].filter(Boolean).join(' - ');
-    const nextTitle = parsed.detectedTitle || autoTitle;
+    return primaryDetectedTitle.trim() || autoTitle;
+  };
+
+  const handleOpenPrimaryPreview = () => {
+    let itemsToUse = primaryDraftQuestions;
+    if (itemsToUse.length === 0 && primaryRawText.trim()) {
+      const { studentText, finalKeyRaw, didSplit, parsed } = buildPrimaryDraftFromSource(primaryRawText, primaryAnswerKeyRaw);
+      if (primaryAutoSplitKey && didSplit) {
+        setPrimaryRawText(studentText);
+        setPrimaryAnswerKeyRaw(finalKeyRaw);
+      }
+      if (parsed.detectedTitle) setPrimaryDetectedTitle(parsed.detectedTitle);
+      itemsToUse = parsed.questions;
+      setPrimaryDraftQuestions(parsed.questions);
+    }
+    if (itemsToUse.length === 0) {
+      setPrimarySplitStatus('Vui lòng dán đề, tải tệp hoặc thêm ít nhất 1 câu hỏi trước khi xem trước chế độ thi.');
+      return;
+    }
+    setPrimaryPreviewAnswers({});
+    setPrimaryPreviewFlagged({});
+    setPrimaryPreviewPlayCounts({});
+    setPrimaryPreviewAudioActive({});
+    setPrimaryPreviewPlayingKey('');
+    setPrimaryPreviewScoreOverrides({});
+    setPrimaryPreviewSubmitted(false);
+    setPrimaryPreviewConfirmOpen(false);
+    setPrimaryPreviewTeacherEditMode(false);
+    setPrimaryPreviewTimeLeft(Math.max(60, (Number(primaryDurationMin) || 35) * 60));
+    setPrimaryPreviewOpen(true);
+  };
+
+  const handlePrimaryPreviewPlayToggle = (audioKey, hasRealAudio) => {
+    const maxAllowed = Number(primaryMaxPlays) || 0;
+    const used = primaryPreviewPlayCounts[audioKey] || 0;
+    const isActive = Boolean(primaryPreviewAudioActive[audioKey]);
+    const el = primaryPreviewAudioRefs.current[audioKey];
+
+    if (hasRealAudio && el) {
+      if (!el.paused) {
+        el.pause();
+        setPrimaryPreviewPlayingKey('');
+        return;
+      }
+      if (!isActive) {
+        if (maxAllowed > 0 && used >= maxAllowed) return;
+        setPrimaryPreviewPlayCounts((prev) => ({ ...prev, [audioKey]: (prev[audioKey] || 0) + 1 }));
+        setPrimaryPreviewAudioActive((prev) => ({ ...prev, [audioKey]: true }));
+      }
+      setPrimaryPreviewPlayingKey(audioKey);
+      el.play().catch(() => {
+        setPrimaryPreviewPlayingKey('');
+      });
+      return;
+    }
+
+    // Chế độ mô phỏng đếm lượt nghe khi chưa đính kèm file MP3
+    if (maxAllowed > 0 && used >= maxAllowed) return;
+    setPrimaryPreviewPlayCounts((prev) => ({ ...prev, [audioKey]: (prev[audioKey] || 0) + 1 }));
+  };
+
+  const handleSyncPrimaryToEditor = () => {
+    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+    const durationVal = Number(primaryDurationMin) || 35;
+    const maxPlaysVal = Number(primaryMaxPlays) || 0;
+    const rawPts = Number(primaryPointsPerQuestion);
+    const pointStep = Number.isFinite(rawPts) && rawPts > 0 ? Number(rawPts.toFixed(2)) : 0.25;
+
+    let workingItems = primaryDraftQuestions;
+    let studentText = String(primaryRawText || '').trim();
+    let finalKeyRaw = String(primaryAnswerKeyRaw || '').trim();
+    let detectedTitle = primaryDetectedTitle;
+    let matchedAnswers = 0;
+
+    if (workingItems.length === 0) {
+      const built = buildPrimaryDraftFromSource(studentText, finalKeyRaw);
+      if (primaryAutoSplitKey && built.didSplit) {
+        studentText = built.studentText;
+        finalKeyRaw = built.finalKeyRaw;
+        setPrimaryRawText(studentText);
+        setPrimaryAnswerKeyRaw(finalKeyRaw);
+      }
+      workingItems = built.parsed.questions;
+      detectedTitle = detectedTitle || built.parsed.detectedTitle;
+      matchedAnswers = built.parsed.matchedAnswers;
+      setPrimaryDraftQuestions(workingItems);
+    }
+
+    // Gom Example (0đ) vào groupStem của câu kế tiếp để giữ nguyên logic chấm của App.jsx và không tính điểm Example
+    const syncedQuestions = [];
+    let pendingExampleLines = [];
+    let exampleCount = 0;
+    const sharedImg = primaryAttachments.find((a) => a.targetRef === 'shared')?.dataUrl || '';
+
+    for (const item of workingItems) {
+      if (item.isExample) {
+        exampleCount += 1;
+        if (primaryKeepExample && item.prompt) {
+          pendingExampleLines.push(item.prompt);
+        }
+        continue;
+      }
+      const mergedAnswer = item.type === 'mcq' || item.type === 'true_false'
+        ? item.answer
+        : [item.answer, ...(Array.isArray(item.acceptedAnswers) ? item.acceptedAnswers : [])]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+            .join(' | ');
+      const mergedStem = [item.groupStem, ...pendingExampleLines].filter(Boolean).join('\n');
+      const needsGroup = Boolean(mergedStem) && !item.groupId;
+      pendingExampleLines = [];
+
+      const qMediaUrl = item.mediaUrl || (item.isListening && primaryAudioUrl ? primaryAudioUrl : '');
+      const qMaxPlays = qMediaUrl || item.isListening ? maxPlaysVal : (Number(item.maxPlays) || 0);
+
+      syncedQuestions.push({
+        ...item,
+        isExample: false,
+        answer: mergedAnswer,
+        groupId: needsGroup ? `pri_sync_grp_${syncedQuestions.length + 1}` : (item.groupId || ''),
+        groupTitle: needsGroup ? (item.groupTitle || 'Hướng dẫn & Example mẫu') : (item.groupTitle || ''),
+        groupStem: mergedStem,
+        imageUrl: item.imageUrl || (syncedQuestions.length === 0 && sharedImg ? sharedImg : ''),
+        mediaUrl: qMediaUrl,
+        maxPlays: qMaxPlays,
+        points: Number((Number(item.points ?? pointStep) || 0).toFixed(2)),
+      });
+    }
+
+    const cleanSchool = primarySchoolName.trim();
+    const cleanClass = primaryClassName.trim();
+    const nextTitle = detectedTitle || getPrimaryExamTitle();
+    const maxPlayLabel = maxPlaysVal === 0 ? 'Listening: Không giới hạn' : `Listening: Tối đa ${maxPlaysVal} lần`;
 
     const metaParts = [
       cleanSchool ? `Trường: ${cleanSchool}` : '',
       cleanClass ? `Lớp: ${cleanClass}` : '',
       `Khối: ${gradeLabel}`,
       `Thời gian: ${durationVal} phút`,
+      maxPlayLabel,
       `Điểm mặc định: ${pointStep} điểm/câu`,
       primaryKeepExample ? 'Giữ dòng Example mẫu (không tính điểm)' : '',
     ].filter(Boolean);
 
-    const nextQuestions = parsed.questions.length > 0
-      ? parsed.questions
-      : [{ ...buildNewQuestion('mcq'), points: pointStep }];
+    const nextQuestions = syncedQuestions.length > 0
+      ? syncedQuestions
+      : [{ ...buildNewQuestion('mcq'), points: pointStep, maxPlays: maxPlaysVal, mediaUrl: primaryAudioUrl || '' }];
 
     const objTotal = Number(nextQuestions.filter(q => q.type !== 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
     const essTotal = Number(nextQuestions.filter(q => q.type === 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
@@ -3618,14 +4157,14 @@ export default function App() {
     setEssayGroupScore(essTotal);
 
     const noticeParts = [
-      `Đã đồng bộ chế độ Tiểu học (${gradeLabel}${cleanClass ? ` - ${cleanClass}` : ''}, ${durationVal} phút)`,
+      `Đã đồng bộ chế độ Tiểu học (${gradeLabel}${cleanClass ? ` - ${cleanClass}` : ''}, ${durationVal} phút, ${maxPlayLabel})`,
       `${nextQuestions.length} câu (${sumTotal} điểm, bước điểm lẻ ${pointStep})`,
     ];
-    if (parsed.matchedAnswers > 0) {
-      noticeParts.push(`đã tự ghép ${parsed.matchedAnswers}/${nextQuestions.length} đáp án`);
+    if (matchedAnswers > 0) {
+      noticeParts.push(`đã tự ghép ${matchedAnswers}/${nextQuestions.length} đáp án`);
     }
-    if (primaryKeepExample && parsed.exampleCount > 0) {
-      noticeParts.push(`giữ ${parsed.exampleCount} dòng Example mẫu (0 điểm)`);
+    if (primaryKeepExample && exampleCount > 0) {
+      noticeParts.push(`giữ ${exampleCount} dòng Example mẫu (0 điểm)`);
     }
     if (finalKeyRaw) {
       noticeParts.push('ANSWER KEY / Audio Script đã tách riêng, ẩn khỏi học sinh');
@@ -3633,6 +4172,7 @@ export default function App() {
 
     setImportReviewNotice(noticeParts.join(' • ') + '.');
     setPrimarySplitStatus('');
+    setPrimaryPreviewOpen(false);
     setAiErrorMsg('');
     setCreateStep('editor');
   };
@@ -7311,11 +7851,14 @@ useEffect(() => {
                     )}
 
                     {createMode === 'primary' && (
-                      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+                      <div
+                        onPaste={handlePrimaryPasteMedia}
+                        className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4"
+                      >
                         <div>
                           <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
                           <p className="text-sm text-slate-500 mt-1">
-                            Cấu hình riêng cho đề Lớp 2–5: giữ dòng Example mẫu, hỗ trợ điểm lẻ (0.25 / 0.5 / 0.75) và tự tách Audio Script &amp; Answer Key.
+                            Cấu hình riêng cho đề Lớp 2–5: tải/dán ảnh minh họa &amp; file đề, giới hạn lượt nghe Listening, giữ dòng Example mẫu (0 điểm), hỗ trợ điểm lẻ (0.25 / 0.5 / 0.75) và xem trước chế độ thi học sinh.
                           </p>
                         </div>
 
@@ -7412,6 +7955,104 @@ useEffect(() => {
                           </div>
                         </div>
 
+                        {/* Cấu hình Listening & Chế độ hiển thị kết quả cho học sinh */}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-indigo-50/40 p-3.5 rounded-xl border border-indigo-200/80">
+                          <div className="space-y-2">
+                            <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+                              <Volume2 className="w-4 h-4 text-indigo-600" />
+                              Giới hạn số lần nghe (Listening)
+                            </label>
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { value: 2, label: 'Tối đa 2 lần (Mặc định)' },
+                                { value: 3, label: 'Tối đa 3 lần' },
+                                { value: 0, label: 'Không giới hạn' },
+                              ].map((opt) => (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => setPrimaryMaxPlays(opt.value)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                                    Number(primaryMaxPlays) === opt.value
+                                      ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 cursor-pointer">
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>{primaryAudioName ? `Đã chọn: ${primaryAudioName}` : 'Tải file nghe (.mp3/.wav)'}</span>
+                                <input
+                                  type="file"
+                                  accept=".mp3,.m4a,.wav,.ogg,audio/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files?.[0]) handlePrimaryAudioUpload(e.target.files[0]);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <input
+                                type="text"
+                                value={primaryAudioUrl.startsWith('blob:') ? '' : primaryAudioUrl}
+                                onChange={(e) => {
+                                  setPrimaryAudioUrl(e.target.value);
+                                  setPrimaryAudioName('');
+                                }}
+                                placeholder="Hoặc dán link MP3 / Google Drive..."
+                                className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                              />
+                              {primaryAudioUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setPrimaryAudioUrl(''); setPrimaryAudioName(''); }}
+                                  className="text-xs font-semibold text-red-600 hover:underline"
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                              <Eye className="w-4 h-4 text-blue-600" />
+                              Hiển thị sau khi học sinh nộp bài
+                            </label>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryResultViewMode('score_only')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
+                                  primaryResultViewMode === 'score_only'
+                                    ? 'border-slate-800 bg-slate-800 text-white shadow-sm'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <EyeOff className="w-3.5 h-3.5" /> Chỉ hiện điểm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryResultViewMode('with_answers')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
+                                  primaryResultViewMode === 'with_answers'
+                                    ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <Eye className="w-3.5 h-3.5" /> Hiện kèm đáp án đúng
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Giáo viên có thể mở hoặc khóa lại quyền xem đáp án bất cứ lúc nào ngay cả sau khi học sinh đã nộp bài.
+                            </p>
+                          </div>
+                        </div>
+
                         <div className="flex flex-wrap gap-4 text-sm text-slate-700">
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
@@ -7431,6 +8072,107 @@ useEffect(() => {
                             />
                             <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
                           </label>
+                        </div>
+
+                        {/* Khu vực tải / kéo thả / dán ảnh (PNG/JPG/WEBP) và file đề (.docx, .pdf, .txt) */}
+                        <div
+                          onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setPrimaryFileDragActive(true); }}
+                          onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setPrimaryFileDragActive(true); }}
+                          onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); if (!e.currentTarget.contains(e.relatedTarget)) setPrimaryFileDragActive(false); }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setPrimaryFileDragActive(false);
+                            handlePrimaryImportFiles(e.dataTransfer.files);
+                          }}
+                          className={`rounded-xl border-2 border-dashed p-4 transition-colors space-y-3 ${
+                            primaryFileDragActive
+                              ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
+                              : 'border-slate-300 bg-slate-50/70'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                                <FileUp className="w-4 h-4 text-blue-600" />
+                                Tải / Kéo thả / Dán (<kbd className="px-1.5 py-0.5 bg-white border rounded text-[11px]">Ctrl+V</kbd>) ảnh minh họa &amp; tệp đề
+                              </div>
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                Hỗ trợ ảnh <b>PNG, JPG, WEBP</b> để gắn cho từng phần/câu và tệp đề <b>.docx, .pdf, .txt</b>.
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 text-xs font-bold cursor-pointer hover:bg-blue-50">
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>{primaryFileBusy ? 'Đang đọc...' : 'Tải file đề (.docx/.pdf/.txt)'}</span>
+                                <input
+                                  ref={primaryFileInputRef}
+                                  type="file"
+                                  accept=".docx,.pdf,.txt"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handlePrimaryImportFiles(e.target.files);
+                                    if (primaryFileInputRef.current) primaryFileInputRef.current.value = '';
+                                  }}
+                                />
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-700 text-xs font-bold cursor-pointer hover:bg-emerald-50">
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                <span>Tải ảnh (PNG/JPG/WEBP)</span>
+                                <input
+                                  ref={primaryImageInputRef}
+                                  type="file"
+                                  multiple
+                                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handlePrimaryImportFiles(e.target.files);
+                                    if (primaryImageInputRef.current) primaryImageInputRef.current.value = '';
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          </div>
+
+                          {primaryUploadedFileName && (
+                            <div className="text-xs font-semibold text-blue-700">
+                              ✓ Tệp đề hiện tại: {primaryUploadedFileName}
+                            </div>
+                          )}
+
+                          {primaryAttachments.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                              {primaryAttachments.map((att) => (
+                                <div key={att.id} className="bg-white border border-slate-200 rounded-xl p-2 space-y-2 shadow-sm">
+                                  <div className="relative h-28 bg-slate-50 rounded-lg overflow-hidden flex items-center justify-center border border-slate-100">
+                                    <img src={att.dataUrl} alt={att.name} className="max-h-full max-w-full object-contain" />
+                                    <button
+                                      type="button"
+                                      onClick={() => setPrimaryAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                                      title="Xóa ảnh này"
+                                      className="absolute top-1 right-1 p-1 rounded-md bg-white/90 text-red-600 hover:bg-red-50 border border-slate-200"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                  <div className="text-[11px] font-medium text-slate-600 truncate" title={att.name}>{att.name}</div>
+                                  <select
+                                    value={att.targetRef}
+                                    onChange={(e) => handlePrimaryAssignAttachment(att.id, e.target.value)}
+                                    className="w-full px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 font-semibold text-slate-700"
+                                  >
+                                    <option value="shared">Gắn vào: Ảnh chung đầu đề / phần</option>
+                                    <option value="none">Chưa gắn (chỉ lưu thư viện)</option>
+                                    {primaryDraftQuestions.map((dq, idx) => (
+                                      <option key={dq.id} value={dq.id}>
+                                        Gắn vào: {dq.isExample ? `Example mẫu (#${idx + 1})` : `Câu ${dq.questionRef || idx + 1}`}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5 space-y-2.5">
@@ -7454,6 +8196,14 @@ useEffect(() => {
                               className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
                             >
                               Tách riêng Audio Script &amp; Answer Key
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleOpenPrimaryPreview}
+                              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
+                            >
+                              <Eye className="w-4 h-4" />
+                              Xem trước chế độ thi (Học sinh)
                             </button>
                             <button
                               type="button"
@@ -7492,6 +8242,343 @@ useEffect(() => {
                             />
                           </div>
                         )}
+
+                        {/* Khung chỉnh sửa chi tiết từng câu sau khi tách đề */}
+                        {(() => {
+                          const gradedItems = primaryDraftQuestions.filter((q) => !q.isExample);
+                          const exItems = primaryDraftQuestions.filter((q) => q.isExample);
+                          const liveTotalScore = Number(
+                            gradedItems.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+                          );
+                          let gradedSeq = 0;
+
+                          return (
+                            <div className="border border-slate-200 rounded-2xl bg-slate-50/70 p-4 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                                <div>
+                                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                                    <Edit3 className="w-4 h-4 text-blue-600" />
+                                    Chỉnh sửa câu hỏi sau khi tách ({gradedItems.length} câu tính điểm{exItems.length ? ` • ${exItems.length} Example 0đ` : ''})
+                                  </h3>
+                                  <p className="text-xs text-slate-500 mt-0.5">
+                                    Sửa tay nội dung, đáp án, thêm biến thể chấp nhận, gắn ảnh hoặc ghi đè điểm từng câu — tổng điểm tự tính lại ngay.
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-3 py-1 rounded-lg bg-blue-100 text-blue-800 text-xs font-extrabold">
+                                    Tổng điểm: {liveTotalScore} điểm
+                                  </span>
+                                  {gradedItems.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={handlePrimaryApplyDefaultPoints}
+                                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold"
+                                    >
+                                      Đặt đều {primaryPointsPerQuestion}đ/câu
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrimaryAddQuestion(false)}
+                                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" /> Thêm câu
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrimaryAddQuestion(true)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" /> Thêm Example (0đ)
+                                  </button>
+                                </div>
+                              </div>
+
+                              {primaryDraftQuestions.length === 0 ? (
+                                <p className="text-xs text-slate-500 text-center py-3">
+                                  Nhấn <b>&ldquo;Tách riêng Audio Script &amp; Answer Key&rdquo;</b> hoặc tải tệp đề để hiển thị danh sách câu hỏi có thể chỉnh sửa tại đây, hoặc bấm <b>+ Thêm câu</b> để soạn trực tiếp.
+                                </p>
+                              ) : (
+                                <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+                                  {primaryDraftQuestions.map((pq) => {
+                                    if (!pq.isExample) gradedSeq += 1;
+                                    const currentDisplayNum = gradedSeq;
+                                    return (
+                                      <div
+                                        key={pq.id}
+                                        onPaste={(e) => {
+                                          const items = e.clipboardData?.items;
+                                          if (!items) return;
+                                          for (let i = 0; i < items.length; i++) {
+                                            if (items[i].type && items[i].type.startsWith('image/')) {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              handlePrimaryAttachImageToQuestion(pq.id, items[i].getAsFile());
+                                              break;
+                                            }
+                                          }
+                                        }}
+                                        className={`rounded-xl border p-3.5 space-y-2.5 bg-white ${
+                                          pq.isExample ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200'
+                                        }`}
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            {pq.isExample ? (
+                                              <span className="px-2.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
+                                                Example mẫu • 0 điểm
+                                              </span>
+                                            ) : (
+                                              <span className="px-2.5 py-0.5 rounded-md bg-blue-600 text-white text-xs font-bold">
+                                                Câu {currentDisplayNum}
+                                              </span>
+                                            )}
+
+                                            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                                              <input
+                                                type="checkbox"
+                                                checked={Boolean(pq.isExample)}
+                                                onChange={(e) => {
+                                                  const asEx = e.target.checked;
+                                                  handlePrimaryUpdateQuestion(pq.id, {
+                                                    isExample: asEx,
+                                                    points: asEx ? 0 : (Number(primaryPointsPerQuestion) || 0.25),
+                                                  });
+                                                }}
+                                                className="rounded border-slate-300 text-amber-600"
+                                              />
+                                              <span>Example (0đ)</span>
+                                            </label>
+
+                                            {!pq.isExample && (
+                                              <>
+                                                <select
+                                                  value={pq.type}
+                                                  onChange={(e) => {
+                                                    const nextType = e.target.value;
+                                                    handlePrimaryUpdateQuestion(pq.id, (cur) => ({
+                                                      ...cur,
+                                                      type: nextType,
+                                                      options: nextType === 'mcq' ? (cur.options?.length >= 2 ? cur.options : ['', '', '', '']) : [],
+                                                      optionImages: nextType === 'mcq' ? (cur.options?.length >= 2 ? cur.options.map((_, i) => cur.optionImages?.[i] || '') : ['', '', '', '']) : [],
+                                                      statements: nextType === 'true_false'
+                                                        ? (cur.statements?.length ? cur.statements : [{ id: `tf_${cur.id}`, text: cur.prompt || '', answer: 'T', imageUrl: '' }])
+                                                        : [],
+                                                      prompt: nextType === 'true_false' ? '' : (cur.prompt || cur.statements?.[0]?.text || ''),
+                                                    }));
+                                                  }}
+                                                  className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50"
+                                                >
+                                                  <option value="mcq">Trắc nghiệm (A/B/C/D)</option>
+                                                  <option value="true_false">True / False</option>
+                                                  <option value="short">Điền từ / Trả lời ngắn</option>
+                                                  <option value="essay">Tự luận</option>
+                                                </select>
+
+                                                <div className="inline-flex items-center gap-1 bg-blue-50 border border-blue-200 rounded-lg px-2 py-0.5">
+                                                  <span className="text-[11px] font-semibold text-blue-700">Điểm:</span>
+                                                  <input
+                                                    type="number"
+                                                    step={0.25}
+                                                    min={0}
+                                                    max={10}
+                                                    value={pq.points}
+                                                    onChange={(e) => {
+                                                      const v = Number(e.target.value);
+                                                      handlePrimaryUpdateQuestion(pq.id, {
+                                                        points: Number.isFinite(v) && v >= 0 ? Number(v.toFixed(2)) : 0,
+                                                      });
+                                                    }}
+                                                    className="w-14 text-right text-xs font-bold text-blue-900 bg-transparent outline-none"
+                                                  />
+                                                </div>
+                                              </>
+                                            )}
+                                          </div>
+
+                                          <div className="flex items-center gap-1.5">
+                                            <label className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-semibold cursor-pointer inline-flex items-center gap-1">
+                                              <ImageIcon className="w-3.5 h-3.5" />
+                                              <span>{pq.imageUrl ? 'Đổi ảnh' : 'Gắn ảnh'}</span>
+                                              <input
+                                                type="file"
+                                                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                                                className="hidden"
+                                                onChange={(e) => {
+                                                  if (e.target.files?.[0]) handlePrimaryAttachImageToQuestion(pq.id, e.target.files[0]);
+                                                  e.target.value = '';
+                                                }}
+                                              />
+                                            </label>
+                                            <button
+                                              type="button"
+                                              onClick={() => setPrimaryDraftQuestions((prev) => prev.filter((item) => item.id !== pq.id))}
+                                              className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
+                                              title="Xóa câu này"
+                                            >
+                                              <Trash2 className="w-4 h-4" />
+                                            </button>
+                                          </div>
+                                        </div>
+
+                                        {pq.imageUrl && (
+                                          <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-50 border border-slate-200">
+                                            <img src={pq.imageUrl} alt="Ảnh câu hỏi" className="max-h-32 rounded border border-slate-200 object-contain bg-white" />
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePrimaryUpdateQuestion(pq.id, { imageUrl: '' })}
+                                              className="text-xs font-semibold text-red-600 hover:underline"
+                                            >
+                                              Xóa ảnh
+                                            </button>
+                                          </div>
+                                        )}
+
+                                        <textarea
+                                          rows={2}
+                                          value={pq.type === 'true_false' ? (pq.statements?.[0]?.text || pq.prompt || '') : (pq.prompt || '')}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            if (pq.type === 'true_false') {
+                                              handlePrimaryUpdateQuestion(pq.id, (cur) => ({
+                                                ...cur,
+                                                statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, answer: 'T', imageUrl: '' }), text: val }],
+                                              }));
+                                            } else {
+                                              handlePrimaryUpdateQuestion(pq.id, { prompt: val });
+                                            }
+                                          }}
+                                          placeholder={pq.isExample ? 'Nhập câu Example mẫu (0 điểm)...' : 'Nhập nội dung câu hỏi (có thể bấm Ctrl+V để dán ảnh trực tiếp vào câu)...'}
+                                          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-400"
+                                        />
+
+                                        {!pq.isExample && pq.type === 'mcq' && (
+                                          <div className="space-y-1.5">
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                              {(pq.options || []).map((opt, oIdx) => (
+                                                <div key={oIdx} className="flex items-center gap-1.5">
+                                                  <input
+                                                    type="radio"
+                                                    name={`pri_ans_${pq.id}`}
+                                                    checked={String(pq.answer) === String(oIdx)}
+                                                    onChange={() => handlePrimaryUpdateQuestion(pq.id, { answer: String(oIdx) })}
+                                                  />
+                                                  <span className="text-xs font-bold text-slate-600 w-4">{String.fromCharCode(65 + oIdx)}.</span>
+                                                  <input
+                                                    type="text"
+                                                    value={opt}
+                                                    onChange={(e) => {
+                                                      const val = e.target.value;
+                                                      handlePrimaryUpdateQuestion(pq.id, (cur) => {
+                                                        const nextOpts = [...(cur.options || [])];
+                                                        nextOpts[oIdx] = val;
+                                                        return { ...cur, options: nextOpts };
+                                                      });
+                                                    }}
+                                                    placeholder={`Đáp án ${String.fromCharCode(65 + oIdx)}`}
+                                                    className={`flex-1 px-2.5 py-1.5 text-xs border rounded-lg outline-none ${
+                                                      String(pq.answer) === String(oIdx)
+                                                        ? 'border-emerald-500 bg-emerald-50/50 font-semibold'
+                                                        : 'border-slate-200'
+                                                    }`}
+                                                  />
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {!pq.isExample && pq.type === 'true_false' && (
+                                          <div className="flex items-center gap-3 text-xs">
+                                            <span className="font-semibold text-slate-600">Đáp án đúng:</span>
+                                            {['T', 'F'].map((val) => {
+                                              const curAns = String(pq.statements?.[0]?.answer || pq.answer || '').toUpperCase();
+                                              return (
+                                                <label key={val} className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                                                  <input
+                                                    type="radio"
+                                                    name={`pri_tf_${pq.id}`}
+                                                    checked={curAns === val}
+                                                    onChange={() => handlePrimaryUpdateQuestion(pq.id, (cur) => ({
+                                                      ...cur,
+                                                      answer: val,
+                                                      statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, text: cur.prompt || '', imageUrl: '' }), answer: val }],
+                                                    }))}
+                                                  />
+                                                  <span>{val === 'T' ? 'True (T)' : 'False (F)'}</span>
+                                                </label>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                        {!pq.isExample && (pq.type === 'short' || pq.type === 'essay') && (
+                                          <div className="space-y-2">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="text-xs font-semibold text-slate-600">Đáp án chính:</span>
+                                              <input
+                                                type="text"
+                                                value={pq.answer || ''}
+                                                onChange={(e) => handlePrimaryUpdateQuestion(pq.id, { answer: e.target.value })}
+                                                placeholder="Nhập đáp án đúng..."
+                                                className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg bg-emerald-50/30 font-semibold"
+                                              />
+                                            </div>
+
+                                            {/* Biến thể đáp án chấp nhận */}
+                                            <div className="space-y-1.5">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[11px] font-semibold text-slate-500">Biến thể chấp nhận:</span>
+                                                {(pq.acceptedAnswers || []).map((v, vIdx) => (
+                                                  <span
+                                                    key={vIdx}
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold"
+                                                  >
+                                                    {v}
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handlePrimaryRemoveVariant(pq.id, vIdx)}
+                                                      className="hover:text-red-600"
+                                                      aria-label="Xóa biến thể"
+                                                    >
+                                                      ×
+                                                    </button>
+                                                  </span>
+                                                ))}
+                                              </div>
+                                              <div className="flex items-center gap-1.5">
+                                                <input
+                                                  type="text"
+                                                  value={primaryVariantInputs[pq.id] || ''}
+                                                  onChange={(e) => setPrimaryVariantInputs((prev) => ({ ...prev, [pq.id]: e.target.value }))}
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                      e.preventDefault();
+                                                      handlePrimaryAddVariant(pq.id);
+                                                    }
+                                                  }}
+                                                  placeholder="Thêm biến thể đáp án khác (VD: six thirty | 6.30)..."
+                                                  className="flex-1 px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-white"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handlePrimaryAddVariant(pq.id)}
+                                                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold shrink-0"
+                                                >
+                                                  + Biến thể
+                                                </button>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -8349,6 +9436,870 @@ useEffect(() => {
                   </form>
                 </div>
               )}
+
+              {/* MODAL XEM TRƯỚC CHẾ ĐỘ THI NGHIÊM TÚC (HỌC SINH) & CHẤM / GHI ĐÈ ĐIỂM (GIÁO VIÊN) */}
+              {primaryPreviewOpen && (() => {
+                const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+                const previewTitle = getPrimaryExamTitle();
+                const previewGradedQs = primaryDraftQuestions.filter((q) => !q.isExample);
+                const sharedImages = primaryAttachments.filter((a) => a.targetRef === 'shared');
+                const hasListeningSection = Boolean(primaryAudioUrl) || primaryDraftQuestions.some((q) => q.isListening || q.mediaUrl);
+                const audioMediaInfo = primaryAudioUrl ? getEmbeddedMediaInfo(primaryAudioUrl) : null;
+                const mainAudioKey = 'primary_main_listening';
+                const maxAllowedPlays = Number(primaryMaxPlays) || 0;
+                const mainPlayCount = primaryPreviewPlayCounts[mainAudioKey] || 0;
+                const mainAudioActive = Boolean(primaryPreviewAudioActive[mainAudioKey]);
+                const mainPlayLocked = maxAllowedPlays > 0 && mainPlayCount >= maxAllowedPlays && !mainAudioActive;
+
+                const isQuestionAnswered = (q) => {
+                  const val = primaryPreviewAnswers[q.id];
+                  if (q.type === 'true_false') return val === 'T' || val === 'F';
+                  return String(val ?? '').trim() !== '';
+                };
+                const unansweredNumbers = [];
+                previewGradedQs.forEach((q, i) => {
+                  if (!isQuestionAnswered(q)) unansweredNumbers.push(i + 1);
+                });
+                const answeredTotal = previewGradedQs.length - unansweredNumbers.length;
+
+                const gradingResult = primaryPreviewSubmitted
+                  ? eduGradePrimaryPreview(
+                      primaryDraftQuestions,
+                      primaryPreviewAnswers,
+                      primaryPreviewScoreOverrides,
+                      primaryPointsPerQuestion
+                    )
+                  : null;
+
+                const formatStudentAnsLabel = (q, rawVal) => {
+                  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return '(Chưa trả lời)';
+                  if (q.type === 'mcq') {
+                    const idx = Number(rawVal);
+                    if (Number.isInteger(idx) && idx >= 0 && idx < (q.options || []).length) {
+                      return `${String.fromCharCode(65 + idx)}. ${q.options[idx] || ''}`;
+                    }
+                  }
+                  if (q.type === 'true_false') {
+                    return String(rawVal).toUpperCase() === 'T' ? 'True (T)' : 'False (F)';
+                  }
+                  return String(rawVal);
+                };
+
+                const formatOfficialAnsLabel = (q) => {
+                  if (q.type === 'mcq') {
+                    const idx = Number(q.answer);
+                    if (Number.isInteger(idx) && idx >= 0 && idx < (q.options || []).length) {
+                      return `${String.fromCharCode(65 + idx)}. ${q.options[idx] || ''}`;
+                    }
+                    return '(Chưa thiết lập)';
+                  }
+                  if (q.type === 'true_false') {
+                    const v = String(q.statements?.[0]?.answer || q.answer || '').toUpperCase();
+                    return v === 'T' ? 'True (T)' : v === 'F' ? 'False (F)' : '(Chưa thiết lập)';
+                  }
+                  const allAns = [q.answer, ...(q.acceptedAnswers || [])].map((s) => String(s || '').trim()).filter(Boolean);
+                  return allAns.length ? allAns.join(' / ') : '(Chưa thiết lập)';
+                };
+
+                let displayGradedIdx = 0;
+
+                return (
+                  <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col">
+                    {/* HEADER CỐ ĐỊNH NGHIÊM TÚC */}
+                    <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-3 shadow-sm">
+                      <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-bold uppercase tracking-wide">
+                              Chế độ thi học sinh
+                            </span>
+                            <span className="text-xs font-semibold text-slate-600">
+                              {gradeLabel}{primaryClassName.trim() ? ` • Lớp ${primaryClassName.trim()}` : ''}{primarySchoolName.trim() ? ` • ${primarySchoolName.trim()}` : ''}
+                            </span>
+                          </div>
+                          <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate mt-0.5">
+                            {previewTitle}
+                          </h2>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          {!primaryPreviewSubmitted && (
+                            <>
+                              <div className={`px-3 py-1.5 rounded-xl border font-mono text-sm font-extrabold inline-flex items-center gap-1.5 ${
+                                primaryPreviewTimeLeft <= 60
+                                  ? 'bg-red-50 border-red-300 text-red-700'
+                                  : primaryPreviewTimeLeft <= 300
+                                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                  : 'bg-slate-50 border-slate-300 text-slate-800'
+                              }`}>
+                                <Clock className="w-4 h-4" />
+                                <span>{eduFormatPrimaryClock(primaryPreviewTimeLeft)}</span>
+                              </div>
+                              <span className="hidden sm:inline-block text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg">
+                                Đã làm: {answeredTotal}/{previewGradedQs.length} câu
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryPreviewConfirmOpen(true)}
+                                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-sm"
+                              >
+                                Nộp bài
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              Object.values(primaryPreviewAudioRefs.current || {}).forEach((el) => {
+                                if (el && typeof el.pause === 'function') el.pause();
+                              });
+                              setPrimaryPreviewPlayingKey('');
+                              setPrimaryPreviewOpen(false);
+                            }}
+                            className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <X className="w-4 h-4" /> Đóng xem trước
+                          </button>
+                        </div>
+                      </div>
+                    </header>
+
+                    {/* THÂN BÀI THI HOẶC KẾT QUẢ SAU KHI NỘP */}
+                    <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
+                      {!primaryPreviewSubmitted ? (
+                        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_260px] gap-5 items-start">
+                          {/* CỘT ĐỀ THI HỌC SINH */}
+                          <div className="space-y-4 pb-10">
+                            {/* TRÌNH PHÁT LISTENING CÓ ĐẾM & KHÓA SỐ LẦN NGHE */}
+                            {hasListeningSection && (
+                              <div className="rounded-2xl bg-slate-900 text-white p-4 space-y-3 border border-slate-800 shadow-sm">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 text-sm font-bold">
+                                    <Volume2 className="w-4 h-4 text-blue-300" />
+                                    <span>Phần nghe (Listening){primaryAudioName ? ` — ${primaryAudioName}` : ''}</span>
+                                  </div>
+                                  <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
+                                    mainPlayLocked
+                                      ? 'bg-red-500/20 text-red-200 border border-red-400/40'
+                                      : 'bg-white/10 text-blue-100'
+                                  }`}>
+                                    {maxAllowedPlays === 0
+                                      ? `Đã nghe: ${mainPlayCount} lần (Không giới hạn)`
+                                      : `Đã nghe: ${mainPlayCount}/${maxAllowedPlays} lần`}
+                                  </span>
+                                </div>
+
+                                {audioMediaInfo?.kind === 'audio' && (
+                                  <audio
+                                    ref={(el) => { primaryPreviewAudioRefs.current[mainAudioKey] = el; }}
+                                    src={audioMediaInfo.src}
+                                    onEnded={() => {
+                                      setPrimaryPreviewPlayingKey('');
+                                      setPrimaryPreviewAudioActive((prev) => ({ ...prev, [mainAudioKey]: false }));
+                                    }}
+                                    className="hidden"
+                                  />
+                                )}
+
+                                {audioMediaInfo?.kind === 'iframe' ? (
+                                  mainPlayLocked ? (
+                                    <div className="text-xs font-semibold text-red-200 bg-red-950/60 border border-red-500/30 rounded-xl px-3 py-2.5 flex items-center gap-2">
+                                      <Lock className="w-4 h-4 shrink-0" />
+                                      <span>Đã hết số lần nghe cho phép ({maxAllowedPlays}/{maxAllowedPlays} lần). Nút phát đã được khóa.</span>
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-2">
+                                      {!mainAudioActive ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPrimaryPreviewPlayCounts((prev) => ({ ...prev, [mainAudioKey]: (prev[mainAudioKey] || 0) + 1 }));
+                                            setPrimaryPreviewAudioActive((prev) => ({ ...prev, [mainAudioKey]: true }));
+                                          }}
+                                          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                                        >
+                                          <Play className="w-4 h-4" /> Mở trình phát Listening (Lượt {mainPlayCount + 1}{maxAllowedPlays > 0 ? `/${maxAllowedPlays}` : ''})
+                                        </button>
+                                      ) : (
+                                        <div className="space-y-2">
+                                          <iframe
+                                            src={audioMediaInfo.src}
+                                            title="Primary Listening Audio"
+                                            allow="autoplay"
+                                            className="w-full h-24 rounded-lg border-0 bg-black"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => setPrimaryPreviewAudioActive((prev) => ({ ...prev, [mainAudioKey]: false }))}
+                                            className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold"
+                                          >
+                                            Kết thúc lượt nghe này
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )
+                                ) : (
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    <button
+                                      type="button"
+                                      disabled={mainPlayLocked}
+                                      onClick={() => handlePrimaryPreviewPlayToggle(mainAudioKey, Boolean(audioMediaInfo?.kind === 'audio'))}
+                                      className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition ${
+                                        mainPlayLocked
+                                          ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                                          : 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm'
+                                      }`}
+                                    >
+                                      {mainPlayLocked ? <Lock className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                                      {mainPlayLocked
+                                        ? `Đã hết số lần nghe (${maxAllowedPlays}/${maxAllowedPlays})`
+                                        : primaryPreviewPlayingKey === mainAudioKey
+                                        ? 'Tạm dừng bài nghe'
+                                        : mainAudioActive
+                                        ? 'Tiếp tục nghe lượt hiện tại'
+                                        : `Phát bài nghe${maxAllowedPlays > 0 ? ` (Còn ${Math.max(0, maxAllowedPlays - mainPlayCount)}/${maxAllowedPlays} lượt)` : ''}`}
+                                    </button>
+                                    {!primaryAudioUrl && (
+                                      <span className="text-[11px] text-slate-300">
+                                        Chưa tải file MP3 — bấm nút để kiểm thử cơ chế đếm &amp; khóa lượt nghe theo cấu hình.
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* ẢNH MINH HỌA CHUNG CỦA ĐỀ */}
+                            {sharedImages.length > 0 && (
+                              <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                                <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                                  Hình minh họa đề bài
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  {sharedImages.map((img) => (
+                                    <div key={img.id} className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex items-center justify-center">
+                                      <img src={img.dataUrl} alt={img.name} className="max-h-72 w-auto object-contain rounded" />
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* DANH SÁCH CÂU EXAMPLE MẪU & CÂU TÍNH ĐIỂM */}
+                            {primaryDraftQuestions.map((q, rawIdx) => {
+                              const prevQ = rawIdx > 0 ? primaryDraftQuestions[rawIdx - 1] : null;
+                              const showGroupBanner = Boolean(q.groupId) && (!prevQ || prevQ.groupId !== q.groupId);
+
+                              if (q.isExample) {
+                                return (
+                                  <React.Fragment key={q.id}>
+                                    {showGroupBanner && (
+                                      <div className="rounded-xl border border-slate-300 bg-slate-200/70 px-4 py-3 space-y-1">
+                                        {q.groupTitle && <div className="text-sm font-extrabold text-slate-800">{q.groupTitle}</div>}
+                                        {q.groupStem && <div className="text-xs text-slate-700 whitespace-pre-wrap">{q.groupStem}</div>}
+                                      </div>
+                                    )}
+                                    <div className="rounded-2xl border border-slate-300 bg-slate-50 p-4 space-y-2.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                                        <span className="px-2.5 py-0.5 rounded-md bg-slate-700 text-white text-xs font-bold uppercase tracking-wide">
+                                          Example mẫu — 0 điểm
+                                        </span>
+                                        <span className="text-[11px] font-medium text-slate-500">
+                                          Câu ví dụ minh họa • Không tính vào tổng số câu và không chấm điểm
+                                        </span>
+                                      </div>
+                                      <div className={q.imageUrl ? 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_240px] gap-4 items-start' : ''}>
+                                        <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed font-medium">
+                                          {q.prompt}
+                                        </div>
+                                        {q.imageUrl && (
+                                          <div className="border border-slate-200 rounded-xl p-2 bg-white flex justify-center">
+                                            <img src={q.imageUrl} alt="Ảnh Example mẫu" className="max-h-56 w-auto object-contain rounded" />
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </React.Fragment>
+                                );
+                              }
+
+                              displayGradedIdx += 1;
+                              const qOrder = displayGradedIdx;
+                              const flagged = Boolean(primaryPreviewFlagged[q.id]);
+                              const curVal = primaryPreviewAnswers[q.id];
+
+                              return (
+                                <React.Fragment key={q.id}>
+                                  {showGroupBanner && (
+                                    <div className="rounded-xl border border-slate-300 bg-slate-200/70 px-4 py-3 space-y-1">
+                                      {q.groupTitle && <div className="text-sm font-extrabold text-slate-800">{q.groupTitle}</div>}
+                                      {q.groupStem && <div className="text-xs text-slate-700 whitespace-pre-wrap">{q.groupStem}</div>}
+                                    </div>
+                                  )}
+                                  <div
+                                    id={`pri-preview-q-${q.id}`}
+                                    className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                                      <div className="flex items-center gap-2">
+                                        <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-bold">
+                                          Câu {qOrder}
+                                        </span>
+                                        <span className="text-xs font-semibold text-slate-500">
+                                          ({Number((Number(q.points) || 0).toFixed(2))} điểm)
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPrimaryPreviewFlagged((prev) => ({ ...prev, [q.id]: !prev[q.id] }))}
+                                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                                          flagged
+                                            ? 'bg-amber-50 border-amber-400 text-amber-800'
+                                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {flagged ? '★ Đã đánh dấu xem lại' : 'Đánh dấu xem lại'}
+                                      </button>
+                                    </div>
+
+                                    <div className={q.imageUrl ? 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_280px] gap-4 items-start' : 'space-y-3'}>
+                                      <div className="space-y-3">
+                                        {(q.type === 'true_false' ? (q.statements?.[0]?.text || q.prompt) : q.prompt) && (
+                                          <div className="text-sm sm:text-base text-slate-900 font-medium whitespace-pre-wrap leading-relaxed">
+                                            {q.type === 'true_false' ? (q.statements?.[0]?.text || q.prompt) : q.prompt}
+                                          </div>
+                                        )}
+
+                                        {q.type === 'mcq' && (
+                                          <div className="space-y-2">
+                                            {(q.options || []).map((opt, oIdx) => {
+                                              const selected = String(curVal ?? '') === String(oIdx);
+                                              return (
+                                                <label
+                                                  key={oIdx}
+                                                  className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
+                                                    selected
+                                                      ? 'border-blue-600 bg-blue-50/70'
+                                                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                                                  }`}
+                                                >
+                                                  <input
+                                                    type="radio"
+                                                    name={`pri_prev_q_${q.id}`}
+                                                    checked={selected}
+                                                    onChange={() => setPrimaryPreviewAnswers((prev) => ({ ...prev, [q.id]: String(oIdx) }))}
+                                                    className="mt-0.5"
+                                                  />
+                                                  <span className="text-sm text-slate-800">
+                                                    <strong className="mr-1.5">{String.fromCharCode(65 + oIdx)}.</strong>
+                                                    {opt}
+                                                  </span>
+                                                </label>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                        {q.type === 'true_false' && (
+                                          <div className="flex flex-wrap gap-3">
+                                            {[
+                                              { val: 'T', label: 'True (T)' },
+                                              { val: 'F', label: 'False (F)' },
+                                            ].map((opt) => {
+                                              const selected = String(curVal || '').toUpperCase() === opt.val;
+                                              return (
+                                                <label
+                                                  key={opt.val}
+                                                  className={`px-4 py-2.5 rounded-xl border text-sm font-semibold cursor-pointer inline-flex items-center gap-2 transition ${
+                                                    selected
+                                                      ? 'border-blue-600 bg-blue-50 text-blue-800'
+                                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                                  }`}
+                                                >
+                                                  <input
+                                                    type="radio"
+                                                    name={`pri_prev_tf_${q.id}`}
+                                                    checked={selected}
+                                                    onChange={() => setPrimaryPreviewAnswers((prev) => ({ ...prev, [q.id]: opt.val }))}
+                                                  />
+                                                  <span>{opt.label}</span>
+                                                </label>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                        {q.type === 'short' && (
+                                          <input
+                                            type="text"
+                                            value={curVal || ''}
+                                            onChange={(e) => setPrimaryPreviewAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                                            placeholder="Nhập câu trả lời của em..."
+                                            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        )}
+
+                                        {q.type === 'essay' && (
+                                          <textarea
+                                            rows={3}
+                                            value={curVal || ''}
+                                            onChange={(e) => setPrimaryPreviewAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                                            placeholder="Viết câu trả lời của em vào đây..."
+                                            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-blue-500"
+                                          />
+                                        )}
+                                      </div>
+
+                                      {q.imageUrl && (
+                                        <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex items-center justify-center">
+                                          <img
+                                            src={q.imageUrl}
+                                            alt={`Ảnh minh họa câu ${qOrder}`}
+                                            className="max-h-72 w-full object-contain rounded"
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </React.Fragment>
+                              );
+                            })}
+                          </div>
+
+                          {/* THANH ĐIỀU HƯỚNG SỐ CÂU (CHƯA LÀM / ĐÃ LÀM / ĐÁNH DẤU XEM LẠI) */}
+                          <aside className="lg:sticky lg:top-4 bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-sm">
+                            <div className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                              Bảng điều hướng câu hỏi ({previewGradedQs.length} câu)
+                            </div>
+                            <div className="grid grid-cols-5 gap-1.5">
+                              {previewGradedQs.map((q, idx) => {
+                                const answered = isQuestionAnswered(q);
+                                const flagged = Boolean(primaryPreviewFlagged[q.id]);
+                                return (
+                                  <button
+                                    key={q.id}
+                                    type="button"
+                                    onClick={() => {
+                                      const el = document.getElementById(`pri-preview-q-${q.id}`);
+                                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                    }}
+                                    className={`relative h-9 rounded-lg text-xs font-bold border transition ${
+                                      flagged
+                                        ? 'bg-amber-100 border-amber-500 text-amber-900'
+                                        : answered
+                                        ? 'bg-blue-600 border-blue-600 text-white'
+                                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {idx + 1}
+                                    {flagged && (
+                                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="space-y-1.5 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+                              <div className="flex items-center gap-2">
+                                <span className="w-3.5 h-3.5 rounded bg-white border border-slate-300 inline-block" />
+                                <span>Chưa làm ({unansweredNumbers.length})</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="w-3.5 h-3.5 rounded bg-blue-600 inline-block" />
+                                <span>Đã làm ({answeredTotal})</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="w-3.5 h-3.5 rounded bg-amber-100 border border-amber-500 inline-block" />
+                                <span>Đánh dấu xem lại ({Object.values(primaryPreviewFlagged).filter(Boolean).length})</span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setPrimaryPreviewConfirmOpen(true)}
+                              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm"
+                            >
+                              Nộp bài kiểm tra
+                            </button>
+                          </aside>
+                        </div>
+                      ) : (
+                        /* MÀN HÌNH KẾT QUẢ SAU KHI NỘP + CÔNG TẮC MỞ/KHÓA ĐÁP ÁN & GHI ĐÈ ĐIỂM GIÁO VIÊN */
+                        <div className="max-w-4xl mx-auto space-y-5 pb-12">
+                          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                              <div>
+                                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                                  Kết quả bài kiểm tra
+                                </div>
+                                <h3 className="text-lg font-extrabold text-slate-900 mt-0.5">{previewTitle}</h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                  Đã làm {gradingResult.answeredCount}/{gradingResult.gradedCount} câu tính điểm (không tính Example mẫu 0 điểm).
+                                </p>
+                              </div>
+                              <div className="text-right bg-slate-50 border border-slate-200 rounded-2xl px-5 py-3">
+                                <div className="text-xs font-semibold text-slate-500">Tổng điểm</div>
+                                <div className="text-3xl font-extrabold text-blue-700">
+                                  {gradingResult.totalEarned} <span className="text-base font-bold text-slate-500">/ {gradingResult.totalMax}</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* THANH ĐIỀU KHIỂN GIÁO VIÊN SAU KHI CHẤM */}
+                            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                                  Điều khiển của giáo viên sau khi chấm
+                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrimaryResultViewMode('score_only')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 ${
+                                      primaryResultViewMode === 'score_only'
+                                        ? 'bg-slate-900 border-slate-900 text-white'
+                                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    <EyeOff className="w-3.5 h-3.5" /> Chỉ hiện điểm (Khóa đáp án)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrimaryResultViewMode('with_answers')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 ${
+                                      primaryResultViewMode === 'with_answers'
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" /> Hiện kèm đáp án đúng (Mở đáp án)
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/80">
+                                <button
+                                  type="button"
+                                  onClick={() => setPrimaryPreviewTeacherEditMode((prev) => !prev)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 ${
+                                    primaryPreviewTeacherEditMode
+                                      ? 'bg-blue-600 border-blue-600 text-white'
+                                      : 'bg-white border-blue-300 text-blue-700 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  {primaryPreviewTeacherEditMode ? 'Ẩn khung sửa & ghi đè điểm' : 'Sửa đáp án / thêm biến thể / ghi đè điểm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleOpenPrimaryPreview}
+                                  className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" /> Làm lại bản xem trước
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleSyncPrimaryToEditor}
+                                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
+                                >
+                                  Đưa đề vào trình soạn thảo
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* HIỂN THỊ PHÍA HỌC SINH */}
+                          {primaryResultViewMode === 'score_only' && !primaryPreviewTeacherEditMode ? (
+                            <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-2 shadow-sm">
+                              <Lock className="w-7 h-7 text-slate-400 mx-auto" />
+                              <div className="text-sm font-bold text-slate-800">
+                                Chế độ Chỉ hiện điểm đang bật
+                              </div>
+                              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                                Học sinh chỉ xem được tổng điểm đạt được ({gradingResult.totalEarned}/{gradingResult.totalMax} điểm). Đáp án chi tiết đang được khóa — giáo viên có thể mở lại bằng nút <b>&ldquo;Hiện kèm đáp án đúng&rdquo;</b> ở trên.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {previewGradedQs.map((q, idx) => {
+                                const d = gradingResult.detailMap[q.id] || { earned: 0, maxPts: Number(q.points) || 0, isCorrect: false, hasOverride: false };
+                                const showAnswerToStudent = primaryResultViewMode === 'with_answers';
+                                return (
+                                  <div key={q.id} className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5 shadow-sm">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <span className="px-2.5 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">
+                                          Câu {idx + 1}
+                                        </span>
+                                        <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${
+                                          d.earned >= d.maxPts && d.maxPts > 0
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : d.earned > 0
+                                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                            : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                        }`}>
+                                          {d.earned} / {d.maxPts} điểm{d.hasOverride ? ' (đã ghi đè)' : ''}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="text-sm text-slate-800 font-medium whitespace-pre-wrap">
+                                      {q.type === 'true_false' ? (q.statements?.[0]?.text || q.prompt) : q.prompt}
+                                    </div>
+
+                                    {q.imageUrl && (
+                                      <img src={q.imageUrl} alt={`Ảnh câu ${idx + 1}`} className="max-h-48 rounded-lg border border-slate-200 object-contain" />
+                                    )}
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
+                                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                                        <span className="text-slate-500 font-semibold">Bài làm học sinh: </span>
+                                        <span className="font-bold text-slate-900">{formatStudentAnsLabel(q, primaryPreviewAnswers[q.id])}</span>
+                                      </div>
+                                      {showAnswerToStudent && (
+                                        <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                                          <span className="text-emerald-700 font-semibold">Đáp án đúng: </span>
+                                          <span className="font-bold text-emerald-900">{formatOfficialAnsLabel(q)}</span>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {/* BẢNG CHỈNH SỬA & GHI ĐÈ ĐIỂM CỦA GIÁO VIÊN SAU KHI CHẤM */}
+                                    {primaryPreviewTeacherEditMode && (
+                                      <div className="mt-2 pt-3 border-t border-dashed border-blue-200 bg-blue-50/40 rounded-xl p-3 space-y-2.5">
+                                        <div className="text-[11px] font-extrabold uppercase tracking-wide text-blue-800">
+                                          Chỉnh sửa &amp; Ghi đè điểm (Giáo viên)
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-3">
+                                          <div className="flex items-center gap-1.5 text-xs">
+                                            <span className="font-semibold text-slate-700">Ghi đè điểm câu này:</span>
+                                            <input
+                                              type="number"
+                                              step={0.25}
+                                              min={0}
+                                              max={Math.max(10, d.maxPts)}
+                                              value={primaryPreviewScoreOverrides[q.id] ?? d.earned}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                setPrimaryPreviewScoreOverrides((prev) => ({
+                                                  ...prev,
+                                                  [q.id]: v === '' ? '' : Number(v),
+                                                }));
+                                              }}
+                                              className="w-20 px-2 py-1 text-xs font-bold border border-blue-300 rounded-lg bg-white text-blue-900"
+                                            />
+                                            <span className="text-slate-500">/ {d.maxPts}đ</span>
+                                            {d.hasOverride && (
+                                              <button
+                                                type="button"
+                                                onClick={() => setPrimaryPreviewScoreOverrides((prev) => {
+                                                  const next = { ...prev };
+                                                  delete next[q.id];
+                                                  return next;
+                                                })}
+                                                className="text-[11px] font-semibold text-blue-700 hover:underline"
+                                              >
+                                                Khôi phục tự động ({d.autoEarned}đ)
+                                              </button>
+                                            )}
+                                          </div>
+
+                                          <div className="flex items-center gap-1.5 text-xs">
+                                            <span className="font-semibold text-slate-700">Điểm tối đa câu:</span>
+                                            <input
+                                              type="number"
+                                              step={0.25}
+                                              min={0}
+                                              max={10}
+                                              value={q.points}
+                                              onChange={(e) => {
+                                                const v = Number(e.target.value);
+                                                handlePrimaryUpdateQuestion(q.id, {
+                                                  points: Number.isFinite(v) && v >= 0 ? Number(v.toFixed(2)) : 0,
+                                                });
+                                              }}
+                                              className="w-16 px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-white"
+                                            />
+                                          </div>
+                                        </div>
+
+                                        <div className="space-y-1.5">
+                                          <textarea
+                                            rows={2}
+                                            value={q.type === 'true_false' ? (q.statements?.[0]?.text || q.prompt || '') : (q.prompt || '')}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              if (q.type === 'true_false') {
+                                                handlePrimaryUpdateQuestion(q.id, (cur) => ({
+                                                  ...cur,
+                                                  statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, answer: 'T', imageUrl: '' }), text: val }],
+                                                }));
+                                              } else {
+                                                handlePrimaryUpdateQuestion(q.id, { prompt: val });
+                                              }
+                                            }}
+                                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                                          />
+
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            {q.type === 'mcq' ? (
+                                              <select
+                                                value={String(q.answer ?? '')}
+                                                onChange={(e) => handlePrimaryUpdateQuestion(q.id, { answer: e.target.value })}
+                                                className="px-2.5 py-1 text-xs font-semibold border border-emerald-300 rounded-lg bg-white"
+                                              >
+                                                {(q.options || []).map((opt, oIdx) => (
+                                                  <option key={oIdx} value={String(oIdx)}>
+                                                    Đáp án đúng: {String.fromCharCode(65 + oIdx)}. {opt}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            ) : q.type === 'true_false' ? (
+                                              <select
+                                                value={String(q.statements?.[0]?.answer || q.answer || 'T').toUpperCase()}
+                                                onChange={(e) => handlePrimaryUpdateQuestion(q.id, (cur) => ({
+                                                  ...cur,
+                                                  answer: e.target.value,
+                                                  statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, text: cur.prompt || '', imageUrl: '' }), answer: e.target.value }],
+                                                }))}
+                                                className="px-2.5 py-1 text-xs font-semibold border border-emerald-300 rounded-lg bg-white"
+                                              >
+                                                <option value="T">Đáp án đúng: True (T)</option>
+                                                <option value="F">Đáp án đúng: False (F)</option>
+                                              </select>
+                                            ) : (
+                                              <input
+                                                type="text"
+                                                value={q.answer || ''}
+                                                onChange={(e) => handlePrimaryUpdateQuestion(q.id, { answer: e.target.value })}
+                                                placeholder="Sửa đáp án chính..."
+                                                className="flex-1 min-w-[160px] px-2.5 py-1 text-xs border border-emerald-300 rounded-lg bg-white font-semibold"
+                                              />
+                                            )}
+
+                                            <label className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer hover:bg-slate-50 inline-flex items-center gap-1">
+                                              <ImageIcon className="w-3.5 h-3.5" /> {q.imageUrl ? 'Đổi ảnh' : 'Gắn ảnh'}
+                                              <input
+                                                type="file"
+                                                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                                                className="hidden"
+                                                onChange={(e) => {
+                                                  if (e.target.files?.[0]) handlePrimaryAttachImageToQuestion(q.id, e.target.files[0]);
+                                                  e.target.value = '';
+                                                }}
+                                              />
+                                            </label>
+                                            {q.imageUrl && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrimaryUpdateQuestion(q.id, { imageUrl: '' })}
+                                                className="text-xs font-semibold text-red-600 hover:underline"
+                                              >
+                                                Xóa ảnh
+                                              </button>
+                                            )}
+                                          </div>
+
+                                          {(q.type === 'short' || q.type === 'essay' || q.type === 'mcq') && (
+                                            <div className="space-y-1">
+                                              <div className="flex flex-wrap items-center gap-1">
+                                                <span className="text-[11px] font-semibold text-slate-600">Biến thể chấp nhận:</span>
+                                                {(q.acceptedAnswers || []).map((v, vIdx) => (
+                                                  <span key={vIdx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                                                    {v}
+                                                    <button type="button" onClick={() => handlePrimaryRemoveVariant(q.id, vIdx)} className="hover:text-red-600">×</button>
+                                                  </span>
+                                                ))}
+                                              </div>
+                                              <div className="flex items-center gap-1.5">
+                                                <input
+                                                  type="text"
+                                                  value={primaryVariantInputs[q.id] || ''}
+                                                  onChange={(e) => setPrimaryVariantInputs((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                      e.preventDefault();
+                                                      handlePrimaryAddVariant(q.id);
+                                                    }
+                                                  }}
+                                                  placeholder="Thêm biến thể đáp án chấp nhận (tự chấm lại ngay)..."
+                                                  className="flex-1 px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handlePrimaryAddVariant(q.id)}
+                                                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold"
+                                                >
+                                                  + Thêm biến thể
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* HỘP THOẠI XÁC NHẬN NỘP BÀI */}
+                    {primaryPreviewConfirmOpen && (
+                      <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+                        <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200">
+                          <div className="flex items-start gap-3">
+                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              unansweredNumbers.length > 0 ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'
+                            }`}>
+                              <AlertTriangle className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <h3 className="text-base font-extrabold text-slate-900">Xác nhận nộp bài kiểm tra</h3>
+                              {unansweredNumbers.length > 0 ? (
+                                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                                  Em vẫn còn <strong className="text-amber-800">{unansweredNumbers.length} câu chưa làm</strong> (Câu {unansweredNumbers.slice(0, 12).join(', ')}{unansweredNumbers.length > 12 ? '...' : ''}). Em có chắc chắn muốn nộp bài ngay không?
+                                </p>
+                              ) : (
+                                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                                  Em đã hoàn thành tất cả <strong>{previewGradedQs.length}/{previewGradedQs.length}</strong> câu hỏi. Xác nhận nộp bài để chấm điểm?
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => setPrimaryPreviewConfirmOpen(false)}
+                              className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                            >
+                              Quay lại làm tiếp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                Object.values(primaryPreviewAudioRefs.current || {}).forEach((el) => {
+                                  if (el && typeof el.pause === 'function') el.pause();
+                                });
+                                setPrimaryPreviewPlayingKey('');
+                                setPrimaryPreviewConfirmOpen(false);
+                                setPrimaryPreviewSubmitted(true);
+                              }}
+                              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm"
+                            >
+                              Xác nhận nộp bài
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
