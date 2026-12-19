@@ -1479,6 +1479,14 @@ export default function App() {
   const [aiNumQuestions, setAiNumQuestions] = useState(10);
   const [uploadedFile, setUploadedFile] = useState(null);
   const [fileDragActive, setFileDragActive] = useState(false);
+  const [primaryGradePreset, setPrimaryGradePreset] = useState('G4');
+  const [primarySchoolName, setPrimarySchoolName] = useState('');
+  const [primaryClassName, setPrimaryClassName] = useState('');
+  const [primaryDurationMin, setPrimaryDurationMin] = useState(35);
+  const [primaryAutoSplitKey, setPrimaryAutoSplitKey] = useState(true);
+  const [primaryKeepExample, setPrimaryKeepExample] = useState(true);
+  const [primaryRawText, setPrimaryRawText] = useState('');
+  const [primaryAnswerKeyRaw, setPrimaryAnswerKeyRaw] = useState('');
   const importFileRef = useRef(null);
   const acceptImportedFile = (file) => {
     if (!file) return;
@@ -6643,6 +6651,137 @@ useEffect(() => {
                             acceptImportedFile(e.dataTransfer.files?.[0]);
                             if (importFileRef.current) importFileRef.current.value = '';
                           }}
+                          {createMode === 'primary' && (
+  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+    <div>
+      <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
+      <p className="text-sm text-slate-500 mt-1">
+        Cấu hình riêng cho đề Lớp 2–5: giữ dòng Example mẫu, hỗ trợ điểm lẻ và tự tách Audio Script &amp; Answer Key.
+      </p>
+    </div>
+
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      {[
+        { id: 'G2', label: 'Lớp 2', note: 'Nhiều ảnh, nối chữ', time: 30 },
+        { id: 'G3', label: 'Lớp 3', note: 'Nghe đánh số, T/F', time: 35 },
+        { id: 'G4', label: 'Lớp 4', note: 'Điền khuyết, viết đoạn', time: 35 },
+        { id: 'G5', label: 'Lớp 5', note: 'Trọng âm, sắp xếp câu', time: 40 },
+      ].map((g) => (
+        <button
+          key={g.id}
+          type="button"
+          onClick={() => {
+            setPrimaryGradePreset(g.id);
+            setPrimaryDurationMin(g.time);
+          }}
+          className={`p-3 rounded-xl border text-left transition-all ${
+            primaryGradePreset === g.id
+              ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <div className="font-bold text-sm">{g.label}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{g.note}</div>
+        </button>
+      ))}
+    </div>
+
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Trường (tùy chọn)</label>
+        <input
+          type="text"
+          value={primarySchoolName}
+          onChange={(e) => setPrimarySchoolName(e.target.value)}
+          placeholder="VD: Tiểu học ..."
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Lớp</label>
+        <input
+          type="text"
+          value={primaryClassName}
+          onChange={(e) => setPrimaryClassName(e.target.value)}
+          placeholder="VD: 5B"
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Thời gian (phút)</label>
+        <input
+          type="number"
+          min={10}
+          max={90}
+          value={primaryDurationMin}
+          onChange={(e) => setPrimaryDurationMin(Number(e.target.value) || 35)}
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+        />
+      </div>
+    </div>
+
+    <div className="flex flex-wrap gap-4 text-sm text-slate-700">
+      <label className="flex items-center gap-2 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={primaryAutoSplitKey}
+          onChange={(e) => setPrimaryAutoSplitKey(e.target.checked)}
+          className="rounded border-slate-300 text-blue-600"
+        />
+        <span>Tự tách <b>ANSWER KEY &amp; Audio Script</b></span>
+      </label>
+      <label className="flex items-center gap-2 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={primaryKeepExample}
+          onChange={(e) => setPrimaryKeepExample(e.target.checked)}
+          className="rounded border-slate-300 text-blue-600"
+        />
+        <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
+      </label>
+    </div>
+
+    <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5 space-y-2">
+      <div className="text-sm font-semibold text-emerald-800">
+        Dán đề Word / PDF / Text (có thể kèm ANSWER KEY / Audio script ở cuối)
+      </div>
+      <textarea
+        rows={6}
+        value={primaryRawText}
+        onChange={(e) => setPrimaryRawText(e.target.value)}
+        placeholder="Dán nội dung đề Tiếng Anh tiểu học vào đây..."
+        className="w-full p-3 text-sm border border-emerald-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+      />
+      <button
+        type="button"
+        onClick={() => {
+          const raw = primaryRawText || '';
+          const keyIdx = raw.search(/ANSWER\s*KEY|ĐÁP\s*ÁN/i);
+          if (primaryAutoSplitKey && keyIdx !== -1) {
+            setPrimaryAnswerKeyRaw(raw.slice(keyIdx).trim());
+          }
+        }}
+        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
+      >
+        Tách riêng Audio Script &amp; Answer Key
+      </button>
+    </div>
+
+    {primaryAnswerKeyRaw && (
+      <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3.5 space-y-2">
+        <div className="text-xs font-bold text-amber-800 uppercase tracking-wide">
+          Đã tách riêng (ẩn khỏi giao diện học sinh)
+        </div>
+        <textarea
+          rows={4}
+          value={primaryAnswerKeyRaw}
+          onChange={(e) => setPrimaryAnswerKeyRaw(e.target.value)}
+          className="w-full p-2.5 text-xs border border-amber-200 rounded-lg bg-white text-slate-700"
+        />
+      </div>
+    )}
+  </div>
+)}
                           className={`border-2 border-dashed rounded-2xl px-5 py-7 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
                           role="region"
                           aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
@@ -6877,7 +7016,25 @@ useEffect(() => {
                         <div className="text-[11px] leading-snug text-slate-500 mt-1">Tải đề có sẵn lên để AI bóc tách tự động thành đề thi online.</div>
                       </div>
                     </button>
-
+                      <button
+                    type="button"
+                    onClick={() => setCreateMode('primary')}
+                    className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
+                      createMode === 'primary'
+                        ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500'
+                        : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 font-bold text-sm">
+                      ★
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-slate-800">Tạo đề tiểu học</div>
+                      <div className="text-xs text-slate-500 mt-0.5 leading-snug">
+                        Tối ưu cho đề Lớp 2–5: nhiều ảnh, Example mẫu, tách Audio Script &amp; Answer Key.
+                      </div>
+                    </div>
+                  </button>
                     <button
                       type="button"
                       onClick={() => setCreateMode('ai_prompt')}
