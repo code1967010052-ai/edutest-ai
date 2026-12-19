@@ -512,6 +512,456 @@ function eduQuestionFromPlainText(prompt, i) {
     mediaUrl:'', maxPlays:0, explanation:'',explanationImageUrl:'',correctionText:'',questionRef:'' };
 }
 
+const PRIMARY_GRADE_LABELS = {
+  G2: 'Lớp 2',
+  G3: 'Lớp 3',
+  G4: 'Lớp 4',
+  G5: 'Lớp 5',
+};
+
+const PRIMARY_TEACHER_SECTION_LINE_RE =
+  /^\s*(?:[-–—=*#•■●►]+\s*)?(?:(?:PART|PHẦN)\s+[IVX\dA-Z]+\s*[.:\-–]?\s*|[IVX\dA-E]+[.)]\s+)?(?:ANSWER\s*KEYS?|ĐÁP\s*ÁN(?:\s*(?:VÀ|&)\s*(?:HƯỚNG\s*DẪN\s*CHẤM|THANG\s*ĐIỂM|BIỂU\s*ĐIỂM))?|HƯỚNG\s*DẪN\s*CHẤM|AUDIO\s*SCRIPTS?|AUDIOSCRIPTS?|TAPE\s*SCRIPTS?|TAPESCRIPTS?|LISTENING\s*SCRIPTS?|TRANSCRIPTS?|NỘI\s*DUNG\s*BÀI\s*NGHE|LỜI\s*BÀI\s*NGHE|KEY\s*[:\-])(?:\b|$)/i;
+
+const PRIMARY_TEACHER_INLINE_RE =
+  /\b(ANSWER\s*KEYS?|ĐÁP\s*ÁN(?:\s*(?:VÀ|&)\s*(?:HƯỚNG\s*DẪN\s*CHẤM|THANG\s*ĐIỂM|BIỂU\s*ĐIỂM))?|HƯỚNG\s*DẪN\s*CHẤM|AUDIO\s*SCRIPTS?|AUDIOSCRIPTS?|TAPE\s*SCRIPTS?|TAPESCRIPTS?|LISTENING\s*SCRIPTS?|TRANSCRIPTS?)\s*(?:[:\-–]|$)/i;
+
+const PRIMARY_AUDIO_HEADING_RE =
+  /(?:AUDIO\s*SCRIPTS?|AUDIOSCRIPTS?|TAPE\s*SCRIPTS?|TAPESCRIPTS?|LISTENING\s*SCRIPTS?|TRANSCRIPTS?|NỘI\s*DUNG\s*BÀI\s*NGHE|LỜI\s*BÀI\s*NGHE)/i;
+
+const PRIMARY_ANSWER_HEADING_RE =
+  /(?:ANSWER\s*KEYS?|ĐÁP\s*ÁN|HƯỚNG\s*DẪN\s*CHẤM|\bKEY\s*[:\-])/i;
+
+const PRIMARY_STUDENT_RESUME_RE =
+  /^\s*(?:PART|PHẦN)\s+[IVX\dA-E]+\b.*(?:READING|WRITING|PHONETICS|GRAMMAR|VOCABULARY|SPEAKING|LANGUAGE|ĐỌC|VIẾT|NGỮ\s*ÂM|TỪ\s*VỰNG)/i;
+
+function eduSplitPrimaryExamText(rawText, autoSplit = true) {
+  const normalized = String(rawText || '').replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) {
+    return { studentText: '', teacherKeyRaw: '', didSplit: false };
+  }
+  if (!autoSplit) {
+    return { studentText: normalized.trim(), teacherKeyRaw: '', didSplit: false };
+  }
+  const lines = normalized.split('\n');
+  const studentLines = [];
+  const teacherLines = [];
+  let mode = 'student'; // 'student' | 'audio_script' | 'answer_key'
+
+  for (const line of lines) {
+    if (mode === 'audio_script' && PRIMARY_STUDENT_RESUME_RE.test(line)) {
+      mode = 'student';
+      studentLines.push(line);
+      continue;
+    }
+    if (PRIMARY_TEACHER_SECTION_LINE_RE.test(line)) {
+      mode = PRIMARY_AUDIO_HEADING_RE.test(line) && !PRIMARY_ANSWER_HEADING_RE.test(line)
+        ? 'audio_script'
+        : 'answer_key';
+      teacherLines.push(line);
+      continue;
+    }
+    if (mode === 'student') {
+      const inlineMatch = line.match(PRIMARY_TEACHER_INLINE_RE);
+      if (inlineMatch && inlineMatch.index > 0) {
+        const before = line.slice(0, inlineMatch.index).trimEnd();
+        const after = line.slice(inlineMatch.index).trim();
+        if (before) studentLines.push(before);
+        if (after) teacherLines.push(after);
+        mode = PRIMARY_AUDIO_HEADING_RE.test(inlineMatch[1]) && !PRIMARY_ANSWER_HEADING_RE.test(inlineMatch[1])
+          ? 'audio_script'
+          : 'answer_key';
+      } else {
+        studentLines.push(line);
+      }
+    } else {
+      teacherLines.push(line);
+    }
+  }
+
+  return {
+    studentText: studentLines.join('\n').trim(),
+    teacherKeyRaw: teacherLines.join('\n').trim(),
+    didSplit: teacherLines.length > 0,
+  };
+}
+
+function eduParsePrimaryExamQuestions(studentText, teacherKeyRaw = '', options = {}) {
+  const keepExample = options.keepExample !== false;
+  const rawPts = Number(options.pointsPerQuestion);
+  const defaultPts = Number.isFinite(rawPts) && rawPts > 0
+    ? Number(rawPts.toFixed(2))
+    : 0.25;
+
+  const clean = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const normalizedStudent = String(studentText || '').replace(/\r\n?/g, '\n').trim();
+  const normalizedKey = String(teacherKeyRaw || '').replace(/\r\n?/g, '\n').trim();
+
+  // 1. Trích xuất danh sách đáp án từ khung ANSWER KEY / ĐÁP ÁN (bỏ qua dòng thuộc AUDIO SCRIPT)
+  const answerEntries = [];
+  if (normalizedKey) {
+    const keyLines = normalizedKey.split('\n');
+    const hasAudioHeader = keyLines.some((l) => PRIMARY_AUDIO_HEADING_RE.test(l));
+    const hasAnswerHeader = keyLines.some((l) => PRIMARY_ANSWER_HEADING_RE.test(l));
+    let keyZone = hasAudioHeader && !hasAnswerHeader ? 'audio_script' : (hasAudioHeader ? 'audio_script' : 'answer_key');
+
+    for (const rawLine of keyLines) {
+      const line = clean(rawLine);
+      if (!line) continue;
+      if (PRIMARY_ANSWER_HEADING_RE.test(line) && PRIMARY_TEACHER_SECTION_LINE_RE.test(line)) {
+        keyZone = 'answer_key';
+        continue;
+      }
+      if (PRIMARY_AUDIO_HEADING_RE.test(line) && PRIMARY_TEACHER_SECTION_LINE_RE.test(line)) {
+        keyZone = 'audio_script';
+        continue;
+      }
+      if (keyZone !== 'answer_key') continue;
+
+      const multiRe = /(?:^|\s)(\d{1,3})\s*[.):\-]\s*(TRUE|FALSE|[A-DTF])(?=\s|$|[;,])/gi;
+      const multiHits = [];
+      let m;
+      while ((m = multiRe.exec(line)) !== null) {
+        const num = Number(m[1]);
+        if (num >= 1 && num <= 200) {
+          let val = m[2].toUpperCase();
+          if (val === 'TRUE') val = 'T';
+          if (val === 'FALSE') val = 'F';
+          multiHits.push({ num, value: val });
+        }
+      }
+      if (multiHits.length >= 2) {
+        answerEntries.push(...multiHits);
+        continue;
+      }
+
+      const single = line.match(/^(?:Câu\s*|Question\s*)?(\d{1,3})\s*[.):\-]\s*(.+)$/i);
+      if (single) {
+        const num = Number(single[1]);
+        if (num >= 1 && num <= 200) {
+          let val = clean(single[2]);
+          if (/^TRUE$/i.test(val)) val = 'T';
+          else if (/^FALSE$/i.test(val)) val = 'F';
+          answerEntries.push({ num, value: val });
+        }
+      }
+    }
+  }
+
+  // 2. Phân tích phần đề học sinh
+  const parsePrimaryChoices = (str) => {
+    const re = /(?:^|\s)([A-Da-d])[.)]\s+/g;
+    const hits = [];
+    let m;
+    while ((m = re.exec(str)) !== null) {
+      hits.push({ letter: m[1].toUpperCase(), start: m.index, contentStart: m.index + m[0].length });
+    }
+    if (hits.length < 2) return null;
+    const expected = ['A', 'B', 'C', 'D'].slice(0, hits.length);
+    if (!hits.every((h, idx) => h.letter === expected[idx])) return null;
+    const prefix = str.slice(0, hits[0].start).trim();
+    const opts = hits.map((h, idx) => {
+      const end = idx + 1 < hits.length ? hits[idx + 1].start : str.length;
+      return str.slice(h.contentStart, end).trim();
+    });
+    if (opts.some((o) => !o)) return null;
+    return { prefix, options: opts };
+  };
+
+  const detectSectionPoints = (text) => {
+    const perQ = text.match(/(\d+(?:[.,]\d+)?)\s*(?:pts?|points?|điểm|đ)\s*(?:\/\s*(?:câu|question|item)|each|per\s+question)/i);
+    if (perQ) {
+      const val = Number(perQ[1].replace(',', '.'));
+      if (Number.isFinite(val) && val > 0 && val <= 10) return Number(val.toFixed(2));
+    }
+    const mult = text.match(/\d+\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:pts?|points?|điểm|đ)?/i);
+    if (mult) {
+      const val = Number(mult[1].replace(',', '.'));
+      if (Number.isFinite(val) && val > 0 && val <= 10) return Number(val.toFixed(2));
+    }
+    return null;
+  };
+
+  const detectTaskType = (taskText) => {
+    if (/\bTRUE\s*(?:\(T\))?\s*(?:OR|\/)\s*FALSE|\bT\s*(?:OR|\/)\s*F\b|ĐÚNG\s*(?:HAY|\/)\s*SAI/i.test(taskText)) {
+      return 'true_false';
+    }
+    if (/\b(?:CIRCLE|TICK|CHOOSE|SELECT)\b.*\b(?:A|B|C|D)\b|PHONETIC|STRESS|ODD\s*ONE\s*OUT|PRONOUNCED|TRỌNG\s*ÂM|TRẮC\s*NGHIỆM/i.test(taskText)) {
+      return 'mcq';
+    }
+    if (/\b(?:REORDER|ARRANGE|WRITE|COMPLETE|FILL|MATCH|LOOK\s+AND\s+WRITE|SẮP\s*XẾP|ĐIỀN\s*TỪ)\b/i.test(taskText)) {
+      return 'short';
+    }
+    return 'short';
+  };
+
+  const isExampleLine = (line) =>
+    /^(?:Example|Ex\.?\s*0|Ví\s*dụ|0\s*[.):\-])\b/i.test(line);
+
+  const lines = normalizedStudent ? normalizedStudent.split('\n') : [];
+  const questions = [];
+  let detectedTitle = '';
+  let currentPart = '';
+  let currentTask = '';
+  let currentGroupId = '';
+  let currentGroupTitle = '';
+  let currentGroupStemLines = [];
+  let currentSectionPts = null;
+  let lastQuestion = null;
+  let skippingExampleContinuation = false;
+  let lastWasKeptExample = false;
+  let exampleCount = 0;
+  let groupSeq = 0;
+  const stamp = Date.now();
+
+  const ensureGroup = (fallbackTitle) => {
+    if (!currentGroupId) {
+      groupSeq += 1;
+      currentGroupId = `pri_grp_${stamp}_${groupSeq}`;
+      currentGroupTitle = currentPart || fallbackTitle || `Phần ${groupSeq}`;
+    }
+  };
+
+  const attachStemToGroup = (gid, stemText) => {
+    for (const item of questions) {
+      if (item.groupId === gid) {
+        item.groupStem = stemText;
+      }
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = clean(lines[i]);
+    if (!line) continue;
+
+    if (!detectedTitle && i < 6 && /ĐỀ\s*(?:KIỂM\s*TRA|KHẢO\s*SÁT|THI)|FINAL\s*TEST|MID[- ]?TERM|ENGLISH\s*TEST|END[- ]?OF[- ]?TERM/i.test(line)) {
+      detectedTitle = line.slice(0, 120);
+      continue;
+    }
+
+    if (/^(?:PART|PHẦN)\s+[IVX\dA-E]+(?:\b|[.:\-–])/i.test(line)) {
+      currentPart = line;
+      currentTask = '';
+      currentGroupId = '';
+      currentGroupTitle = '';
+      currentGroupStemLines = [];
+      currentSectionPts = detectSectionPoints(line);
+      lastQuestion = null;
+      skippingExampleContinuation = false;
+      lastWasKeptExample = false;
+      continue;
+    }
+
+    const taskHeader = line.match(/^(?:Task|Exercise|Section|Bài|Dạng)\s*(?:[IVX]+|\d+)\s*[.:\-–)]?\s*(.*)$/i)
+      || (/(?:Listen|Read|Look|Circle|Choose|Write|Match|Complete|Reorder|Put|Odd|Tick|Number|Fill)/i.test(line)
+        && !parsePrimaryChoices(line)
+        && line.match(/^Question\s*\d+\s*[.:\-–)]\s*(.+)$/i));
+    if (taskHeader) {
+      groupSeq += 1;
+      currentTask = line;
+      currentGroupId = `pri_grp_${stamp}_${groupSeq}`;
+      currentGroupTitle = currentPart ? `${currentPart} — ${line.split(/[.:\-–]/)[0].trim()}` : line.split(/[.:\-–]/)[0].trim();
+      currentGroupStemLines = [line];
+      currentSectionPts = detectSectionPoints(line) ?? currentSectionPts;
+      lastQuestion = null;
+      skippingExampleContinuation = false;
+      lastWasKeptExample = false;
+      continue;
+    }
+
+    if (isExampleLine(line)) {
+      exampleCount += 1;
+      lastQuestion = null;
+      if (keepExample) {
+        ensureGroup('Hướng dẫn & Example mẫu');
+        currentGroupStemLines.push(line);
+        lastWasKeptExample = true;
+        skippingExampleContinuation = false;
+      } else {
+        skippingExampleContinuation = true;
+        lastWasKeptExample = false;
+      }
+      continue;
+    }
+
+    if (skippingExampleContinuation && /^[A-Da-d][.)]\s+/.test(line)) {
+      continue;
+    }
+    if (lastWasKeptExample && /^[A-Da-d][.)]\s+/.test(line)) {
+      currentGroupStemLines.push(line);
+      continue;
+    }
+    skippingExampleContinuation = false;
+    lastWasKeptExample = false;
+
+    const numbered = line.match(/^(?:(?:Câu|Question)\s*)?(\d{1,3})\s*[.):\-]\s*(.+)$/i);
+    if (numbered && Number(numbered[1]) >= 1 && Number(numbered[1]) <= 200) {
+      const n = Number(numbered[1]);
+      const rest = clean(numbered[2]);
+      const inlineChoice = parsePrimaryChoices(rest);
+      const inferredType = inlineChoice ? 'mcq' : detectTaskType(`${currentPart} ${currentTask}`);
+      const qPts = detectSectionPoints(rest) ?? currentSectionPts ?? defaultPts;
+      const promptText = inlineChoice ? (inlineChoice.prefix || `Câu ${n}`) : rest;
+      const opts = inlineChoice ? inlineChoice.options : (inferredType === 'mcq' ? ['', '', '', ''] : []);
+      const q = {
+        id: `pri_${stamp}_${questions.length + 1}_${Math.random().toString(36).slice(2, 6)}`,
+        questionRef: String(n),
+        type: inferredType,
+        prompt: inferredType === 'true_false' ? '' : promptText,
+        passage: '',
+        imageUrl: '',
+        mediaUrl: '',
+        maxPlays: 0,
+        prefixText: '',
+        options: opts,
+        optionImages: opts.map(() => ''),
+        answer: '',
+        statements: inferredType === 'true_false'
+          ? [{ id: `tf_pri_${stamp}_${questions.length + 1}`, text: promptText, answer: 'T', imageUrl: '' }]
+          : [],
+        groupId: currentGroupId,
+        groupTitle: currentGroupId ? currentGroupTitle : '',
+        groupStem: currentGroupId ? currentGroupStemLines.join('\n') : '',
+        correctionText: '',
+        explanation: '',
+        explanationImageUrl: '',
+        points: qPts,
+      };
+      questions.push(q);
+      lastQuestion = q;
+      continue;
+    }
+
+    // Các phương án A, B, C, (D) nằm trên dòng riêng dưới câu hỏi
+    if (lastQuestion) {
+      const inlineNextChoices = parsePrimaryChoices(line);
+      if (inlineNextChoices && !inlineNextChoices.prefix) {
+        lastQuestion.type = 'mcq';
+        lastQuestion.options = inlineNextChoices.options;
+        lastQuestion.optionImages = inlineNextChoices.options.map(() => '');
+        lastQuestion.statements = [];
+        if (!lastQuestion.prompt && lastQuestion.questionRef) {
+          lastQuestion.prompt = `Câu ${lastQuestion.questionRef}`;
+        }
+        continue;
+      }
+      const singleOpt = line.match(/^([A-Da-d])[.)]\s+(.+)$/);
+      if (singleOpt) {
+        const optIdx = singleOpt[1].toUpperCase().charCodeAt(0) - 65;
+        if (lastQuestion.type !== 'mcq' || (optIdx === 0 && lastQuestion.options.every((o) => !o))) {
+          lastQuestion.type = 'mcq';
+          lastQuestion.options = [];
+          lastQuestion.optionImages = [];
+          lastQuestion.statements = [];
+        }
+        while (lastQuestion.options.length <= optIdx) {
+          lastQuestion.options.push('');
+          lastQuestion.optionImages.push('');
+        }
+        lastQuestion.options[optIdx] = clean(singleOpt[2]);
+        continue;
+      }
+    }
+
+    // Dòng dẫn / đoạn văn nằm trước câu hỏi trong nhóm
+    if (!lastQuestion) {
+      if (!/^(?:_?The end_?|Hết|School:|Class:|Name:|Full name:|Time:|Năm học|Phòng Giáo dục|Trường\s*:)/i.test(line)) {
+        if (currentGroupId) {
+          currentGroupStemLines.push(line);
+          attachStemToGroup(currentGroupId, currentGroupStemLines.join('\n'));
+        }
+      }
+    } else {
+      if (lastQuestion.type === 'true_false' && lastQuestion.statements?.[0]) {
+        lastQuestion.statements[0].text = `${lastQuestion.statements[0].text}\n${line}`.trim();
+      } else {
+        lastQuestion.prompt = `${lastQuestion.prompt}\n${line}`.trim();
+      }
+    }
+  }
+
+  // Fallback nếu người dùng dán văn bản tự do không có câu đánh số
+  if (questions.length === 0 && normalizedStudent) {
+    const plainPrompts = eduSplitPrimaryExamText(normalizedStudent, false).studentText;
+    const chunks = eduSplitPlainExamText(plainPrompts);
+    chunks.forEach((chunk, idx) => {
+      const item = eduQuestionFromPlainText(chunk, idx);
+      item.id = `pri_plain_${stamp}_${idx + 1}`;
+      item.questionRef = String(idx + 1);
+      item.points = defaultPts;
+      questions.push(item);
+    });
+  }
+
+  // Nếu có Example mẫu được giữ mà chưa gắn vào câu nào (ví dụ đề chỉ mới dán Example)
+  if (questions.length === 0 && keepExample && currentGroupStemLines.length > 0) {
+    questions.push({
+      id: `pri_ex_${stamp}_1`,
+      questionRef: '1',
+      type: 'mcq',
+      prompt: '',
+      passage: '',
+      imageUrl: '',
+      mediaUrl: '',
+      maxPlays: 0,
+      prefixText: '',
+      options: ['', '', '', ''],
+      optionImages: ['', '', '', ''],
+      answer: '0',
+      statements: [],
+      groupId: currentGroupId,
+      groupTitle: currentGroupTitle || 'Phần 1',
+      groupStem: currentGroupStemLines.join('\n'),
+      correctionText: '',
+      explanation: '',
+      explanationImageUrl: '',
+      points: defaultPts,
+    });
+  }
+
+  // 3. Ghép đáp án theo thứ tự số câu (hỗ trợ cả đánh số liên tục 1..20 và đánh lại 1..4 mỗi Task)
+  let matchedAnswers = 0;
+  if (answerEntries.length > 0 && questions.length > 0) {
+    const queue = [...answerEntries];
+    for (const q of questions) {
+      const qNum = Number(q.questionRef);
+      if (!Number.isFinite(qNum)) continue;
+      const hitIdx = queue.findIndex((entry) => entry.num === qNum);
+      if (hitIdx === -1) continue;
+      const [{ value: ans }] = queue.splice(hitIdx, 1);
+      if (!ans) continue;
+
+      if (q.type === 'mcq') {
+        const letter = ans.match(/^([A-D])$/i)?.[1]?.toUpperCase();
+        if (letter) {
+          const idx = letter.charCodeAt(0) - 65;
+          if (idx >= 0 && idx < q.options.length) {
+            q.answer = String(idx);
+            matchedAnswers += 1;
+          }
+        }
+      } else if (q.type === 'true_false') {
+        const tf = ans.trim().toUpperCase();
+        if (tf === 'T' || tf === 'F') {
+          if (q.statements?.[0]) q.statements[0].answer = tf;
+          q.answer = tf;
+          matchedAnswers += 1;
+        }
+      } else {
+        q.answer = ans;
+        matchedAnswers += 1;
+      }
+    }
+  }
+
+  return {
+    questions,
+    detectedTitle,
+    matchedAnswers,
+    totalParsedAnswers: answerEntries.length,
+    exampleCount,
+  };
+}
+
 // Dùng ảnh gốc PDF, cắt bằng toạ độ thực (không phụ thuộc Gemini / OCR).
 async function eduCropManualPage(dataUrl, rectangle) {
   return new Promise((resolve, reject) => {
@@ -1485,8 +1935,10 @@ export default function App() {
   const [primaryDurationMin, setPrimaryDurationMin] = useState(35);
   const [primaryAutoSplitKey, setPrimaryAutoSplitKey] = useState(true);
   const [primaryKeepExample, setPrimaryKeepExample] = useState(true);
+  const [primaryPointsPerQuestion, setPrimaryPointsPerQuestion] = useState(0.25);
   const [primaryRawText, setPrimaryRawText] = useState('');
   const [primaryAnswerKeyRaw, setPrimaryAnswerKeyRaw] = useState('');
+  const [primarySplitStatus, setPrimarySplitStatus] = useState('');
   const importFileRef = useRef(null);
   const acceptImportedFile = (file) => {
     if (!file) return;
@@ -3081,6 +3533,108 @@ export default function App() {
     if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
     setCreateStep('editor');
     setAiErrorMsg('');
+  };
+
+  const handleSplitPrimaryExam = () => {
+    const raw = String(primaryRawText || '');
+    if (!raw.trim()) {
+      setPrimarySplitStatus('Vui lòng dán nội dung đề trước khi tách.');
+      return;
+    }
+    if (!primaryAutoSplitKey) {
+      setPrimarySplitStatus('Đang tắt tùy chọn "Tự tách ANSWER KEY & Audio Script" — giữ nguyên toàn bộ nội dung đề.');
+      return;
+    }
+    const { studentText, teacherKeyRaw, didSplit } = eduSplitPrimaryExamText(raw, true);
+    if (didSplit) {
+      setPrimaryRawText(studentText);
+      setPrimaryAnswerKeyRaw(teacherKeyRaw);
+      setPrimarySplitStatus('Đã tách riêng phần đề học sinh và chuyển ANSWER KEY / Audio Script vào khung ẩn bên dưới.');
+    } else {
+      setPrimarySplitStatus('Không tìm thấy mục ANSWER KEY / ĐÁP ÁN / AUDIO SCRIPT / TAPE SCRIPT trong phần đề hiện tại.');
+    }
+  };
+
+  const handleSyncPrimaryToEditor = () => {
+    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+    const durationVal = Number(primaryDurationMin) || 35;
+    const rawPts = Number(primaryPointsPerQuestion);
+    const pointStep = Number.isFinite(rawPts) && rawPts > 0 ? Number(rawPts.toFixed(2)) : 0.25;
+
+    let studentText = String(primaryRawText || '').trim();
+    let finalKeyRaw = String(primaryAnswerKeyRaw || '').trim();
+
+    if (primaryAutoSplitKey && studentText) {
+      const splitRes = eduSplitPrimaryExamText(studentText, true);
+      if (splitRes.didSplit) {
+        studentText = splitRes.studentText;
+        finalKeyRaw = splitRes.teacherKeyRaw || finalKeyRaw;
+        setPrimaryRawText(studentText);
+        setPrimaryAnswerKeyRaw(finalKeyRaw);
+      }
+    }
+
+    const parsed = eduParsePrimaryExamQuestions(studentText, finalKeyRaw, {
+      keepExample: primaryKeepExample,
+      pointsPerQuestion: pointStep,
+    });
+
+    const cleanSchool = primarySchoolName.trim();
+    const cleanClass = primaryClassName.trim();
+    const classLabel = cleanClass ? (/^lớp\s+/i.test(cleanClass) ? cleanClass : `Lớp ${cleanClass}`) : '';
+    const autoTitle = [
+      `Đề kiểm tra Tiếng Anh ${gradeLabel}`,
+      classLabel,
+      cleanSchool,
+    ].filter(Boolean).join(' - ');
+    const nextTitle = parsed.detectedTitle || autoTitle;
+
+    const metaParts = [
+      cleanSchool ? `Trường: ${cleanSchool}` : '',
+      cleanClass ? `Lớp: ${cleanClass}` : '',
+      `Khối: ${gradeLabel}`,
+      `Thời gian: ${durationVal} phút`,
+      `Điểm mặc định: ${pointStep} điểm/câu`,
+      primaryKeepExample ? 'Giữ dòng Example mẫu (không tính điểm)' : '',
+    ].filter(Boolean);
+
+    const nextQuestions = parsed.questions.length > 0
+      ? parsed.questions
+      : [{ ...buildNewQuestion('mcq'), points: pointStep }];
+
+    const objTotal = Number(nextQuestions.filter(q => q.type !== 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
+    const essTotal = Number(nextQuestions.filter(q => q.type === 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
+    const sumTotal = Number((objTotal + essTotal).toFixed(2));
+
+    setExamTitle(nextTitle);
+    setExamGrade(gradeLabel);
+    setExamSubject('Tiếng Anh');
+    setExamDuration(durationVal);
+    setExamDescription(metaParts.join(' • '));
+    setRawPasteText(studentText);
+    setQuestions(nextQuestions);
+    setExamTotalScore(sumTotal || 10);
+    setMcqGroupScore(objTotal);
+    setEssayGroupScore(essTotal);
+
+    const noticeParts = [
+      `Đã đồng bộ chế độ Tiểu học (${gradeLabel}${cleanClass ? ` - ${cleanClass}` : ''}, ${durationVal} phút)`,
+      `${nextQuestions.length} câu (${sumTotal} điểm, bước điểm lẻ ${pointStep})`,
+    ];
+    if (parsed.matchedAnswers > 0) {
+      noticeParts.push(`đã tự ghép ${parsed.matchedAnswers}/${nextQuestions.length} đáp án`);
+    }
+    if (primaryKeepExample && parsed.exampleCount > 0) {
+      noticeParts.push(`giữ ${parsed.exampleCount} dòng Example mẫu (0 điểm)`);
+    }
+    if (finalKeyRaw) {
+      noticeParts.push('ANSWER KEY / Audio Script đã tách riêng, ẩn khỏi học sinh');
+    }
+
+    setImportReviewNotice(noticeParts.join(' • ') + '.');
+    setPrimarySplitStatus('');
+    setAiErrorMsg('');
+    setCreateStep('editor');
   };
 
   const handleApproveAiQuestions = () => {
@@ -6611,6 +7165,8 @@ useEffect(() => {
                           <Sparkles className="w-6 h-6 text-blue-600" />
                           {createMode === 'ai_file'
                             ? 'Nhập đề thông minh từ File Word / PDF / Ảnh'
+                            : createMode === 'primary'
+                            ? 'Tạo đề kiểm tra Tiếng Anh Tiểu học (Lớp 2–5)'
                             : createMode === 'ai_prompt'
                             ? 'AI tự động biên soạn đề theo yêu cầu'
                             : 'Soạn thủ công & Dán ảnh chụp đề thi'}
@@ -6684,137 +7240,6 @@ useEffect(() => {
                             </div>
                           )}
                         </div>
-{createMode === 'primary' && (
-  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-    <div>
-      <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
-      <p className="text-sm text-slate-500 mt-1">
-        Cấu hình riêng cho đề Lớp 2–5: giữ dòng Example mẫu, hỗ trợ điểm lẻ và tự tách Audio Script &amp; Answer Key.
-      </p>
-    </div>
-
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-      {[
-        { id: 'G2', label: 'Lớp 2', note: 'Nhiều ảnh, nối chữ', time: 30 },
-        { id: 'G3', label: 'Lớp 3', note: 'Nghe đánh số, T/F', time: 35 },
-        { id: 'G4', label: 'Lớp 4', note: 'Điền khuyết, viết đoạn', time: 35 },
-        { id: 'G5', label: 'Lớp 5', note: 'Trọng âm, sắp xếp câu', time: 40 },
-      ].map((g) => (
-        <button
-          key={g.id}
-          type="button"
-          onClick={() => {
-            setPrimaryGradePreset(g.id);
-            setPrimaryDurationMin(g.time);
-          }}
-          className={`p-3 rounded-xl border text-left transition-all ${
-            primaryGradePreset === g.id
-              ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500'
-              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <div className="font-bold text-sm">{g.label}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">{g.note}</div>
-        </button>
-      ))}
-    </div>
-
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-      <div>
-        <label className="block text-xs font-medium text-slate-600 mb-1">Trường (tùy chọn)</label>
-        <input
-          type="text"
-          value={primarySchoolName}
-          onChange={(e) => setPrimarySchoolName(e.target.value)}
-          placeholder="VD: Tiểu học ..."
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-        />
-      </div>
-      <div>
-        <label className="block text-xs font-medium text-slate-600 mb-1">Lớp</label>
-        <input
-          type="text"
-          value={primaryClassName}
-          onChange={(e) => setPrimaryClassName(e.target.value)}
-          placeholder="VD: 5B"
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-        />
-      </div>
-      <div>
-        <label className="block text-xs font-medium text-slate-600 mb-1">Thời gian (phút)</label>
-        <input
-          type="number"
-          min={10}
-          max={90}
-          value={primaryDurationMin}
-          onChange={(e) => setPrimaryDurationMin(Number(e.target.value) || 35)}
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-        />
-      </div>
-    </div>
-
-    <div className="flex flex-wrap gap-4 text-sm text-slate-700">
-      <label className="flex items-center gap-2 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={primaryAutoSplitKey}
-          onChange={(e) => setPrimaryAutoSplitKey(e.target.checked)}
-          className="rounded border-slate-300 text-blue-600"
-        />
-        <span>Tự tách <b>ANSWER KEY &amp; Audio Script</b></span>
-      </label>
-      <label className="flex items-center gap-2 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={primaryKeepExample}
-          onChange={(e) => setPrimaryKeepExample(e.target.checked)}
-          className="rounded border-slate-300 text-blue-600"
-        />
-        <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
-      </label>
-    </div>
-
-    <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5 space-y-2">
-      <div className="text-sm font-semibold text-emerald-800">
-        Dán đề Word / PDF / Text (có thể kèm ANSWER KEY / Audio script ở cuối)
-      </div>
-      <textarea
-        rows={6}
-        value={primaryRawText}
-        onChange={(e) => setPrimaryRawText(e.target.value)}
-        placeholder="Dán nội dung đề Tiếng Anh tiểu học vào đây..."
-        className="w-full p-3 text-sm border border-emerald-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
-      />
-      <button
-        type="button"
-        onClick={() => {
-          const raw = primaryRawText || '';
-          const keyIdx = raw.search(/ANSWER\s*KEY|ĐÁP\s*ÁN/i);
-          if (primaryAutoSplitKey && keyIdx !== -1) {
-            setPrimaryAnswerKeyRaw(raw.slice(keyIdx).trim());
-          }
-        }}
-        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
-      >
-        Tách riêng Audio Script & Answer Key
-      </button>
-    </div>
-
-    {primaryAnswerKeyRaw && (
-      <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3.5 space-y-2">
-        <div className="text-xs font-bold text-amber-800 uppercase tracking-wide">
-          Đã tách riêng (ẩn khỏi giao diện học sinh)
-        </div>
-        <textarea
-          rows={4}
-          value={primaryAnswerKeyRaw}
-          onChange={(e) => setPrimaryAnswerKeyRaw(e.target.value)}
-          className="w-full p-2.5 text-xs border border-amber-200 rounded-lg bg-white text-slate-700"
-        />
-      </div>
-    )}
-  </div>
-)}
                         {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
                           <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
                         )}
@@ -6882,6 +7307,191 @@ useEffect(() => {
                           <Wand2 className="w-5 h-5" />
                           {aiProcessing ? aiStatusText : 'Phân tích đề & Chuyển sang trang chỉnh sửa'}
                         </button>}
+                      </div>
+                    )}
+
+                    {createMode === 'primary' && (
+                      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+                        <div>
+                          <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
+                          <p className="text-sm text-slate-500 mt-1">
+                            Cấu hình riêng cho đề Lớp 2–5: giữ dòng Example mẫu, hỗ trợ điểm lẻ (0.25 / 0.5 / 0.75) và tự tách Audio Script &amp; Answer Key.
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                          {[
+                            { id: 'G2', label: 'Lớp 2', note: 'Nhiều ảnh, nối chữ', time: 30 },
+                            { id: 'G3', label: 'Lớp 3', note: 'Nghe đánh số, T/F', time: 35 },
+                            { id: 'G4', label: 'Lớp 4', note: 'Điền khuyết, viết đoạn', time: 35 },
+                            { id: 'G5', label: 'Lớp 5', note: 'Trọng âm, sắp xếp câu', time: 40 },
+                          ].map((g) => (
+                            <button
+                              key={g.id}
+                              type="button"
+                              onClick={() => {
+                                setPrimaryGradePreset(g.id);
+                                setPrimaryDurationMin(g.time);
+                              }}
+                              className={`p-3 rounded-xl border text-left transition-all ${
+                                primaryGradePreset === g.id
+                                  ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="font-bold text-sm">{g.label}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">{g.note}</div>
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1">Trường (tùy chọn)</label>
+                            <input
+                              type="text"
+                              value={primarySchoolName}
+                              onChange={(e) => setPrimarySchoolName(e.target.value)}
+                              placeholder="VD: Tiểu học ..."
+                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1">Lớp</label>
+                            <input
+                              type="text"
+                              value={primaryClassName}
+                              onChange={(e) => setPrimaryClassName(e.target.value)}
+                              placeholder="VD: 5B"
+                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1">Thời gian (phút)</label>
+                            <input
+                              type="number"
+                              min={10}
+                              max={90}
+                              value={primaryDurationMin}
+                              onChange={(e) => setPrimaryDurationMin(Number(e.target.value) || 35)}
+                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 mb-1">Điểm mỗi câu (điểm lẻ)</label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0.05}
+                                max={10}
+                                step={0.25}
+                                value={primaryPointsPerQuestion}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  setPrimaryPointsPerQuestion(Number.isFinite(val) && val > 0 ? val : 0.25);
+                                }}
+                                className="w-20 px-2.5 py-2 text-sm border border-slate-200 rounded-lg bg-white font-semibold"
+                              />
+                              <div className="flex flex-wrap gap-1">
+                                {[0.25, 0.5, 0.75, 1].map((pt) => (
+                                  <button
+                                    key={pt}
+                                    type="button"
+                                    onClick={() => setPrimaryPointsPerQuestion(pt)}
+                                    className={`px-1.5 py-1 text-[11px] font-bold rounded border transition ${
+                                      Number(primaryPointsPerQuestion) === pt
+                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {pt}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-4 text-sm text-slate-700">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={primaryAutoSplitKey}
+                              onChange={(e) => setPrimaryAutoSplitKey(e.target.checked)}
+                              className="rounded border-slate-300 text-blue-600"
+                            />
+                            <span>Tự tách <b>ANSWER KEY &amp; Audio Script</b></span>
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={primaryKeepExample}
+                              onChange={(e) => setPrimaryKeepExample(e.target.checked)}
+                              className="rounded border-slate-300 text-blue-600"
+                            />
+                            <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
+                          </label>
+                        </div>
+
+                        <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5 space-y-2.5">
+                          <div className="text-sm font-semibold text-emerald-800">
+                            Dán đề Word / PDF / Text (có thể kèm ANSWER KEY / Audio script ở cuối)
+                          </div>
+                          <textarea
+                            rows={6}
+                            value={primaryRawText}
+                            onChange={(e) => {
+                              setPrimaryRawText(e.target.value);
+                              if (primarySplitStatus) setPrimarySplitStatus('');
+                            }}
+                            placeholder="Dán nội dung đề Tiếng Anh tiểu học vào đây..."
+                            className="w-full p-3 text-sm border border-emerald-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                          />
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={handleSplitPrimaryExam}
+                              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
+                            >
+                              Tách riêng Audio Script &amp; Answer Key
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSyncPrimaryToEditor}
+                              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition shadow-sm"
+                            >
+                              Đưa đề vào trình soạn thảo
+                            </button>
+                          </div>
+                          {primarySplitStatus && (
+                            <p className="text-xs font-medium text-emerald-800 bg-white/80 border border-emerald-200 rounded-lg px-3 py-2">
+                              {primarySplitStatus}
+                            </p>
+                          )}
+                        </div>
+
+                        {primaryAnswerKeyRaw && (
+                          <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-xs font-bold text-amber-800 uppercase tracking-wide">
+                                Đã tách riêng (ẩn khỏi giao diện học sinh)
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryAnswerKeyRaw('')}
+                                className="text-[11px] font-semibold text-amber-700 hover:text-amber-950 underline"
+                              >
+                                Xóa khung tách
+                              </button>
+                            </div>
+                            <textarea
+                              rows={4}
+                              value={primaryAnswerKeyRaw}
+                              onChange={(e) => setPrimaryAnswerKeyRaw(e.target.value)}
+                              className="w-full p-2.5 text-xs border border-amber-200 rounded-lg bg-white text-slate-700"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -7015,25 +7625,25 @@ useEffect(() => {
                         <div className="text-[11px] leading-snug text-slate-500 mt-1">Tải đề có sẵn lên để AI bóc tách tự động thành đề thi online.</div>
                       </div>
                     </button>
-                      <button
-                    type="button"
-                    onClick={() => setCreateMode('primary')}
-                    className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
-                      createMode === 'primary'
-                        ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500'
-                        : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 font-bold text-sm">
-                      ★
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-slate-800">Tạo đề tiểu học</div>
-                      <div className="text-xs text-slate-500 mt-0.5 leading-snug">
-                        Tối ưu cho đề Lớp 2–5: nhiều ảnh, Example mẫu, tách Audio Script &amp; Answer Key.
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('primary')}
+                      className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
+                        createMode === 'primary'
+                          ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500'
+                          : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 font-bold text-sm">
+                        ★
                       </div>
-                    </div>
-                  </button>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-800">Tạo đề tiểu học</div>
+                        <div className="text-xs text-slate-500 mt-0.5 leading-snug">
+                          Tối ưu cho đề Lớp 2–5: nhiều ảnh, Example mẫu, tách Audio Script &amp; Answer Key.
+                        </div>
+                      </div>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setCreateMode('ai_prompt')}
@@ -7079,6 +7689,19 @@ useEffect(() => {
                       <span><strong>Kết quả quét:</strong> {importReviewNotice}</span>
                       <button type="button" aria-label="Ẩn thông báo quét" onClick={() => setImportReviewNotice('')} className="text-amber-700 hover:text-amber-950 shrink-0"><X className="w-4 h-4" /></button>
                     </div>
+                  )}
+                  {primaryAnswerKeyRaw && (
+                    <details className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-950">
+                      <summary className="cursor-pointer font-bold text-xs uppercase tracking-wide text-amber-800">
+                        Audio Script &amp; Answer Key đã tách riêng (chỉ hiển thị cho giáo viên, ẩn khỏi học sinh)
+                      </summary>
+                      <textarea
+                        rows={4}
+                        value={primaryAnswerKeyRaw}
+                        onChange={(e) => setPrimaryAnswerKeyRaw(e.target.value)}
+                        className="mt-2 w-full p-2.5 text-xs border border-amber-200 rounded-lg bg-white text-slate-700"
+                      />
+                    </details>
                   )}
                   {aiAssistantNotice && <div role="status" className="rounded-xl bg-blue-50 border border-blue-200 p-3 text-sm text-blue-900 flex items-start justify-between gap-2"><span>{aiAssistantNotice}</span><button type="button" onClick={()=>setAiAssistantNotice('')} aria-label="Đóng thông báo"><X className="w-4 h-4" /></button></div>}
                   {/* Thanh trên cùng: Tên đề + Nút Lưu + Nút Hủy */}
