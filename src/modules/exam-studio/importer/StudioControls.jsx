@@ -60,12 +60,12 @@ export function PromptTools({q,patch,change,media}) {
       return <OrderTools key={st.id} kind="statements" parent={q.id} items={q.statements} index={index} change={change}>
         <input className="flex-1 border rounded p-1" value={st.text} onChange={e=>edit({text:e.target.value})}/>
         {st.imageUrl && <img className="h-12" src={st.imageUrl} alt="Nhận định"/>}
-        <select value={st.answer || ''} onChange={e=>edit({answer:e.target.value})}><option value="">Đáp án</option><option>T</option><option>F</option></select>
+        <select data-part={st.id} value={st.answer || ''} onChange={e=>edit({answer:e.target.value})}><option value="">Đáp án</option><option>T</option><option>F</option></select>
         <button type="button" onClick={()=>patch({statements:q.statements.filter(s=>s!==st)})}>Xóa ý</button>
       </OrderTools>;
     })}
     {q.type==='true_false' && <button type="button" onClick={()=>patch({statements:[...(q.statements?.length?q.statements:[{id:crypto.randomUUID(),text:q.prompt,answer:q.answer || ''}]),{id:crypto.randomUUID(),text:'',answer:''}],prompt:q.statements?.length?q.prompt:''})}>+ Nhận định</button>}
-    {q.type==='error_correction' && <input placeholder="Sửa thành" value={q.correctionText || ''} onChange={e=>patch({correctionText:e.target.value})}/>}
+    {q.type==='error_correction' && <input data-field="fix" placeholder="Sửa thành" value={q.correctionText || ''} onChange={e=>patch({correctionText:e.target.value})}/>}
     <details><summary className="cursor-pointer">Lời giải và nội dung bổ sung</summary>
       <textarea className="w-full p-2 border rounded" placeholder="Giải thích" value={q.explanation || ''} onChange={e=>patch({explanation:e.target.value})}/>
       {q.explanationImageUrl && <img className="max-h-40" src={q.explanationImageUrl} alt="Lời giải"/>}

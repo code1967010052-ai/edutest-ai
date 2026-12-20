@@ -8,19 +8,33 @@ const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,f
 plugins:[{name:'memory',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
 const mod={};
 const user={id:'test',name:'Test',role:'teacher',workspaceIds:['ws']};
-globalThis.localStorage={getItem:key=>key==='edutest_session_user_v1'?JSON.stringify(user):null,setItem(){},removeItem(){}};
+const settings=new Map(),spoken=[];
+let cancellations=0;
+globalThis.localStorage={getItem:key=>key==='edutest_session_user_v1'?JSON.stringify(user):settings.get(key)??null,setItem:(k,v)=>settings.set(k,v),removeItem:k=>settings.delete(k)};
 globalThis.window={location:{search:''},addEventListener(){},removeEventListener(){},confirm:()=>true};
 globalThis.document={documentElement:{style:{}},body:{style:{}}};
-let saved,notify;
+window.navigator={userActivation:{isActive:true}};
+window.speechSynthesis={getVoices:()=>[{name:'Nam Minh',lang:'vi-VN'},{name:'Hoài My',lang:'vi-VN'}],speak:u=>spoken.push(u),cancel:()=>cancellations++};
+globalThis.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+let saved,notify,assignment;
+const submitted=[];
+const storage=new Map();
 const ref=(...a)=>a.at(-1);
 const firestore={
   collection:ref,doc:ref,getDoc:async()=>({exists:()=>true,data:()=>({})}),
   onSnapshot:(name,cb)=>{
     if(name==='workspaces')cb({docs:[{id:'ws',data:()=>({name:'Test'})}]});
-    if(name==='exams')notify=cb;
+    if(name==='exams'){
+      notify=cb;
+      if(saved)cb({docs:[{id:'exam',data:()=>saved}]});
+    }
+    if(name==='assignments'&&assignment)cb({docs:[{id:'task',data:()=>assignment}]});
+    if(name==='students'&&assignment)cb({docs:[{id:user.id,data:()=>user}]});
+    if(name==='submissions')cb({docs:submitted.map((data,i)=>({id:String(i),data:()=>data}))});
     return ()=>{};
   },
   addDoc:async(name,data)=>{
+    if(name==='submissions')submitted.push(JSON.parse(JSON.stringify(data)));
     if(name==='exams'){saved=JSON.parse(JSON.stringify(data));notify({docs:[{id:'exam',data:()=>saved}]});}
     return {id:'exam'};
   },
@@ -38,19 +52,123 @@ const click=async label=>{
 };
 try{
   await act(async()=>{tree=create(React.createElement(mod.exports.default));});
+  const speaker=label=>tree.root.findByProps({title:label});
+  assert.equal(spoken.length,1);
+  assert.equal(spoken[0].voice.name,'Hoài My');
+  assert.equal(spoken[0].rate,.95);
+  assert(spoken[0].text.startsWith('Chào mừng thầy cô'));
+  act(()=>speaker('Tắt giọng chào mừng').props.onClick());
+  assert.equal(cancellations,1);
+  act(()=>tree.unmount());
+  await act(async()=>{tree=create(React.createElement(mod.exports.default));});
+  assert.equal(spoken.length,1);
+  act(()=>speaker('Bật giọng chào mừng').props.onClick());
+  assert.equal(spoken.length,2);
+  act(()=>speaker('Tắt giọng chào mừng').props.onClick());
+  await click('Tạo đề mới');
+  await click('Tạo đề có hình ảnh');
+  const pasteArea=()=>tree.root.findAll(n=>n.type==='div'&&n.props.onPaste&&n.props.className?.includes('bg-white min-w-0'))[0];
+  const src='Task 1. Fill in blanks.\n1. This is my ____.\nANSWER KEY\nTask 1\n1. book';
+  const event={target:{closest:()=>null},clipboardData:{files:[],getData:()=>src},preventDefault(){}};
+  const canvas=req('@napi-rs/canvas');
+  const picture=canvas.createCanvas(24,24);
+  const image=new File([picture.toBuffer('image/png')],'clipboard.png',{type:'image/png'});
+  globalThis.Image=canvas.Image;
+  globalThis.FileReader=class{async readAsDataURL(file){const buf=await file.arrayBuffer();this.onload({target:{result:'data:image/png;base64,'+Buffer.from(buf).toString('base64')}});}};
+  document.createElement=()=>canvas.createCanvas(1,1);
+  await act(async()=>pasteArea().props.onPaste({...event,clipboardData:{files:[image],getData:()=>src}}));
+  assert(tree.root.findAllByType('img').some(n=>n.props.src?.startsWith('data:image/jpeg')));
+  await act(async()=>pasteArea().props.onPaste({...event,target:{closest:()=>true},preventDefault(){throw Error('intercepted normal paste');}}));
+  await act(async()=>pasteArea().props.onPaste(event));
+  assert(tree.root.findAllByType('textarea').some(n=>n.props.value===src));
+  await click('Mở Exam Studio');
+  assert(tree.root.findAllByProps({'data-answer':true}).some(x=>x.props.value==='book'));
+  assert(!tree.root.findAllByType('textarea').some(n=>n.props.rows===6&&n.props.value===src));
+  const answerField=()=>tree.root.findAllByProps({'data-answer':true})[0];
+  act(()=>answerField().props.onChange({target:{value:'manual'}}));
+  window.confirm=()=>false;
+  await click('Phân tích và ghép lại đáp án');assert.equal(answerField().props.value,'manual');
+  window.confirm=()=>true;
+  await click('Phân tích và ghép lại đáp án');assert.equal(answerField().props.value,'book');
+  await click('Hoàn tác');assert.equal(answerField().props.value,'manual');
+  act(()=>tree.unmount());
+  await act(async()=>{tree=create(React.createElement(mod.exports.default));});
   await click('Tạo đề mới');
   await click('Tạo đề không có hình ảnh');
   const area=tree.root.findAllByType('textarea').find(a=>a.props.rows===4);
   act(()=>area.props.onChange({target:{value:'Câu 1. 2 + 3 = ?\nA. 4\nB. 5\nC. 6\nD. 7'}}));
   await click('Quét');
+  const firstType=tree.root.findAllByType('select').find(s=>s.findAllByProps({value:'single_choice'}).length);
+  act(()=>firstType.props.onChange({target:{value:'single_choice'}}));
+  for(const [i,label] of ['A','B','C'].entries()){
+    act(()=>tree.root.findByProps({placeholder:'Đáp án '+label}).props.onChange({target:{value:String(i+4)}}));
+  }
   assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,1);
   const audioInputs=()=>tree.root.findAllByType('input').filter(n=>n.props.placeholder?.includes('Dán đường dẫn âm thanh'));
   assert.equal(audioInputs().length,3);
   for (let i=0;i<3;i++)act(()=>audioInputs()[i].props.onChange({target:{value:'https://example.invalid/'+i+'.mp3'}}));
+  await click('Nối cặp');
+  await click('Thêm cặp nối');
+  const fill=(label,value)=>act(()=>tree.root.findByProps({'aria-label':label}).props.onChange({target:{value}}));
+  fill('Vế trái 1','A whole sentence stays together.');
+  fill('Vế phải 1','Một câu.');
+  fill('Vế trái 2','Two');
+  fill('Vế phải 2','Hai');
+  const addBuilder=async(type,answer)=>{
+    await click('Thêm câu');
+    const sel=tree.root.findAllByType('select').filter(s=>s.findAllByProps({value:'single_choice'}).length).at(-1);
+    act(()=>sel.props.onChange({target:{value:type}}));
+    act(()=>tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'}).at(-1).props.onChange({target:{value:answer}}));
+  };
+  await addBuilder('unscramble_letters','quả lê');
+  await addBuilder('sentence_builder','This is my book.');
+  await click('Ghép →');
+  await click('Thẻ nhiễu');
+  fill('Thẻ nhiễu 1','wrong');
   await click('Xác nhận & Xem trước');
+  const bank=i=>tree.root.findAllByProps({'aria-label':'Thẻ nguồn'})[i].findAllByType('button');
+  const row=i=>tree.root.findAllByProps({'aria-label':'Hàng đáp án'})[i].findAllByType('button');
+  const take=(i,label)=>act(()=>bank(i).find(t=>text(t)===label).props.onClick());
+  const drop=(from,to)=>{
+    let id;
+    act(()=>from.props.onDragStart({dataTransfer:{setData:(_,v)=>{id=v;}}}));
+    act(()=>to.props.onDrop({preventDefault(){},dataTransfer:{getData:()=>id}}));
+  };
+  take(0,'u');take(0,'q');
+  drop(row(0)[1],row(0)[0]);
+  assert.equal(text(row(0)[0]),'q');
+  act(()=>row(0)[1].props.onClick());
+  for(const c of ['u','ả','l','ê'])take(0,c);
+  assert.equal(row(0).map(text).join(''),'quảlê');
+  for(const c of ['This is','my','book.'])take(1,c);
+  assert.equal(row(1).map(text).join(' '),'This is my book.');
+  assert.equal(text(bank(1)[0]),'wrong');
+  assert(bank(1)[0].props.disabled);
+  const cards=()=>tree.root.findAllByType('button').filter(b=>b.props.className?.startsWith('match-card'));
+  assert.equal(cards().length,4);
+  act(()=>cards()[0].props.onClick());
+  act(()=>cards()[1].props.onClick());
+  assert.equal(tree.root.findAllByType('line').filter(x=>x.props.stroke==='#0284c7').length,1);
+  let data;
+  act(()=>cards()[2].props.onDragStart({dataTransfer:{setData:(_,v)=>{data=v;}}}));
+  act(()=>cards()[3].props.onDrop({preventDefault(){},dataTransfer:{getData:()=>data}}));
+  assert.equal(tree.root.findAllByType('line').filter(x=>x.props.stroke==='#0284c7').length,2);
+  assert(!cards().some(b=>/hit|miss/.test(b.props.className)));
+  await click('Làm lại');
+  assert.equal(tree.root.findAllByType('line').filter(x=>x.props.stroke==='#0284c7').length,0);
   assert.equal(tree.root.findAllByType('audio').length,3);
+  const tracks=tree.root.findAllByType('audio');
+  assert(tracks[0].props.src.endsWith('.mp3'));
+  act(()=>tracks[0].props.onPlay({currentTarget:{pause(){}}}));
+  assert.equal(spoken.length,2);
+  await click('Chấm thử');
+  await click('Xem kết quả');
+  const result=text(tree.root);
+  assert(result.includes('KẾT QUẢ LÀM THỬ ĐỀ'));
+  assert(result.includes('quả lê')&&result.includes('This is my book.'));
+  assert.equal(tree.root.findAllByType('div').filter(x=>x.props.className?.includes('border-emerald-300 bg-emerald-50/50')).length,2);
   await click('Quay lại Exam Studio');
-  assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,1);
+  assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,3);
   const radios=tree.root.findAllByProps({type:'radio'}).filter(x=>x.props.name?.startsWith('rev_ans_'));
   if(radios.length)act(()=>radios[1].props.onChange());
   else {
@@ -59,11 +177,104 @@ try{
   }
   await click('Lưu vào kho đề');
   assert(saved?.studioV2);
-  assert.equal(saved.questions.length,1);
+  assert.equal(saved.questions.length,4);
+  assert.equal(saved.questions[1].matchKey.length,2);
+  assert.equal(saved.questions[1].matching.left[0].text,'A whole sentence stays together.');
   assert.equal(saved.workspaceId,'ws');
   assert.equal(saved.questions[0].studioAudio.length,3);
   await click('Chỉnh sửa câu hỏi & đáp án');
-  assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,1);
+  assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,3);
+  assert.deepEqual(tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'}).map(x=>x.props.value),['quả lê','This is my book.']);
   assert.equal(audioInputs()[2].props.value,'https://example.invalid/2.mp3');
   console.log('PASS: App import, student preview, back, save and reopen with Firestore mock');
+  act(()=>tree.unmount());
+  Object.assign(user,{role:'student',workspaceId:'ws',studentCode:'S1',classId:'class',id:'student'});
+  globalThis.localStorage={getItem:k=>k==='edutest_session_user_v1'?JSON.stringify(user):storage.get(k)??null,
+    setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  assignment={workspaceId:'ws',classId:'class',targetType:'class',examTitle:saved.title,examId:'exam',duration:35,
+    totalScore:saved.totalScore,showAnswerMode:'after_submit',showScoreMode:'after_submit',shuffleMode:'all',monitorMode:'none'};
+  const mount=async()=>{
+    await act(async()=>{tree=create(React.createElement(mod.exports.default));});
+    await click('Làm bài');
+    assert(!text(tree.root).includes('Chơi thử thách'));
+  };
+  const choose=(left,right)=>{
+    for(const v of [left,right])act(()=>cards().find(x=>text(x).includes(v)).props.onClick());
+  };
+  await mount();
+  const option=()=>tree.root.findAllByProps({type:'radio'}).find(x=>x.parent.findAllByProps({content:'5'}).length);
+  if(saved.questions[0].type==='mcq')act(()=>option().props.onChange());
+  choose('A whole sentence','Một câu.');
+  for(const c of ['q','u','ả','l','ê'])take(0,c);
+  for(const c of ['This is','my','book.'])take(1,c);
+  act(()=>tree.unmount());
+  await mount();
+  assert.equal(row(0).map(text).join(''),'quảlê');
+  assert.equal(row(1).map(text).join(' '),'This is my book.');
+  if(saved.questions[0].type==='mcq')assert(option().props.checked);
+  assert.equal(tree.root.findAllByType('line').filter(x=>x.props.stroke==='#0284c7').length,1);
+  choose('Two','Hai');
+  await click('Nộp bài');
+  await click('Nộp ngay');
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0].correctCount,saved.questions[0].type==='mcq'?4:3);
+  if(saved.questions[0].type==='mcq')assert.equal(submitted[0].answers[saved.questions[0].id],saved.questions[0].answer);
+  assert(!storage.has('edutest_session_task_student'));
+  await click('Luyện tập');
+  await click('Bỏ qua');
+  const practice=()=>tree.root.findByProps({'aria-label':'Góc luyện tập'});
+  assert.equal(saved.questions[0].type,'mcq');
+  const practiceCard=v=>practice().findAllByType('button').find(b=>b.props.className?.startsWith('match-card')&&text(b).includes(v));
+  for(const v of ['A whole sentence','Một câu.','Two','Hai'])act(()=>practiceCard(v).props.onClick());
+  await click('Kiểm tra đáp án');
+  assert(text(practice()).includes('2/2 cặp'));
+  await click('Câu tiếp theo');
+  for(const c of ['q','u','ả','l','ê'])take(0,c);
+  await click('Kiểm tra đáp án');
+  assert(text(practice()).includes('Chính xác'));
+  await click('Câu tiếp theo');
+  for(const c of ['This is','wrong','book.'])take(0,c);
+  await click('Kiểm tra đáp án');
+  assert(text(practice()).includes('Chưa đúng'));
+  await click('Thử lại');
+  for(const c of ['This is','my','book.'])take(0,c);
+  await click('Kiểm tra đáp án');
+  await click('Tổng kết');
+  assert(text(practice()).includes('3/4 câu đúng'));
+  await click('Đóng');
+  await click('Chơi thử thách');
+  for(let i=0;i<4;i++)await click('Bỏ qua');
+  assert(text(practice()).includes('0/4 câu đúng'));
+  await click('Chơi lại');
+  for(let i=0;i<4;i++){
+    assert(!tree.root.findAllByProps({className:'match-grid'}).some(n=>n.findAllByType('button').some(b=>b.props.disabled)));
+    if(practiceCard('Two')){
+      for(const v of ['A whole sentence','Một câu.','Two','Hai'])act(()=>practiceCard(v).props.onClick());
+    }else if(practice().findAllByProps({'aria-label':'Thẻ nguồn'}).length){
+      for(const c of row(0).length===5?['q','u','ả','l','ê']:['This is','my','book.'])take(0,c);
+    }else{
+      const correct=practice().findAllByType('button').find(b=>b.findAllByProps({content:'5'}).length);
+      act(()=>correct.props.onClick());
+    }
+    await click('Kiểm tra đáp án');
+    assert(text(practice()).includes('Chính xác'));
+    await click(i===3?'Tổng kết':'Câu tiếp theo');
+  }
+  assert(text(practice()).includes('4/4 câu đúng'));
+  assert(text(practice()).includes('Chuỗi đúng dài nhất · 4'));
+  assert.equal(submitted.length,1);
+  act(()=>tree.unmount());
+  assignment={...assignment,showAnswerMode:'none',showScoreMode:'none'};
+  await mount();
+  await click('Nộp bài');await click('Nộp ngay');
+  assert(!text(tree.root).includes('Chơi thử thách'));
+  assert(!text(tree.root).includes('Chi tiết đáp án'));
+  for(const pending of [true,false]){
+    act(()=>tree.unmount());
+    assignment={...assignment,showAnswerMode:'after_all',assignedStudentIds:pending?[user.id,'absent']:[user.id]};
+    await mount();await click('Nộp bài');await click('Nộp ngay');
+    assert.equal(text(tree.root).includes('Chơi thử thách'),!pending);
+  }
+  assert(!spoken.some(u=>u.text.includes('đến với bài thi')));
+  console.log('PASS: Student Exam, reload, submission, release policy, practice and game',saved.questions.map(q=>q.type));
 }finally{if(tree)act(()=>tree.unmount());}

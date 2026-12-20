@@ -31,8 +31,11 @@ import {
 } from './components/EduTestVisuals';
 import { extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
 import { extractDocxDocument } from './modules/exam-studio/importer/docxImporter';
-import { analyzeExtractedDocument, enhanceAnalysisWithGemini } from './modules/exam-studio/importer/documentAnalyzer';
-import { fromQuestions, projectStudio, packStudio, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
+import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/documentAnalyzer';
+import {indices,canonical,selectChoice,describeChoices} from './modules/exam-studio/importer/choices.js';
+import {importStudio,hasTasks} from './modules/exam-studio/importer/studioImport';
+import {mergeMaterial,splitMaterial} from './modules/exam-studio/importer/teacherMaterial';
+import { fromQuestions, projectStudio, prepareForStorage, packStudio, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
 import { StudioTracks } from './modules/exam-studio/importer/StudioAudio';
 import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
@@ -120,7 +123,17 @@ function eduEssayMaxScore(questions = []) {
   return Number((questions || []).filter(q => q.type === 'essay')
     .reduce((sum, q) => sum + Number(q.points || 0), 0).toFixed(2));
 }
+import {TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
+import {useTeacherGreeting} from './modules/exam-studio/importer/useTeacherGreeting.js';
+import {Practice} from './modules/exam-studio/importer/Practice.jsx';
+import {BuilderBoard} from './modules/exam-studio/importer/Builder.jsx';
+import {isBuilder,assembled,correctBuilder,filled,WORD} from './modules/exam-studio/importer/builder.js';
+import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
+import {complete,gradeMatch,matchText,solution} from './modules/exam-studio/importer/matching.js';
 function eduAnswerText(q, val, english = false) {
+  if(q.multiple)return describeChoices(q,val);
+  if(isBuilder(q))return assembled(q,val)||'—';
+  if(q.type==='matching')return matchText(q,val);
   if (q.type === 'true_false') return (q.statements || []).map((st, i) =>
     `${i + 1}. ${tfAnswerLabel(val && typeof val === 'object' ? val[st.id] : undefined, english)}`).join(' · ');
   if (q.type === 'mcq') {
@@ -134,6 +147,8 @@ function eduAnswerText(q, val, english = false) {
   return String(val ?? '').trim() || '(Chưa trả lời)';
 }
 function eduCorrectAnswerText(q, english = false) {
+  if(isBuilder(q))return q.answer;
+  if(q.type==='matching')return matchText(q,solution(q));
   if (q.type === 'true_false') return (q.statements || []).map((st, i) =>
     `${i + 1}. ${tfAnswerLabel(st.answer, english)}`).join(' · ');
   if (q.type === 'error_correction') return `${q.answer || ''} → ${q.correctionText || ''}`;
@@ -1388,7 +1403,7 @@ function chooseEduVietnameseVoice() {
   const vietnamese = voices.filter(v => /^vi(?:-|$)/i.test(v.lang || ''));
   if (!vietnamese.length) return null;
   const femaleHints = /hoai.?my|hoài.?my|female|woman|nữ|linh|mai|thao|thảo|an.?nhi|ngoc|ngọc|google tiếng việt/i;
-  const maleHints = /nam.?minh|male|man|giọng nam/i;
+  const maleHints = /nam.?minh|\bmale\b|\bman\b|giọng nam/i;
   const score = v => {
     const name = v.name || '';
     return (femaleHints.test(name.toLowerCase()) ? 100 : 0)
@@ -1575,6 +1590,16 @@ function shuffleArray(arr) {
 }
 
 // Chuẩn bị danh sách câu hỏi cho học sinh theo cấu hình đảo câu & đảo đáp án của đợt giao bài
+// Store choices in the original exam order. The displayed order can change on reload.
+function mapExamChoices(questions,answers,restore=false){
+  const mapped={...answers};
+  for(const q of questions){
+    if(q.type!=='mcq'||!q.optionOrder||answers[q.id]==null||answers[q.id]==='')continue;
+    mapped[q.id]=canonical(indices(answers[q.id]).map(choice=>restore?q.optionOrder.indexOf(choice):q.optionOrder[choice]).filter(i=>i>=0));
+  }
+  return mapped;
+}
+
 function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleIds = []) {
   if (!Array.isArray(rawQs) || rawQs.length === 0) return [];
   const cloneWithShuffledOptions = (q) => {
@@ -1584,9 +1609,10 @@ function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleI
     const newAnswerIdx = shuffled.findIndex(item => String(item.origIdx) === String(q.answer));
     return {
       ...q,
+      optionOrder: shuffled.map(item=>item.origIdx),
       options: shuffled.map(item => item.opt),
       ...(q.optionImages?.length ? {optionImages:shuffled.map(item=>q.optionImages[item.origIdx] || '')} : {}),
-      answer: newAnswerIdx >= 0 ? String(newAnswerIdx) : q.answer
+      answer: q.multiple?canonical(indices(q.answer).map(i=>shuffled.findIndex(x=>x.origIdx===i))):newAnswerIdx >= 0 ? String(newAnswerIdx) : q.answer
     };
   };
 
@@ -1815,6 +1841,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
   return (
     <div className="text-left rounded-2xl border border-violet-200 bg-violet-50 p-4 space-y-3 max-h-[65vh] overflow-y-auto">
       <h3 className="font-bold text-violet-900 text-sm">Chi tiết đáp án đúng / sai và lời giải</h3>
+      <Practice questions={questions} evaluate={evaluateSubmission} Text={EduMathText}>
       {questions.map((q, idx) => {
         const answer = answers[q.id];
         const evalOne = evaluateSubmission([q], answers).details[0];
@@ -1830,7 +1857,12 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
             {q.groupStem && <EduMathText content={q.groupStem} className="text-xs text-slate-700 whitespace-pre-wrap" />}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
             {q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
-            {q.type === 'true_false' ? (
+            {q.type==='matching'?<>
+              <strong>Bài làm của em</strong>
+              <MatchingBoard matching={q.matching} value={answer||{}} feedback={solution(q)}/>
+              <strong>Đáp án đúng</strong>
+              <MatchingBoard matching={q.matching} value={solution(q)}/>
+            </>:q.type === 'true_false' ? (
               <div className="space-y-1.5 text-xs">
                 {(q.statements || []).map((st, si) => {
                   const selected = answer && typeof answer === 'object' ? answer[st.id] : undefined;
@@ -1859,6 +1891,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
           </div>
         );
       })}
+      </Practice>
     </div>
   );
 }
@@ -1956,6 +1989,7 @@ export default function App() {
 
   // Cỡ chữ toàn trang
   const [fontScale, setFontScale] = useState(() => Number(localStorage.getItem('edutest_font_scale')) || 105);
+  const greeting=useTeacherGreeting(currentUser?.role==='teacher',chooseEduVietnameseVoice);
   const [voiceEnabled, setVoiceEnabled] = useState(() => localStorage.getItem('edutest_voice_enabled') !== 'false');
   const [notifOpen, setNotifOpen] = useState(false);
   // Chỉ ẩn thông báo của tài khoản/đơn vị hiện tại; KHÔNG xóa bài nộp Firestore.
@@ -2109,6 +2143,8 @@ export default function App() {
   const [primaryExtractedRaw, setPrimaryExtractedRaw] = useState(null);
   const reviewDraft = useReviewDraft(JSON.stringify([currentUser?.id, selectedWorkspaceId]));
   const primaryImportDoc = reviewDraft.current;
+  const [sourceOpen,setSourceOpen]=useState(false);
+  const [sourceChanged,setSourceChanged]=useState(false);
   const [primaryImportReviewOpen, setPrimaryImportReviewOpen] = useState(false);
   const [primaryGeminiEnhancing, setPrimaryGeminiEnhancing] = useState(false);
   const [primaryGeminiError, setPrimaryGeminiError] = useState('');
@@ -2380,7 +2416,8 @@ export default function App() {
     try {
       const prev = JSON.parse(localStorage.getItem(key) || '{}');
       localStorage.setItem(key, JSON.stringify({
-        answers: studentAnswers,
+        answers: mapExamChoices(takingAssignment.exam.questions,studentAnswers),
+        originalChoices:true,
         studioCounts: audioPlayCounts,
         tabSwitches: tabSwitchCount,
         browserExits: Math.max(prev.browserExits || 0, browserExitCount)
@@ -2514,7 +2551,6 @@ export default function App() {
       }
       setAuthSubMode('login');
       setActiveTab('dashboard');
-      speakAiVoice(`Kính chào ${regFullName.trim()} đã tham gia EduTest AI! Hệ thống đã sẵn sàng hỗ trợ Thầy Cô tạo đề và quản lý lớp học. Chúc Thầy Cô một ngày làm việc tràn đầy năng lượng!`, voiceEnabled);
     } catch (err) {
       setLoginError('Lỗi đăng ký tài khoản: ' + err.message);
     }
@@ -2566,7 +2602,6 @@ export default function App() {
           }
           setActiveTab('dashboard');
           setLoadingLogin(false);
-          speakAiVoice(`Kính chào ${foundTeacher.fullName} đã quay trở lại với EduTest AI! Hệ thống đã sẵn sàng hỗ trợ Thầy Cô tạo đề và quản lý lớp học. Chúc Thầy Cô một ngày làm việc tràn đầy năng lượng!`, voiceEnabled);
           return;
         }
         setLoginError('Sai tên đăng nhập hoặc mật khẩu giáo viên.');
@@ -2602,7 +2637,6 @@ export default function App() {
               workspaceId: found.workspaceId
             });
             setActiveTab('student_home');
-            speakAiVoice(`EduTest AI xin chào ${found.fullName}! Chúc em có những giờ ôn luyện thật vui và bổ ích ngày hôm nay nhé!`, voiceEnabled);
           } else {
             setLoginError('Mật khẩu học sinh không đúng.');
           }
@@ -2639,7 +2673,6 @@ export default function App() {
     setActivatingStudent(null);
     setNewStudentPass('');
     setActiveTab('student_home');
-    speakAiVoice(`EduTest AI xin chào ${activatingStudent.fullName}! Chúc em có những giờ ôn luyện thật vui và bổ ích ngày hôm nay nhé!`, voiceEnabled);
   };
 
   const handleSaveSystemConfig = async (e) => {
@@ -3574,7 +3607,7 @@ export default function App() {
       // V25: Gemini hoàn tất thì mở trang chỉnh sửa độc lập, không render bản đề phía dưới chỗ tải file.
       if (!formattedWithSolutions.length) throw new Error('Chưa nhận diện được câu nào từ tài liệu.');
       if (createMode==='ai_file') {
-        openImportedItems(formattedWithSolutions.map(({selected,...q})=>q),detectedTitle?{title:detectedTitle}:{});
+        openImportedItems(formattedWithSolutions.map(({selected,...q})=>q),{aiReview:true,...(detectedTitle?{title:detectedTitle}:{})});
         setAiPreviewList([]);
         return;
       }
@@ -3622,6 +3655,11 @@ export default function App() {
   const handleImportTextWithoutAI = async () => {
     setAiErrorMsg(''); setWordImportPreview(null); setAiProcessing(true);
     try {
+      if(uploadedFile&&/\.pdf$/i.test(uploadedFile.name))return await handlePrimaryImportFiles([uploadedFile]);
+      if(uploadedFile&&/\.docx$/i.test(uploadedFile.name)){
+        const raw=await mammoth.extractRawText({arrayBuffer:await uploadedFile.arrayBuffer()});
+        if(splitMaterial(raw.value).teacher||hasTasks(raw.value))return await handlePrimaryImportFiles([uploadedFile]);
+      }
       if (uploadedFile && /\.docx$/i.test(uploadedFile.name)) {
         const htmlResult = await mammoth.convertToHtml(
           { arrayBuffer: await uploadedFile.arrayBuffer() },
@@ -3642,10 +3680,11 @@ export default function App() {
         let raw = rawPasteText;
         if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) raw = await uploadedFile.text();
         else if (uploadedFile && uploadedFile.type.startsWith('image/')) throw new Error('Ảnh chưa có OCR ở chế độ không AI. Hãy chuyển ảnh thành PDF rồi khoanh vùng.');
+        if(splitMaterial(raw).teacher||hasTasks(raw))return await handlePrimaryImportFiles([new File([raw],uploadedFile?.name||'Đề đã dán.txt',{type:'text/plain'})]);
         const prompts = eduSplitPlainExamText(raw);
         if(!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Hãy chọn file Word hoặc dán văn bản.');
         openImportedItems(prompts.map(eduQuestionFromPlainText),{sourceText:raw});
-        setImportReviewNotice('Văn bản TXT/dán chưa tự ghép đáp án; thầy vui lòng rà soát ở trang chỉnh sửa.');
+        setImportReviewNotice('Chưa phát hiện phần đáp án riêng trong văn bản. Có thể bổ sung ở mục Ghép đáp án.');
       }
     } catch(e) {setAiErrorMsg('Không thể nhập đề Word: ' + (e.message || 'Lỗi không xác định'));}
     finally {setAiProcessing(false);}
@@ -3787,6 +3826,7 @@ export default function App() {
       }
 
       if (addedImages.length > 0) {
+        if(primaryImportDoc&&!extractedDoc)reviewDraft.change(doc=>({...doc,mediaMap:{...doc.mediaMap,...Object.fromEntries(addedImages.map(x=>[x.id,x]))}}));
         setPrimaryAttachments((prev) => [...prev, ...addedImages]);
       }
 
@@ -3794,32 +3834,26 @@ export default function App() {
         if (primaryExtractedRaw?.pages) {
           revokePageObjectUrls(primaryExtractedRaw.pages);
         }
-        const analyzed = analyzeExtractedDocument(extractedDoc, {
-          defaultPoints: Number(primaryPointsPerQuestion) || 0.25,
-        });
+        const analyzed = importStudio(extractedDoc,Number(primaryPointsPerQuestion)||.25);
         setPrimaryUploadedFileName(extractedDoc.fileName);
         setPrimaryExtractedRaw(extractedDoc);
-        const studioDoc = {...studioMeta(),...analyzed,grade:PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset,
-          duration:Number(primaryDurationMin),sourceText:rawPasteText};
+        const studioDoc = {...analyzed,...studioMeta(),title:analyzed.title||examTitle||'Đề kiểm tra',targetScore:10};
         if(primaryAudioUrl){
           const first=studioDoc.sections.find(s=>s.tasks.some(t=>t.isListening)) || studioDoc.sections[0];
           if(first) Object.assign(first,{audioUrl:primaryAudioUrl,audioName:primaryAudioName,maxPlays:Number(primaryMaxPlays)});
         }
         setEditingExamId('');
-        for(const asset of addedImages) studioDoc.mediaMap[asset.id]=asset;
+        for(const asset of [...primaryAttachments,...addedImages]) studioDoc.mediaMap[asset.id]=asset;
         reviewDraft.reset(studioDoc);
         setPrimaryImportReviewOpen(true);
 
         const stats = summarizeImportDocument(analyzed);
-        // Giữ nguyên dòng phân tách trong primaryRawText (không dồn 1 dòng)
-        const preservedLines = (extractedDoc.lines || []).map((l) => l.plainText).filter(Boolean).join('\n');
-        setPrimaryRawText(preservedLines);
-        if (analyzed.audioScriptRaw || analyzed.answerKeyRaw) {
-          setPrimaryAnswerKeyRaw([analyzed.audioScriptRaw, analyzed.answerKeyRaw].filter(Boolean).join('\n\n'));
-        }
+        setSourceOpen(false);setSourceChanged(false);setPrimaryDraftQuestions([]);
+        setPrimaryRawText(analyzed.sourceText);
+        setPrimaryAnswerKeyRaw(analyzed.teacherRaw);
         if (analyzed.title) setPrimaryDetectedTitle(analyzed.title);
         setPrimarySplitStatus(
-          `Đã phân tích "${extractedDoc.fileName}" (${extractedDoc.pageCount} trang): ${stats.sectionCount} Sections • ${stats.taskCount} Tasks • ${stats.questionCount} câu/cặp • ${stats.mediaCount} hình ảnh. Vui lòng rà soát trong Import Review trước khi đưa vào trình soạn thảo.`
+          `Đã phân tích "${extractedDoc.fileName}" (${extractedDoc.pageCount} trang): ${stats.sectionCount} Sections • ${stats.taskCount} Tasks • ${stats.cardCount} thẻ • ${stats.questionCount} thành phần tính điểm • ${stats.mediaCount} hình ảnh.`
         );
       } else if (addedImages.length > 0) {
         setPrimarySplitStatus(`Đã thêm ${addedImages.length} ảnh minh họa (PNG/JPG/WEBP). Chọn câu hoặc phần để gắn ảnh bên dưới.`);
@@ -3847,7 +3881,7 @@ export default function App() {
         models,
         defaultPoints: Number(primaryPointsPerQuestion) || 0.25,
       });
-      reviewDraft.change({...primaryImportDoc,...enhanced});
+      reviewDraft.change({...primaryImportDoc,...enhanced,aiReview:true});
     } catch (err) {
       setPrimaryGeminiError(err?.message || 'Không thể phân tích bằng Gemini Vision.');
     } finally {
@@ -3864,9 +3898,9 @@ export default function App() {
 
   const openImportedItems = (items, meta={}) => {
     if (!reviewDraft.leave()) return;
-    const list=meta.preservePoints ? items : recalcScores([...questions,...items], Number(examTotalScore)||10);
+    const list=meta.preservePoints ? items : [...questions,...items];
     const doc=fromQuestions(list,{
-      ...studioMeta(),sourceType:'text',sourceText:rawPasteText,fileName:uploadedFile?.name || '',
+      ...studioMeta(),targetScore:10,sourceType:'text',sourceText:rawPasteText,fileName:uploadedFile?.name || '',
       title:examTitle || uploadedFile?.name.replace(/\.[^.]+$/,'') || 'Đề kiểm tra',...meta,
     });
     setEditingExamId('');
@@ -3879,7 +3913,8 @@ export default function App() {
       }
     }
     setPrimaryExtractedRaw(null);
-    reviewDraft.reset(doc);
+    setSourceOpen(false);setSourceChanged(false);setPrimaryRawText(doc.sourceText||'');
+    reviewDraft.reset(mergeMaterial(doc,splitMaterial(doc.sourceText||'').teacher));
     setPrimaryImportReviewOpen(true);
   };
 
@@ -3890,6 +3925,8 @@ export default function App() {
 
   const publishStudio = async doc => {
     if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
+    if(doc.aiReview&&!window.confirm('Đề có nội dung AI đề xuất. Thầy cô đã kiểm tra đáp án và lời giải trước khi lưu?'))return;
+    doc=await prepareForStorage({...doc,aiReview:false});
     const exam=await projectStudio(doc);
     validateStudio(exam);
     await handleSaveExam(null,packStudio(doc,exam));
@@ -3903,33 +3940,53 @@ export default function App() {
     setEditingExamId('');
     setPrimaryExtractedRaw(null);
     setPrimaryUploadedFileName(restored.fileName);
+    setPrimaryRawText(restored.sourceText||'');setSourceOpen(false);setSourceChanged(false);
     setPrimaryImportReviewOpen(true);
   };
 
   const switchImageMode = async () => {
     setCreateMode('primary');
-    if(primaryImportDoc && primaryImportDoc.fileName===uploadedFile?.name && primaryImportDoc.sourceType==='text') {setPrimaryImportReviewOpen(true);return;}
+    if(primaryImportDoc && (primaryImportDoc.fileName===uploadedFile?.name || (!uploadedFile&&rawPasteText===primaryImportDoc.sourceText))) {setPrimaryImportReviewOpen(true);return;}
     if(primaryImportDoc && !uploadedFile && !rawPasteText) {setPrimaryImportReviewOpen(true);return;}
-    if(rawPasteText) setPrimaryRawText(rawPasteText);
+    if(rawPasteText){setPrimaryRawText(rawPasteText);setSourceChanged(true);setSourceOpen(true);}
     if(uploadedFile) await handlePrimaryImportFiles([uploadedFile]);
   };
 
-  const handlePrimaryPasteMedia = async (e) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const imgFiles = [];
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].type && /^image\/(png|jpeg|jpg|webp)$/i.test(items[i].type)) {
-        const f = items[i].getAsFile();
-        if (f) imgFiles.push(f);
-      }
+  const openStudioSource=()=>{
+    if(primaryImportDoc&&!sourceChanged){setPrimaryImportReviewOpen(true);return;}
+    if(!primaryRawText.trim()){
+      if(primaryDraftQuestions.length)return handleSyncPrimaryToEditor();
+      setSourceOpen(true);setPrimarySplitStatus('Hãy tải tệp hoặc dán đề để phân tích.');return;
     }
-    if (imgFiles.length > 0) {
-      e.preventDefault();
-      await handlePrimaryImportFiles(imgFiles);
+    if(primaryImportDoc&&sourceChanged&&splitMaterial(primaryRawText).body===splitMaterial(primaryImportDoc.sourceText||'').body){
+      if(!window.confirm('Ghép lại đáp án từ nguồn mới và thay thế các trường khớp?'))return;
+      reviewDraft.change(mergeMaterial({...primaryImportDoc,sourceText:primaryRawText},splitMaterial(primaryRawText).teacher,true));
+      setSourceChanged(false);setSourceOpen(false);setPrimaryImportReviewOpen(true);return;
     }
+    if(primaryImportDoc&&sourceChanged&&!window.confirm('Nội dung đề đã đổi. Phân tích thành đề mới sẽ thay bản đang mở. Bạn đã lưu nháp chưa?'))return;
+    return handlePrimaryImportFiles([new File([primaryRawText],'Đề đã dán.txt',{type:'text/plain'})]);
+  };
+  const handlePrimaryPasteMedia=e=>{
+    if(e.target?.closest?.('input,textarea,select,[contenteditable=true]'))return;
+    const files=Array.from(e.clipboardData?.files||[]);
+    if(files.length){e.preventDefault();return handlePrimaryImportFiles(files);}
+    const text=e.clipboardData?.getData('text/plain');
+    if(text?.trim()){e.preventDefault();setPrimaryRawText(text);setSourceOpen(true);setSourceChanged(true);}
   };
 
+
+  useEffect(()=>{
+    if(activeTab!=='create_exam'||createStep!=='input'||primaryImportReviewOpen||!['ai_file','primary'].includes(createMode))return;
+    const paste=e=>{
+      if(e.defaultPrevented||e.target?.closest?.('input,textarea,select,[contenteditable=true]'))return;
+      if(createMode==='primary')return handlePrimaryPasteMedia(e);
+      const file=e.clipboardData?.files?.[0], text=e.clipboardData?.getData('text/plain');
+      if(file){e.preventDefault();acceptImportedFile(file);}
+      else if(text){e.preventDefault();setUploadedFile(null);setRawPasteText(text);setSourceOpen(true);}
+    };
+    window.addEventListener('paste',paste);
+    return ()=>window.removeEventListener('paste',paste);
+  });
   const handlePrimaryAttachImageToQuestion = async (qId, fileOrBlob) => {
     if (!fileOrBlob) return;
     const dataUrl = await compressImageToDataUrl(fileOrBlob, 1100, 0.82);
@@ -4198,7 +4255,7 @@ export default function App() {
       .filter(q => q.selected)
       .map(({ selected, ...rest }) => rest);
     if (approved.length === 0) return;
-    if(createMode==='ai_file'){openImportedItems(approved);setAiPreviewList([]);return;}
+    if(createMode==='ai_file'){openImportedItems(approved,{aiReview:true});setAiPreviewList([]);return;}
     const merged = [...questions, ...approved];
     setQuestions(recalcScores(merged, Number(examTotalScore) || 10));
     setAiPreviewList([]);
@@ -4211,7 +4268,7 @@ export default function App() {
     reviewDraft.reset(null);
     setPrimaryExtractedRaw(null);
     setPrimaryUploadedFileName('');
-    setPrimaryRawText('');
+    setPrimaryRawText('');setSourceChanged(false);setSourceOpen(false);
     setPrimaryAnswerKeyRaw('');
     setPrimaryDraftQuestions([]);
     setPrimaryDetectedTitle('');
@@ -4275,7 +4332,9 @@ export default function App() {
     setPrimaryImportReviewOpen(false);
     setCreateStep(exam.studioV2 ? 'input' : 'editor');
     if(exam.studioV2){
-      reviewDraft.reset(unpackStudio(exam),true);
+      const restored=unpackStudio(exam);
+      setPrimaryRawText(restored.sourceText||'');setSourceOpen(false);setSourceChanged(false);
+      reviewDraft.reset(restored,true);
       setPrimaryExtractedRaw(null);
       setPrimaryImportReviewOpen(true);
     }
@@ -4506,7 +4565,15 @@ export default function App() {
       let isCorrect = false;
       let earned = 0;
 
-      if (q.type === 'essay') {
+      if(isBuilder(q)){
+        isCorrect=correctBuilder(q,rawAns);
+        if(isCorrect){earned=pts;autoScore+=pts;correctCount++;}else wrongCount++;
+      } else if(q.type==='matching'){
+        const result=gradeMatch(q,rawAns);
+        autoScore+=result.earned;
+        if(result.isCorrect)correctCount++;else wrongCount++;
+        return {questionId:q.id,...result,maxPoints:pts,pairCount:q.matchKey.length};
+      } else if (q.type === 'essay') {
         hasEssay = true;
       } else if (q.type === 'true_false') {
         const statements = Array.isArray(q.statements) ? q.statements : [];
@@ -4517,7 +4584,7 @@ export default function App() {
         autoScore += earned;
         if (isCorrect) correctCount++; else wrongCount++;
       } else if (q.type === 'mcq') {
-        if (String(rawAns ?? '') === String(q.answer)) {
+        if (String(q.answer ?? '').trim() && String(rawAns ?? '') === String(q.answer)) {
           isCorrect = true;
           earned = pts;
           autoScore += pts;
@@ -4539,7 +4606,7 @@ export default function App() {
           wrongCount++;
         }
       } else if (q.type === 'short' || q.type === 'word_bank') {
-        const validList = (q.answer || '').split('|').map(normalizeAnswer).filter(Boolean);
+        const validList = String(q.answer ?? '').split('|').map(normalizeAnswer).filter(Boolean);
         if (validList.includes(normalizeAnswer(rawAns || ''))) {
           isCorrect = true;
           earned = pts;
@@ -4604,7 +4671,7 @@ export default function App() {
         const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
         if (saved) {
           restoredCounts=saved.studioCounts || {};
-          setStudentAnswers(saved.answers || {});
+          setStudentAnswers(saved.originalChoices?mapExamChoices(preparedQuestions,saved.answers||{},true):saved.answers||{});
           setTabSwitchCount(saved.tabSwitches || 0);
           const exits = (saved.browserExits || 0) + 1;
           setBrowserExitCount(exits);
@@ -4630,7 +4697,6 @@ export default function App() {
 
     fiveMinWarnedRef.current = false;
     if (!previewMode) {
-      speakAiVoice('Chào mừng em đến với bài thi! Hãy thật bình tĩnh, đọc kỹ đề bài và tự tin làm bài nhé. EduTest AI tin là em sẽ làm rất tốt. Chúc em đạt kết quả cao nhất! Bắt đầu làm bài nào!', voiceEnabled);
       try {
         if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
           document.documentElement.requestFullscreen().catch(() => {});
@@ -4686,7 +4752,7 @@ export default function App() {
       studentName: currentUser.name,
       studentCode: currentUser.studentCode,
       classId: currentUser.classId,
-      answers: studentAnswers,
+      answers: mapExamChoices(qs,studentAnswers),
       answerImages: studentAnswerImages,
       autoScore,
       essayScore: 0,
@@ -5513,6 +5579,8 @@ useEffect(() => {
     const answeredCount = qs.filter(q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
+      if(isBuilder(q))return filled(q.builder,val);
+      if(q.type==='matching')return complete(q,val);
       if (q.type === 'true_false') return tfAnswerProgress(q, val);
       if (q.type === 'error_correction') return val && (val.choice || val.fix);
       return (val ?? '').toString().trim() !== '' || Boolean(img);
@@ -5537,6 +5605,7 @@ useEffect(() => {
               </div>
             </div>
 
+            <Practice questions={qs} evaluate={evaluateSubmission} Text={EduMathText}>
             <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
               {qs.map((q, idx) => {
                 const detail = previewResultData.details[idx];
@@ -5545,7 +5614,7 @@ useEffect(() => {
                 return (
                   <div key={q.id} className={`p-4 rounded-xl border ${q.type === 'essay' ? 'border-slate-200 bg-slate-50' : detail?.isCorrect ? 'border-emerald-300 bg-emerald-50/50' : 'border-red-300 bg-red-50/40'}`}>
                     <div className="flex items-center justify-between text-xs font-bold mb-1">
-                      <span>Câu {idx + 1} ({QUESTION_TYPE_LABELS[q.type] || q.type})</span>
+                      <span>Câu {idx + 1} ({isBuilder(q)?(q.type===WORD?'Sắp xếp chữ':'Sắp xếp từ'):q.type==='matching'?'Nối cặp':QUESTION_TYPE_LABELS[q.type] || q.type})</span>
                       <span>{q.type === 'essay' ? 'Tự luận' : `${detail?.earned || 0}/${detail?.maxPoints} điểm`}</span>
                     </div>
                     <div className="text-sm text-slate-800 mb-2" dangerouslySetInnerHTML={{ __html: q.prompt }} />
@@ -5553,7 +5622,7 @@ useEffect(() => {
                     <div className="text-xs space-y-1">
                       <div>
                         <strong>Bạn chọn/nhập:</strong>{' '}
-                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
+                        {(isBuilder(q)||q.multiple)?eduAnswerText(q,userVal):q.type==='matching'?<MatchingBoard matching={q.matching} value={userVal||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? (userVal !== undefined ? `${String.fromCharCode(65 + Number(userVal))}. ${q.options[Number(userVal)] || ''}` : '(Bỏ trống)')
                           : q.type === 'error_correction'
                           ? `${userVal?.choice || '(Chưa chọn từ)'} → ${userVal?.fix || '(Chưa sửa)'}`
@@ -5561,7 +5630,7 @@ useEffect(() => {
                       </div>
                       <div className="text-emerald-700">
                         <strong>Đáp án chuẩn:</strong>{' '}
-                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
+                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                           : q.type === 'error_correction'
                           ? `${q.answer} → ${q.correctionText}`
@@ -5579,6 +5648,7 @@ useEffect(() => {
                 );
               })}
             </div>
+            </Practice>
 
             <div className="flex gap-3 justify-end pt-2">
               <button
@@ -5624,7 +5694,7 @@ useEffect(() => {
 
       return (
         <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-white rounded-3xl shadow-xl border border-slate-200 p-6 text-center space-y-4">
+          <div className="max-w-xl w-full min-w-0 bg-white rounded-3xl shadow-xl border border-slate-200 p-3 sm:p-6 text-center space-y-4">
             <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-9 h-9" />
             </div>
@@ -5730,7 +5800,7 @@ useEffect(() => {
           <div className="min-w-0">
             <h1 className="font-bold text-slate-900 text-sm md:text-lg truncate">{takingAssignment.examTitle}</h1>
             <div className="text-xs text-slate-500 truncate">
-              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> câu • {currentUser.name}
+              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> thẻ • {currentUser.name}
             </div>
           </div>
 
@@ -5758,7 +5828,7 @@ useEffect(() => {
             {qs.map((q, idx) => {
               const val = studentAnswers[q.id];
               const img = studentAnswerImages[q.id];
-              const hasAns = q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
+              const hasAns = isBuilder(q)?filled(q.builder,val):q.type==='matching'?complete(q,val):q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
                 ? Boolean(val && (val.choice || val.fix))
                 : ((val ?? '').toString().trim() !== '' || Boolean(img));
               const isFlagged = flaggedQs[q.id];
@@ -5781,7 +5851,7 @@ useEffect(() => {
             })}
           </aside>
 
-          <div className="flex-1 overflow-y-auto p-3 md:p-5 space-y-4">
+          <div className="flex-1 min-w-0 break-words overflow-y-auto p-3 md:p-5 space-y-4">
             <div className="max-w-4xl mx-auto space-y-4 pb-16">
               {qs.map((q, idx) => {
                 const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
@@ -5801,7 +5871,7 @@ useEffect(() => {
                       const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
                         <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-4 space-y-2">
-                          <div className="font-extrabold text-blue-800">{title} · {related.length} ý · Tổng điểm các ý: {Number(total.toFixed(2))}</div>
+                          <div className="font-extrabold text-blue-800">{title} · {related.length} thẻ · {related.reduce((n,item)=>n+(item.matchKey?.length||1),0)} ý · Tổng điểm: {Number(total.toFixed(2))}</div>
                           {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
                         </div>
@@ -5872,32 +5942,21 @@ useEffect(() => {
                       )}
 
                       {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
-                      {q.imageUrl && (
+                      {q.type!=='true_false' && q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
                           <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
                         </div>
                       )}
 
-                      {q.type === 'true_false' && (
-                        <div className="space-y-3">
-                          {q.prompt && <EduMathText content={q.prompt} className="whitespace-pre-wrap text-slate-800 font-medium" />}
-                          {(q.statements || []).map((st, si) => (
-                            <div key={st.id} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 space-y-2">
-                              <div className="text-sm text-slate-800"><strong>{si + 1}.</strong> <EduMathText content={st.text} className="inline-block align-middle" /></div>
-                              {st.imageUrl && <img src={st.imageUrl} alt={`Nhận định ${si + 1}`} className="max-h-44 max-w-full object-contain rounded" />}
-                              <div className="flex gap-4">
-                                {['T','F'].map(val => (
-                                  <label key={val} className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
-                                    <input type="radio" name={`${q.id}_${st.id}`} checked={studentAnswers[q.id]?.[st.id] === val}
-                                      onChange={() => setStudentAnswers(prev => ({ ...prev, [q.id]: { ...(prev[q.id] || {}), [st.id]: val } }))} />
-                                    {tfAnswerLabel(val, isEnglishExam(takingAssignment.exam?.subject))}
-                                  </label>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      {(isBuilder(q)||q.type==='matching')&&<>
+                        <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
+                        {isBuilder(q)?<BuilderBoard q={q} value={studentAnswers[q.id]}
+                          onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>:
+                          <MatchingBoard matching={q.matching} value={studentAnswers[q.id]||{}}
+                            onChange={v=>setStudentAnswers(prev=>({...prev,[q.id]:v}))}/>}
+                      </>}
+                      {q.type==='true_false'&&<TrueFalseBoard q={q} Text={EduMathText} value={studentAnswers[q.id]}
+                        onChange={next=>setStudentAnswers(prev=>({...prev,[q.id]:next}))}/>}
 
                       {q.type === 'mcq' && (
                         <>
@@ -5906,17 +5965,17 @@ useEffect(() => {
                           )}
                           <div className="space-y-2">
                             {q.options.map((opt, oIdx) => {
-                              const selected = studentAnswers[q.id] === String(oIdx);
+                              const selected = indices(studentAnswers[q.id]).includes(oIdx);
                               return (
                                 <label
                                   key={oIdx}
                                   className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition ${selected ? 'border-blue-600 bg-blue-50/70' : 'border-slate-200 hover:bg-slate-50'}`}
                                 >
                                   <input
-                                    type="radio"
+                                    type={q.multiple?'checkbox':'radio'}
                                     name={q.id}
                                     checked={selected}
-                                    onChange={() => setStudentAnswers(prev => ({ ...prev, [q.id]: String(oIdx) }))}
+                                    onChange={() => setStudentAnswers(prev => ({ ...prev, [q.id]: selectChoice(prev[q.id],oIdx,q.multiple) }))}
                                     className="w-4 h-4 text-blue-600"
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
@@ -6507,7 +6566,11 @@ useEffect(() => {
 
             {/* Chuông thông báo: Trên điện thoại (<md) nằm bên cạnh khung chọn lớp; trên Tablet/PC (md+) nằm ngang hàng gần khung Quản trị viên với khoảng cách thoáng */}
             {currentUser.role !== 'student' && (
-              <div className="relative col-start-3 row-start-2 justify-self-end md:col-start-3 md:row-start-1 md:justify-self-end lg:col-start-2 lg:row-start-1 lg:justify-self-end md:mr-2 shrink-0">
+              <div className="relative col-start-3 row-start-2 justify-self-end md:col-start-3 md:row-start-1 md:justify-self-end lg:col-start-2 lg:row-start-1 lg:justify-self-end md:mr-2 shrink-0 flex items-center gap-1">
+                {currentUser.role==='teacher'&&<button type="button" data-greeting="" title={greeting.label} aria-label={greeting.label}
+                  aria-pressed={greeting.enabled} onClick={greeting.toggle} className="w-10 h-10 rounded-full bg-white border border-blue-100 text-blue-800 grid place-items-center">
+                  {greeting.enabled?<Volume2 size={20}/>:<VolumeX size={20}/>}
+                </button>}
                 <button
                   type="button"
                   onClick={() => {
@@ -7021,7 +7084,7 @@ useEffect(() => {
                                   <div className="text-xs bg-white p-2.5 rounded-lg border border-slate-200 space-y-1.5">
                                     <div>
                                       <strong>Học sinh chọn/nhập:</strong>{' '}
-                                      {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
+                                      {(isBuilder(q)||q.multiple)?eduAnswerText(q,ans):q.type==='matching'?<MatchingBoard matching={q.matching} value={ans||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                         ? (ans !== undefined ? `${String.fromCharCode(65 + Number(ans))}. ${q.options[Number(ans)] || ''}` : '(Bỏ trống)')
                                         : q.type === 'error_correction'
                                         ? `${ans?.choice || '?'} → ${ans?.fix || ''}`
@@ -7030,7 +7093,7 @@ useEffect(() => {
                                     {q.type !== 'essay' && (
                                       <div className="text-emerald-700">
                                         <strong>Đáp án chuẩn:</strong>{' '}
-                                        {q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
+                                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                                           : q.type === 'error_correction'
                                           ? `${q.answer} → ${q.correctionText}`
@@ -7678,11 +7741,13 @@ useEffect(() => {
                           Câu {idx + 1} ({q.points} điểm): <span className="text-slate-900 font-medium" dangerouslySetInnerHTML={{ __html: q.prompt }} />
                         </div>
                         {q.imageUrl && <img src={q.imageUrl} alt="Ảnh đề" className="max-h-40 rounded-lg border border-slate-200" />}
+                        {isBuilder(q)&&<p>Đáp án · {q.answer}</p>}
+                        {q.type==='matching'&&<MatchingBoard matching={q.matching} value={solution(q)}/>}
                         {q.type === 'true_false' && <div className="space-y-1 text-xs pl-3">{(q.statements || []).map((st,si)=><div key={st.id}>{si+1}. {st.text} — <strong>{tfAnswerLabel(st.answer,isEnglishExam(inspectedExam.subject))}</strong></div>)}</div>}
                         {q.type === 'mcq' && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-3">
                             {q.options.map((opt, oIdx) => (
-                              <div key={oIdx} className={`px-2.5 py-1 rounded-lg text-xs ${String(oIdx) === String(q.answer) ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-white text-slate-700'}`}>
+                              <div key={oIdx} className={`px-2.5 py-1 rounded-lg text-xs ${indices(q.answer).includes(oIdx) ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-white text-slate-700'}`}>
                                 {String.fromCharCode(65 + oIdx)}. <span dangerouslySetInnerHTML={{ __html: opt }} />
                                 {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="max-h-28 max-w-full object-contain mt-1" />}
                               </div>
@@ -7715,7 +7780,7 @@ useEffect(() => {
               {createStep === 'input' ? (
                 <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
                   {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
-                  <div className="min-w-0 bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 xl:p-6 space-y-5 shadow-card-soft">
+                  <div className="studio-input min-w-0 bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 xl:p-6 space-y-5 shadow-card-soft">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
                       <div>
                         <h2 className="text-xl font-extrabold text-[#0F1E3D] flex items-center gap-2">
@@ -7749,7 +7814,12 @@ useEffect(() => {
                     </div>}
 
                     {createMode === 'ai_file' && (
-                      <div className="space-y-4">
+                      <div className="space-y-4" onPaste={e=>{
+                        if(e.target.closest('input,textarea,select,[contenteditable=true]'))return;
+                        const file=e.clipboardData.files?.[0],text=e.clipboardData.getData('text/plain');
+                        if(file){e.preventDefault();acceptImportedFile(file);}
+                        else if(text){e.preventDefault();setUploadedFile(null);setRawPasteText(text);setSourceOpen(true);}
+                      }}>
                         <div className="p-3 rounded-xl bg-white border border-blue-200 space-y-2">
                           <p className="text-sm font-extrabold text-slate-800">Cách nhập đề</p>
                           <div className="flex flex-wrap gap-3 text-sm">
@@ -7801,6 +7871,7 @@ useEffect(() => {
                               ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
                             </div>
                           )}
+                          {uploadedFile&&/\.pdf$/i.test(uploadedFile.name)&&<button type="button" className="text-blue-800 font-bold" onClick={handleImportTextWithoutAI}>Mở Exam Studio</button>}
                         </div>
                         {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
                           <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
@@ -7809,8 +7880,13 @@ useEffect(() => {
                           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
                             <p className="font-bold text-sm text-emerald-900">Nhập Word / TXT / văn bản không dùng AI</p>
                             <p className="text-xs text-slate-600">Với Word: tự nhận dạng câu được đánh số, A–D, True / False, Reading và phần hướng dẫn chấm (Việt/Anh). Không gọi Gemini. Các đáp án chưa chắc chắn sẽ được báo để thầy kiểm tra; Word có công thức phức tạp vẫn nên dùng chế độ khoanh PDF.</p>
+                            {primaryFileBusy&&<p role="status">Đang phân tích tài liệu…</p>}
+                            {primarySplitStatus&&<p role="status">{primarySplitStatus}</p>}
+                            {primaryImportDoc&&<button type="button" onClick={()=>{if(!sourceOpen)setRawPasteText(primaryImportDoc.sourceText||'');setSourceOpen(x=>!x);}}>Xem nội dung nguồn</button>}
+                            {(!primaryImportDoc||sourceOpen)&&
                             <textarea value={rawPasteText} onChange={e=>setRawPasteText(e.target.value)} rows={4} placeholder="Hoặc dán nội dung đề vào đây..." className="w-full p-3 border rounded-lg text-sm" />
-                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Quét Word / Tách câu (không AI)</button>
+                            }
+                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Quét Word / Tách câu · Mở Exam Studio</button>
                           </div>
                         )}
                         {freeImportMode === 'manual' && wordImportPreview && (
@@ -7875,7 +7951,7 @@ useEffect(() => {
                     {createMode === 'primary' && (
                       <div
                         onPaste={handlePrimaryPasteMedia}
-                        className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4"
+                        className="bg-white min-w-0 w-full space-y-4"
                       >
                         <div>
                           <h2 className="text-xl font-bold text-slate-800">Tạo đề có hình ảnh</h2>
@@ -7893,7 +7969,7 @@ useEffect(() => {
                           <label>Môn học<input className="block border p-2 rounded w-full" value={examSubject} onChange={e=>setExamSubject(e.target.value)}/></label>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                           <div>
                             <label className="block text-xs font-medium text-slate-600 mb-1">Trường (tùy chọn)</label>
                             <input
@@ -7924,39 +8000,6 @@ useEffect(() => {
                               onChange={(e) => setPrimaryDurationMin(Number(e.target.value) || 35)}
                               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                             />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Điểm mỗi câu (điểm lẻ)</label>
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                min={0.05}
-                                max={10}
-                                step={0.25}
-                                value={primaryPointsPerQuestion}
-                                onChange={(e) => {
-                                  const val = Number(e.target.value);
-                                  setPrimaryPointsPerQuestion(Number.isFinite(val) && val > 0 ? val : 0.25);
-                                }}
-                                className="w-20 px-2.5 py-2 text-sm border border-slate-200 rounded-lg bg-white font-semibold"
-                              />
-                              <div className="flex flex-wrap gap-1">
-                                {[0.25, 0.5, 0.75, 1].map((pt) => (
-                                  <button
-                                    key={pt}
-                                    type="button"
-                                    onClick={() => setPrimaryPointsPerQuestion(pt)}
-                                    className={`px-1.5 py-1 text-[11px] font-bold rounded border transition ${
-                                      Number(primaryPointsPerQuestion) === pt
-                                        ? 'border-blue-500 bg-blue-50 text-blue-700'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                                    }`}
-                                  >
-                                    {pt}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
                           </div>
                         </div>
 
@@ -8063,15 +8106,7 @@ useEffect(() => {
                         </div>
 
                         <div className="flex flex-wrap gap-4 text-sm text-slate-700">
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={primaryAutoSplitKey}
-                              onChange={(e) => setPrimaryAutoSplitKey(e.target.checked)}
-                              className="rounded border-slate-300 text-blue-600"
-                            />
-                            <span>Tự tách <b>ANSWER KEY &amp; Audio Script</b></span>
-                          </label>
+                          <span>Exam Studio tự ghép đáp án, kịch bản nghe và lời giải khi mở.</span>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -8094,7 +8129,7 @@ useEffect(() => {
                             setPrimaryFileDragActive(false);
                             handlePrimaryImportFiles(e.dataTransfer.files);
                           }}
-                          className={`rounded-xl border-2 border-dashed p-4 transition-colors space-y-3 ${
+                          tabIndex={0} className={`w-full min-w-0 rounded-xl border-2 border-dashed px-4 py-8 sm:p-9 transition-colors space-y-4 ${
                             primaryFileDragActive
                               ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
                               : 'border-slate-300 bg-slate-50/70'
@@ -8143,6 +8178,13 @@ useEffect(() => {
                             </div>
                           </div>
 
+                          <button type="button" className="font-semibold text-blue-800" onClick={()=>setSourceOpen(x=>!x)}>
+                            {sourceOpen?'Ẩn nội dung nguồn':primaryImportDoc?'Xem nội dung nguồn':'Dán nội dung thủ công'}
+                          </button>
+                          {sourceOpen&&<textarea rows={6} value={primaryRawText} className="w-full border rounded-xl p-3 text-base"
+                            placeholder="Dán đề có thể kèm đáp án, lời giải và kịch bản nghe"
+                            onChange={e=>{setPrimaryRawText(e.target.value);setSourceChanged(true);}}/>}
+                          {primaryFileBusy&&<p role="status">Đang đọc tài liệu và đối chiếu đáp án…</p>}
                           {primaryUploadedFileName && (
                             <div className="text-xs font-semibold text-blue-700">
                               ✓ Tệp đề hiện tại: {primaryUploadedFileName}
@@ -8184,78 +8226,15 @@ useEffect(() => {
                           )}
                         </div>
 
-                        <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5 space-y-2.5">
-                          <div className="text-sm font-semibold text-emerald-800">
-                            Dán đề Word / PDF / Text (có thể kèm ANSWER KEY / Audio script ở cuối)
-                          </div>
-                          <textarea
-                            rows={6}
-                            value={primaryRawText}
-                            onChange={(e) => {
-                              setPrimaryRawText(e.target.value);
-                              setPrimaryDraftQuestions([]);
-                              if(primaryImportDoc && !reviewDraft.dirty)reviewDraft.reset(null);
-                              if (primarySplitStatus) setPrimarySplitStatus('');
-                            }}
-                            placeholder="Dán nội dung đề vào đây..."
-                            className="w-full p-3 text-sm border border-emerald-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                          />
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={handleSplitPrimaryExam}
-                              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition"
-                            >
-                              Tách riêng Audio Script &amp; Answer Key
-                            </button>
-                            <button
-                              type="button"
-                              onClick={()=>primaryImportDoc ? previewStudio(primaryImportDoc).catch(e=>setPrimarySplitStatus(e.message)) : handleOpenPrimaryPreview()}
-                              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
-                            >
-                              <Eye className="w-4 h-4" />
-                              Xem trước chế độ thi (Học sinh)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={()=>primaryImportDoc ? setPrimaryImportReviewOpen(true) : handleSyncPrimaryToEditor()}
-                              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition shadow-sm"
-                            >
-                              Mở Exam Studio
-                            </button>
-                          </div>
-                          {primarySplitStatus && (
-                            <p className="text-xs font-medium text-emerald-800 bg-white/80 border border-emerald-200 rounded-lg px-3 py-2">
-                              {primarySplitStatus}
-                            </p>
-                          )}
+                        <div className="flex flex-wrap gap-2 items-center">
+                          <button type="button" className="px-4 py-2 bg-blue-700 text-white rounded-xl font-bold" disabled={primaryFileBusy} onClick={openStudioSource}>Mở Exam Studio</button>
+                          {primaryImportDoc&&<button type="button" className="text-blue-800" onClick={()=>previewStudio(primaryImportDoc).catch(e=>setPrimarySplitStatus(e.message))}>Xem trước chế độ thi</button>}
+                          {!primaryImportDoc&&!primaryDraftQuestions.length&&<button type="button" onClick={()=>handlePrimaryAddQuestion(false)}>+ Thêm câu thủ công</button>}
+                          {primarySplitStatus&&<p role="status" className="text-sm">{primarySplitStatus}</p>}
                         </div>
 
-                        {primaryAnswerKeyRaw && (
-                          <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3.5 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-xs font-bold text-amber-800 uppercase tracking-wide">
-                                Đã tách riêng (ẩn khỏi giao diện học sinh)
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setPrimaryAnswerKeyRaw('')}
-                                className="text-[11px] font-semibold text-amber-700 hover:text-amber-950 underline"
-                              >
-                                Xóa khung tách
-                              </button>
-                            </div>
-                            <textarea
-                              rows={4}
-                              value={primaryAnswerKeyRaw}
-                              onChange={(e) => setPrimaryAnswerKeyRaw(e.target.value)}
-                              className="w-full p-2.5 text-xs border border-amber-200 rounded-lg bg-white text-slate-700"
-                            />
-                          </div>
-                        )}
-
                         {/* Khung chỉnh sửa chi tiết từng câu sau khi tách đề */}
-                        {(() => {
+                        {!primaryImportDoc&&primaryDraftQuestions.length>0&&(() => {
                           const gradedItems = primaryDraftQuestions.filter((q) => !q.isExample);
                           const exItems = primaryDraftQuestions.filter((q) => q.isExample);
                           const liveTotalScore = Number(
@@ -8279,15 +8258,6 @@ useEffect(() => {
                                   <span className="px-3 py-1 rounded-lg bg-blue-100 text-blue-800 text-xs font-extrabold">
                                     Tổng điểm: {liveTotalScore} điểm
                                   </span>
-                                  {gradedItems.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={handlePrimaryApplyDefaultPoints}
-                                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold"
-                                    >
-                                      Đặt đều {primaryPointsPerQuestion}đ/câu
-                                    </button>
-                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handlePrimaryAddQuestion(false)}

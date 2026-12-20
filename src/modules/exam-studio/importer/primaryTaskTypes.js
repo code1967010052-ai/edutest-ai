@@ -90,6 +90,7 @@ export const PRIMARY_TASK_TYPES = {
     isListening: false,
     defaultQuestionType: 'look_and_write',
   },
+  sentence_builder:{id:'sentence_builder',label:'Sentence Builder (Sắp xếp từ thành câu)',shortLabel:'Sắp xếp từ',skill:'reading_writing',isListening:false,defaultQuestionType:'sentence_builder'},
   unscramble_letters: {
     id: 'unscramble_letters',
     label: 'Unscramble letters (Sắp xếp chữ cái)',
@@ -134,14 +135,15 @@ export const PRIMARY_TASK_TYPES = {
 
 export const PRIMARY_QUESTION_TYPE_OPTIONS = [
   { id: 'error_correction', label:'Tìm và sửa lỗi sai', appType:'error_correction' },
-  { id: 'matching_pair', label: 'Nối cặp (Matching)', appType: 'short' },
+  { id: 'matching_pair', label: 'Nối cặp (Matching)', appType: 'matching' },
   { id: 'image_choice', label: 'Chọn hình (Image Choice A/B/C)', appType: 'mcq' },
   { id: 'true_false', label: 'Đúng / Sai (True / False)', appType: 'true_false' },
   { id: 'single_choice', label: 'Trắc nghiệm văn bản (A/B/C/D)', appType: 'mcq' },
   { id: 'listen_and_number', label: 'Nghe & đánh số tranh', appType: 'short' },
   { id: 'fill_in_blanks', label: 'Điền khuyết (Fill / Complete)', appType: 'short' },
   { id: 'look_and_write', label: 'Nhìn tranh & viết (Look & Write)', appType: 'short' },
-  { id: 'unscramble_letters', label: 'Sắp xếp chữ cái (Unscramble)', appType: 'short' },
+  { id:'sentence_builder',label:'Sentence Builder · Sắp xếp từ thành câu',appType:'sentence_builder' },
+  { id: 'unscramble_letters', label: 'Word Builder · Sắp xếp chữ cái', appType: 'unscramble_letters' },
   { id: 'short_answer', label: 'Trả lời ngắn (Short Answer)', appType: 'short' },
   { id: 'writing_paragraph', label: 'Viết đoạn văn (Writing)', appType: 'essay' },
   { id: 'speaking', label: 'Nói (Speaking)', appType: 'essay' },
@@ -173,7 +175,7 @@ export function normalizeBbox(bbox) {
 export function summarizeImportDocument(doc) {
   const sections = Array.isArray(doc?.sections) ? doc.sections : [];
   let taskCount = 0;
-  let questionCount = 0;
+  let questionCount = 0, cardCount = 0;
   let exampleCount = 0;
   let missingAudioTasks = 0;
   let missingAnswerQuestions = 0;
@@ -190,6 +192,16 @@ export function summarizeImportDocument(doc) {
       for (const q of task.questions || []) {
         if (q.isExample) {
           exampleCount += 1;
+          continue;
+        }
+        cardCount++;
+        if(q.type==='matching'){
+          questionCount+=q.pairs.length;
+          totalPoints+=q.points;
+          for(const p of q.pairs){
+            if(!q.links[p.left.id]) missingAnswerQuestions++;
+            for(const x of [p.left,p.right])if(x.mediaId)referencedMediaIds.add(x.mediaId);
+          }
           continue;
         }
         questionCount += 1;
@@ -214,7 +226,7 @@ export function summarizeImportDocument(doc) {
   return {
     sectionCount: sections.length,
     taskCount,
-    questionCount,
+    questionCount,cardCount,
     exampleCount,
     mediaCount: Object.keys(doc?.mediaMap || {}).length,
     referencedMediaCount: referencedMediaIds.size,

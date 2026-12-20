@@ -1,0 +1,15 @@
+.tile-board,.tile-editor{min-width:0;max-width:100%;padding:10px;background:#f8fafc;border-radius:14px;font-size:14px}
+.tile-row{display:flex;flex-wrap:wrap;gap:7px;align-items:center;max-width:100%;min-width:0;margin:8px 0}
+.tile-row>div{min-width:0;max-width:100%}
+.tile-editor input,.tile-editor select,.tile-editor button,.tile-board button{max-width:100%;min-width:0;overflow-wrap:anywhere;background:white;border:1px solid #94a3b8;padding:7px;border-radius:9px}
+.tile-editor button,.tile-board button{color:#075985;font-weight:600;cursor:pointer}
+.tile-bank,.tile-answer{padding:10px;min-height:72px;border-radius:12px;justify-content:center;background:#e0f2fe}
+.tile-answer{background:#ecfdf5;gap:21px}
+.tile-group{gap:4px;margin:0}
+.tile-bank button,.tile-answer button{min-width:40px;min-height:44px;font-size:18px;border-bottom-width:3px}
+.tile-answer .empty{background:transparent;border:2px dashed #6da898;color:#467263}
+.tile-answer .placed{border-color:#34a77a;color:#065f46}
+.tile-board button:focus-visible{outline:3px solid #0284c7}
+.tile-board button:disabled{opacity:.55}
+@media(prefers-reduced-motion:no-preference){.tile-answer .placed,.tile-bank button{animation:tile-in .16s ease-out}}
+@keyframes tile-in{from{opacity:.45;transform:translateY(-5px)}}

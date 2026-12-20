@@ -783,7 +783,7 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     if (!plain && !(ln.mediaIds?.length)) continue;
     if (plain && IGNORE_HEADER_FOOTER_RE.test(plain)) continue;
 
-    if (isSectionLine(ln)) {
+    if (ln.studioSection || isSectionLine(ln)) {
       ensureSection(plain, ln.pageNumber);
       continue;
     }

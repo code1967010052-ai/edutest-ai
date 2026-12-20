@@ -15,10 +15,27 @@ import { estimateImportDocFirestoreBytes, formatBytes } from './mediaBudget.js';
 import { BlockSelect, FrontMatter, moveBlock, newTask } from './ReviewBlocks.jsx';
 import './review.css';
 import { StudioActions, ExitDialog, StudioMeta, PromptTools } from './StudioControls.jsx';
+import {BuilderEditor} from './Builder.jsx';
+import {isBuilder} from './builder.js';
+import {newMatch,newPair} from './matching.js';
+import {MatchingEditor,editSide} from './MatchingEditor.jsx';
 import { OrderTools } from './OrderTools.jsx';
 import { AudioPanel } from './StudioAudio.jsx';
 import { insertAt } from './structure.js';
 import { contentOrder, numbered, updateNode } from './studioModel.js';
+
+import {selectChoice,indices,canonical} from './choices.js';
+import {MaterialPanel,MaterialFields} from './MaterialPanel.jsx';
+import {QuestionScore,Scores} from './Scores.jsx';
+import {IssueBar} from './IssueBar.jsx';
+
+function SharedPassage({task,patch}){
+  const [editing,setEditing]=useState(false);
+  return editing||task.passage?<textarea rows={2} aria-label="Đoạn đọc chung" autoFocus={editing}
+    className="w-full rounded border p-2 text-sm" value={task.passage||''} placeholder="Đoạn đọc chung"
+    onBlur={()=>setEditing(false)} onChange={e=>patch({passage:e.target.value})}/>:
+    <button type="button" className="text-xs text-blue-700" onClick={()=>setEditing(true)}>+ Thêm đoạn đọc chung</button>;
+}
 
 export default function ImportReviewWorkspace({
   draft,
@@ -38,7 +55,6 @@ export default function ImportReviewWorkspace({
   const [cropTarget, setCropTarget] = useState(null); // { sectionId, taskId, questionId, optionIdx?: number, label }
   const [dragBox, setDragBox] = useState(null); // { startX, startY, curX, curY } normalized 0..1
   const [collapsedTasks, setCollapsedTasks] = useState({});
-  const [applyPtsValue, setApplyPtsValue] = useState(defaultPoints || 0.25);
   const [busyConfirm, setBusyConfirm] = useState(false);
   const pageContainerRef = useRef(null);
 
@@ -55,12 +71,14 @@ export default function ImportReviewWorkspace({
   const move = (block, from, to, taskId) => onChangeDoc(moveBlock(importDoc, block, from, to, taskId, defaultPoints));
   const [exit,setExit]=useState(false);
   const [uploads,setUploads]=useState(0);
+  const [materialJump,setMaterialJump]=useState(null);
+  const [validation,setValidation]=useState(null);
   const [error,setError]=useState('');
   const busy=busyConfirm || !!uploads || geminiEnhancing;
   const run=async action=>{
     if(busy)return;
     setBusyConfirm(true);setError('');
-    try {await action(importDoc);} catch(e){setError(e.message);}
+    try {await action(importDoc);} catch(e){if(e.issues)setValidation({doc:importDoc,issues:e.issues});else setError(e.message);}
     finally {setBusyConfirm(false);}
   };
   const leave=()=>{if(!busy) draft.dirty ? setExit(true) : onClose();};
@@ -167,6 +185,11 @@ export default function ImportReviewWorkspace({
     updateTask(secId, taskId, (t) => {
       const nextNum = (t.questions || []).length + 1;
       const defType = PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer';
+      if(defType==='matching_pair'){
+        const existing=t.questions.find(q=>q.type==='matching');
+        if(existing)return {...t,questions:t.questions.map(q=>q===existing?{...q,pairs:[...q.pairs,newPair(defaultPoints)]}:q)};
+        return {...t,questions:[...t.questions.slice(0,index),newMatch(defaultPoints),...t.questions.slice(index)]};
+      }
       const newQ = {
         id: makeStableId('q_add', Date.now(), nextNum),
         taskId,
@@ -187,7 +210,7 @@ export default function ImportReviewWorkspace({
         mediaIds: [],
         pageNumber: activePageNum,
         bbox: null,
-        points: Number(applyPtsValue) || 0.25,
+        points: Number(defaultPoints)||0.25,
         answer: '',
         acceptedAnswers: [],
         answerStatus: 'missing',
@@ -205,21 +228,6 @@ export default function ImportReviewWorkspace({
       ...t,
       questions: (t.questions || []).filter((q) => q.id !== qId),
     }));
-  };
-
-  const applyUniformPoints = () => {
-    const val = Number(applyPtsValue);
-    if (!Number.isFinite(val) || val <= 0) return;
-    const rounded = Number(val.toFixed(2));
-    updateSections((secs) =>
-      secs.map((s) => ({
-        ...s,
-        tasks: (s.tasks || []).map((t) => ({
-          ...t,
-          questions: (t.questions || []).map((q) => (q.isExample ? { ...q, points: 0 } : { ...q, points: rounded })),
-        })),
-      }))
-    );
   };
 
   // --- Cắt vùng ảnh tương tác trực tiếp trên trang PDF bên trái ---
@@ -271,6 +279,10 @@ export default function ImportReviewWorkspace({
       dataUrl: croppedDataUrl,
     };
 
+    if(cropTarget.side){
+      onChangeDoc(doc=>editSide(doc,cropTarget.questionId,cropTarget.side,{mediaId:newMediaId},newAsset));
+      setCropTarget(null);setDragBox(null);return;
+    }
     const nextMediaMap = { ...(importDoc.mediaMap || {}), [newMediaId]: newAsset };
     const nextSections = (importDoc.sections || []).map((sec) => {
       if (sec.id !== cropTarget.sectionId) return sec;
@@ -325,6 +337,7 @@ export default function ImportReviewWorkspace({
           id: crypto.randomUUID(), title: 'Section ' + (ss.length + 1), tasks: [newTask(1)]
         }])}>+ Section</button>
       </nav>
+      <IssueBar doc={importDoc} external={materialJump} validation={validation} dismiss={()=>setValidation(null)} expand={id=>setCollapsedTasks(prev=>({...prev,[id]:false}))}/>
       {error && <button type="button" role="alert" onClick={()=>setError('')} className="bg-red-100 text-red-900 text-sm p-2">{error} ×</button>}
       {exit && <ExitDialog stay={()=>setExit(false)} discard={()=>{draft.discard();onClose();}}
         save={()=>{setExit(false);return run(async()=>{if(await draft.save())onClose();});}}/>}
@@ -340,7 +353,7 @@ export default function ImportReviewWorkspace({
                 {importDoc.sourceType?.toUpperCase()} • {importDoc.fileName}
               </span>
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                {summary.sectionCount} Sections • {summary.taskCount} Tasks • {summary.questionCount} câu/cặp ({summary.totalPoints} điểm)
+                {summary.sectionCount} Sections • {summary.taskCount} Tasks • {summary.cardCount} thẻ • {summary.questionCount} thành phần tính điểm ({summary.totalPoints} điểm)
               </span>
               <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
                 {summary.mediaCount} hình ảnh trích xuất
@@ -528,29 +541,13 @@ export default function ImportReviewWorkspace({
             <span className="text-xs font-extrabold text-slate-800">
               Cấu trúc câu hỏi đã nhận diện
             </span>
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-slate-500 font-semibold">Điểm lẻ:</span>
-              <input
-                type="number"
-                step={0.25}
-                min={0.05}
-                max={10}
-                value={applyPtsValue}
-                onChange={(e) => setApplyPtsValue(Number(e.target.value) || 0.25)}
-                className="w-16 px-2 py-1 border border-slate-300 rounded-lg font-bold text-slate-800"
-              />
-              <button
-                type="button"
-                onClick={applyUniformPoints}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold"
-              >
-                Áp dụng toàn đề
-              </button>
-            </div>
+            <Scores doc={importDoc} summary={summary} change={onChangeDoc}/>
           </div>
 
           <div className="flex-1 overflow-y-auto p-1 sm:p-4 space-y-4">
             {importNotice && <div role="status" className="text-xs text-amber-800 p-2 rounded bg-amber-50">{importNotice}</div>}
+            {importDoc.aiReview&&<p role="alert" className="rounded bg-amber-50 p-3">AI đề xuất · Cần kiểm tra và xác nhận đáp án, lời giải trước khi lưu.</p>}
+            <MaterialPanel doc={importDoc} summary={summary} change={onChangeDoc} jump={x=>setMaterialJump({...x})}/>
             <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
             <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
             {importDoc.sections.map((sec,si) => (
@@ -580,24 +577,12 @@ export default function ImportReviewWorkspace({
                   {sec.tasks.map((task,ti) => {
                     const isCollapsed = Boolean(collapsedTasks[task.id]);
                     return (
-                      <div key={task.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                      <div key={task.id} id={'studio-task-'+task.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2 space-y-1">
                         <OrderTools kind="tasks" destinations={importDoc.sections} parent={sec.id} items={sec.tasks} index={ti} change={onChangeDoc}
-                          insert={i=>insert('tasks',sec.id,i,newTask(i+1))}>Task {ti+1}</OrderTools>
-                        {/* TASK CHA HEADER */}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => setCollapsedTasks((prev) => ({ ...prev, [task.id]: !prev[task.id] }))}
-                              className="p-1 rounded hover:bg-slate-200 text-slate-600"
-                            >
-                              {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                            </button>
-                            <span className="font-extrabold text-xs text-blue-800 bg-blue-100 px-2 py-0.5 rounded">
-                              <input aria-label="Tên Task" className="w-20 bg-transparent" value={task.title}
-                                onChange={e => updateTask(sec.id, task.id, t => ({...t, title:e.target.value}))} />
-                            </span>
-                            <select
+                          insert={i=>insert('tasks',sec.id,i,newTask(i+1))}>
+                          <details className="ml-auto">
+                            <summary className="cursor-pointer" title="Di chuyển khối nội dung">•••</summary>
+                            <select aria-label="Dạng Task"
                               value={task.taskType}
                               onChange={(e) => {
                                 const nextType = e.target.value;
@@ -605,6 +590,7 @@ export default function ImportReviewWorkspace({
                                 updateTask(sec.id, task.id, (t) => ({
                                   ...t,
                                   taskType: nextType,
+                                  questions:meta?.defaultQuestionType==='matching_pair'&&!t.questions.length?[newMatch(defaultPoints)]:t.questions,
                                   isListening: Boolean(meta?.isListening),
                                   missingAudio: Boolean(meta?.isListening && !t.audioUrl),
                                 }));
@@ -615,17 +601,37 @@ export default function ImportReviewWorkspace({
                                 <option key={tm.id} value={tm.id}>{tm.label}</option>
                               ))}
                             </select>
+                            {contentOrder(task).map((field,index)=>(field==='instruction'||task[field])&&
+                              <OrderTools key={field} kind="contentOrder" destinations={destinations} parent={task.id} items={contentOrder(task)} index={index} change={onChangeDoc}>
+                                <BlockSelect kind={field} change={to=>move({id:crypto.randomUUID(),prompt:task[field]},field,to,task.id)}/>
+                              </OrderTools>)}
+                          </details>
+                        </OrderTools>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button type="button" aria-expanded={!isCollapsed} aria-label={'Mở hoặc thu gọn '+task.title}
+                            onClick={()=>setCollapsedTasks(prev=>({...prev,[task.id]:!prev[task.id]}))}>
+                            {isCollapsed?<ChevronRight size={17}/>:<ChevronDown size={17}/>}
+                          </button>
+                          <div className="flex flex-1 items-center rounded-lg bg-white border px-2 text-sm" style={{flexBasis:'80%'}}>
+                            <input aria-label="Tên Task" className="font-bold text-blue-900" style={{width:Math.min(32,Math.max(6,(task.title||'').length+1))+'ch',maxWidth:'45%'}}
+                              value={task.title||''} onChange={e=>patch(task.id)({title:e.target.value})}/>
+                            {task.title&&!/[.:!?]$/.test(task.title)&&<span className="mr-1">.</span>}
+                            <textarea rows={1} aria-label="Hướng dẫn Task" className="flex-1 p-1 text-slate-800" style={{fieldSizing:'content'}}
+                              placeholder="Hướng dẫn Task" value={task.instruction||''} onChange={e=>patch(task.id)({instruction:e.target.value})}/>
+                          </div>
+                        </div>
+                        {!isCollapsed && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-bold text-slate-600">
-                              {(task.questions || []).length} câu con
+                              {task.questions.length} thẻ
+                              {!task.questions.some(q=>q.type==='matching')&&<button type="button" onClick={()=>insert('questions',task.id,task.questions.length,newMatch(defaultPoints))}> + Nối cặp</button>}
                             </span>
                             {task.isListening && !task.audioUrl && !sec.audioUrl && !task.questions.every(q=>q.audioUrl) && (
                               <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-bold">
-                                Missing Audio
+                                Chưa có âm thanh
                               </span>
                             )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => addQuestionToTask(sec.id, task.id, task)}
@@ -633,20 +639,10 @@ export default function ImportReviewWorkspace({
                             >
                               <Plus className="w-3 h-3" /> Thêm câu
                             </button>
-                          </div>
-                        </div>
-
-                        {!isCollapsed && (
-                          <div className="space-y-2.5 pt-1">
-                            {audio(task,'Task')}
-                            {contentOrder(task).map((field,index)=><div key={field}>
-                              <OrderTools kind="contentOrder" destinations={destinations} parent={task.id} items={contentOrder(task)} index={index} change={onChangeDoc}>
-                                <BlockSelect kind={field} change={to=>move({id:crypto.randomUUID(),prompt:task[field]},field,to,task.id)}/>
-                              </OrderTools>
-                              <textarea rows={field==='instruction'?1:2} className="w-full rounded border p-2 text-xs" value={task[field] || ''}
-                                placeholder={field==='instruction'?'Hướng dẫn của Task':'Đoạn văn dùng chung'}
-                                onChange={e=>patch(task.id)({[field]:e.target.value})}/>
-                            </div>)}
+                              {audio(task,'Task')}
+                              <MaterialFields node={task} patch={patch(task.id)}/>
+                              <SharedPassage task={task} patch={patch(task.id)}/>
+                            </div>
                             {!task.questions.length && <OrderTools kind="questions" parent={task.id} items={[]} change={onChangeDoc}/>}
 
                             {/* Example mẫu (0 điểm) */}
@@ -680,6 +676,15 @@ export default function ImportReviewWorkspace({
                             {/* DANH SÁCH CÂU HỎI / CẶP NỐI CON */}
                             <div className="space-y-2">
                               {(task.questions || []).map((q, qIdx) => {
+                                if(q.type==='matching')return <div id={'studio-q-'+q.id} key={q.id} className="p-3 bg-white border rounded-xl">
+                                  <OrderTools kind="questions" destinations={destinations} parent={task.id} items={task.questions} index={qIdx} change={onChangeDoc}
+                                    insert={i=>addQuestionToTask(sec.id,task.id,task,i)}>Câu {q.questionRef} <QuestionScore q={q} patch={patch(q.id)}/></OrderTools>
+                                  {audio(q,'Câu hỏi')}
+                                  <MaterialFields node={q} patch={patch(q.id)}/>
+                                  <MatchingEditor q={q} upload={upload} onBusy={n=>setUploads(v=>v+n)} change={onChangeDoc} patch={patch(q.id)} media={importDoc.mediaMap||{}}
+                                    remove={()=>deleteQuestion(sec.id,task.id,q.id)}
+                                    crop={pages.length?side=>{setHidden(false);setCropTarget({questionId:q.id,side,label:'Cặp nối · Câu '+q.questionRef});}:null}/>
+                                </div>;
                                 const qMediaUrl = q.mediaIds?.[0] ? importDoc.mediaMap?.[q.mediaIds[0]]?.dataUrl : '';
                                 return (
                                   <div
@@ -688,7 +693,7 @@ export default function ImportReviewWorkspace({
                                       const file=e.clipboardData.files?.[0];
                                       if(file?.type.startsWith('image/')){e.preventDefault();attachImage(q.id,file);}
                                     }}
-                                    key={q.id}
+                                    key={q.id} id={'studio-q-'+q.id}
                                     className={`rounded-xl border p-2.5 bg-white space-y-2 ${
                                       q.needsReview || q.type === 'needs_review'
                                         ? 'border-red-300 bg-red-50/20'
@@ -696,7 +701,7 @@ export default function ImportReviewWorkspace({
                                     }`}
                                   >
                                     <OrderTools kind="questions" destinations={destinations} parent={task.id} items={task.questions} index={qIdx} change={onChangeDoc}
-                                      insert={i=>addQuestionToTask(sec.id,task.id,task,i)}>Câu {q.questionRef}</OrderTools>
+                                      insert={i=>addQuestionToTask(sec.id,task.id,task,i)}>Câu {q.questionRef} <QuestionScore q={q} patch={patch(q.id)}/></OrderTools>
                                     {audio(q,'Câu hỏi')}
                                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                                       <div className="flex flex-wrap items-center gap-1.5">
@@ -711,12 +716,13 @@ export default function ImportReviewWorkspace({
                                             return {...t, questions};
                                           })}>Nhân bản</button>
                                         <select
-                                          value={q.type}
+                                          data-field="type" value={q.type}
                                           onChange={(e) => {
                                             const nt = e.target.value;
                                             updateQuestion(sec.id, task.id, q.id, (cur) => ({
                                               ...cur,
-                                              type: nt,
+                                              type: nt,multiple:false,
+                                              manualType:true,builder:undefined,scrambledLetters:'',
                                               answer: '',
                                               answerStatus:'missing',
                                               statements: nt==='true_false' ? cur.statements || [] : [],
@@ -737,23 +743,6 @@ export default function ImportReviewWorkspace({
                                             <option key={o.id} value={o.id}>{o.label}</option>
                                           ))}
                                         </select>
-                                        <input
-                                          type="number"
-                                          step={0.25}
-                                          min={0}
-                                          max={10}
-                                          value={q.points}
-                                          onChange={(e) => {
-                                            const v = Number(e.target.value);
-                                            updateQuestion(sec.id, task.id, q.id, (cur) => ({
-                                              ...cur,
-                                              points: Number.isFinite(v) && v >= 0 ? Number(v.toFixed(2)) : 0,
-                                            }));
-                                          }}
-                                          className="w-14 px-1.5 py-0.5 text-[11px] font-bold border border-blue-200 rounded bg-blue-50 text-blue-900 text-right"
-                                          title="Điểm câu này"
-                                        />
-                                        <span className="text-[10px] text-slate-500">đ</span>
                                         {!['writing_paragraph','speaking'].includes(q.type) && !(q.statements?.length && q.statements.every(s=>s.answer)) && !String(q.answer ?? '').trim() && (
                                           <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
                                             Thiếu đáp án
@@ -771,7 +760,7 @@ export default function ImportReviewWorkspace({
                                         >
                                           Tách
                                         </button>
-                                        {qIdx + 1 < (task.questions?.length || 0) && (
+                                        {qIdx + 1 < (task.questions?.length || 0) && task.questions[qIdx+1].type!=='matching' && (
                                           <button
                                             type="button"
                                             onClick={() => mergeWithNextQuestion(sec.id, task.id, qIdx)}
@@ -816,9 +805,14 @@ export default function ImportReviewWorkspace({
                                       rows={2}
                                       value={q.prompt || ''}
                                       onChange={(e) => updateQuestion(sec.id, task.id, q.id, (cur) => ({ ...cur, prompt: e.target.value }))}
-                                      placeholder="Nội dung câu hỏi / vế trái cặp nối..."
+                                      placeholder={isBuilder(q)?'Hướng dẫn sắp xếp':'Nội dung câu hỏi / vế trái cặp nối...'}
                                       className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-blue-400"
                                     />
+                                    <MaterialFields node={q} patch={patch(q.id)} explanation={false}/>
+                                    {q.needsReview&&q.type!=='needs_review'&&<div className="rounded-lg bg-amber-50 text-amber-900 p-2 text-sm">
+                                      {q.reviewReason||'Cần kiểm tra nội dung nhập.'}
+                                      <button type="button" className="font-semibold underline ml-2" onClick={()=>patch(q.id)({needsReview:false,reviewReason:''})}>Đã kiểm tra</button>
+                                    </div>}
                                     <PromptTools q={q} media={importDoc.mediaMap} change={onChangeDoc} patch={patch(q.id)}/>
 
                                     {/* Gắn lại ảnh từ kho ảnh đã trích xuất */}
@@ -876,13 +870,13 @@ export default function ImportReviewWorkspace({
                                               <OrderTools kind="options" parent={q.id} items={q.options} index={oIdx} change={onChangeDoc}/>
                                               <div className="flex items-center gap-1">
                                                 <input
-                                                  type="radio"
+                                                  type={q.multiple?'checkbox':'radio'}
                                                   name={`rev_ans_${q.id}`}
-                                                  checked={String(q.answer) === String(oIdx)}
+                                                  checked={indices(q.answer).includes(oIdx)}
                                                   onChange={() =>
                                                     updateQuestion(sec.id, task.id, q.id, (cur) => ({
                                                       ...cur,
-                                                      answer: String(oIdx),
+                                                      answer: selectChoice(cur.answer,oIdx,cur.multiple),
                                                       answerStatus: 'matched',
                                                     }))
                                                   }
@@ -935,8 +929,9 @@ export default function ImportReviewWorkspace({
                                     )}
 
                                     {['single_choice','image_choice'].includes(q.type) && <div className="text-xs space-x-2">
+                                      <label><input type="checkbox" checked={!!q.multiple} onChange={e=>patch(q.id)({multiple:e.target.checked,answer:e.target.checked?q.answer:''})}/> Chọn nhiều đáp án</label>
                                       <button type="button" disabled={q.options.length>=26} onClick={()=>patch(q.id)({options:[...q.options,{id:crypto.randomUUID(),label:String.fromCharCode(65+q.options.length),text:'',mediaId:''}]})}>+ Phương án</button>
-                                      <button type="button" disabled={q.options.length<=2} onClick={()=>patch(q.id)({options:q.options.slice(0,-1),answer:Number(q.answer)===q.options.length-1?'':q.answer})}>Bỏ phương án cuối</button>
+                                      <button type="button" disabled={q.options.length<=2} onClick={()=>patch(q.id)({options:q.options.slice(0,-1),answer:canonical(indices(q.answer).filter(i=>i<q.options.length-1))})}>Bỏ phương án cuối</button>
                                     </div>}
                                     {/* Dạng True / False */}
                                     {q.type === 'true_false' && !q.statements?.length && (
@@ -963,37 +958,10 @@ export default function ImportReviewWorkspace({
                                     )}
 
                                     {/* Dạng Unscramble letters */}
-                                    {q.type === 'unscramble_letters' && (
-                                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                                        <span className="text-slate-600 font-semibold">Chữ xáo trộn:</span>
-                                        <input
-                                          type="text"
-                                          value={q.scrambledLetters || ''}
-                                          onChange={(e) =>
-                                            updateQuestion(sec.id, task.id, q.id, (cur) => ({ ...cur, scrambledLetters: e.target.value }))
-                                          }
-                                          placeholder="VD: c / a / t"
-                                          className="w-40 px-2 py-1 text-xs border border-slate-200 rounded font-mono bg-slate-50"
-                                        />
-                                        <span className="text-slate-600 font-semibold">Từ đúng:</span>
-                                        <input
-                                          type="text"
-                                          value={q.answer || ''}
-                                          onChange={(e) =>
-                                            updateQuestion(sec.id, task.id, q.id, (cur) => ({
-                                              ...cur,
-                                              answer: e.target.value,
-                                              answerStatus: e.target.value.trim() ? 'matched' : 'missing',
-                                            }))
-                                          }
-                                          placeholder="Nhập từ đúng (nếu có)..."
-                                          className="flex-1 min-w-[120px] px-2 py-1 text-xs border border-emerald-300 rounded bg-emerald-50/30 font-semibold"
-                                        />
-                                      </div>
-                                    )}
+                                    {isBuilder(q)&&<BuilderEditor key={q.type} q={q} patch={patch(q.id)}/>}
 
                                     {/* Dạng Nối cặp / Điền từ / Ngắn */}
-                                    {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && q.type !== 'unscramble_letters' && (
+                                    {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && !isBuilder(q) && (
                                       <div className="flex flex-wrap items-center gap-2 text-xs">
                                         <span className="text-slate-600 font-semibold">
                                           {q.type === 'matching_pair' ? 'Đáp án nối (VD: A, B...):' : 'Đáp án:'}
@@ -1008,7 +976,7 @@ export default function ImportReviewWorkspace({
                                               answerStatus: e.target.value.trim() ? 'matched' : 'missing',
                                             }))
                                           }
-                                          placeholder="Nhập đáp án đúng (để trống nếu chưa có)..."
+                                          data-answer placeholder="Nhập đáp án đúng (để trống nếu chưa có)..."
                                           className="flex-1 min-w-[150px] px-2 py-1 text-xs border border-emerald-300 rounded bg-emerald-50/30 font-semibold"
                                         />
                                       </div>

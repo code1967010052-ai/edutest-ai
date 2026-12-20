@@ -1,5 +1,5 @@
 import { convertImportDocToPrimaryQuestions } from './adapterToAppQuestions.js';
-import { estimateUtf8Bytes, FIRESTORE_SAFE_DOC_BYTES } from './mediaBudget.js';
+import { compressDataUrlImage, estimateUtf8Bytes, FIRESTORE_SAFE_DOC_BYTES } from './mediaBudget.js';
 
 const uid = () => crypto.randomUUID();
 const kinds = { mcq:'single_choice', short:'short_answer', essay:'writing_paragraph', true_false:'true_false', error_correction:'error_correction' };
@@ -33,10 +33,13 @@ export function fromQuestions(items, meta) {
   return {schemaVersion:'import_v2', ...meta, pages:[], mediaMap, sections:[{id:uid(),title:'Section 1',tasks}]};
 }
 
+import {prepareBuilder,isBuilder,validBuilder} from './builder.js';
+import {groupTask,total,validMatch} from './matching.js';
 export function numbered(doc) {
   let n=0;
-  return {...doc,sections:doc.sections.map(s=>({...s,tasks:s.tasks.map(t=>({...t,questions:t.questions.map(q=>({
-    ...q,taskId:t.id,questionRef:q.isExample ? 'Ví dụ' : String(++n),
+  return {...doc,sections:doc.sections.map(s=>({...s,tasks:s.tasks.map(groupTask).map(t=>({...t,questions:t.questions.map(prepareBuilder).map(q=>({
+    ...(q.type==="matching"?{...q,points:total(q.pairs)}:q),
+    taskId:t.id,questionRef:q.isExample ? 'Ví dụ' : String(++n),
   }))}))}))};
 }
 
@@ -68,30 +71,32 @@ export async function projectStudio(source) {
       const item=byId.get(q.id);
       const complexTF=q.type==='true_false' && q.statements?.length;
       questions.push({
-        ...item, sectionId:sec.id, groupTitle:[sec.title,task.title].filter(Boolean).join(' · '),
+        ...item,...(q.multiple?{multiple:true}:{}), sectionId:sec.id, groupTitle:[sec.title,task.title].filter(Boolean).join(' · '),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
         prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements : item.statements,
         correctionText:q.correctionText || '', explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
         prefixText:q.prefixText || '', passage:q.passage || '', answer:q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
-        studioAudio:[sectionAudio,taskAudio,audio(q,'Câu')].filter(Boolean),
+        studioAudio:[sectionAudio,taskAudio,audio(q,'Câu'),
+          ...(q.pairs||[]).map((p,i)=>p.pairAudio&&audio(p.pairAudio,'Cặp '+(i+1)))].filter(Boolean),
         extraImages:(q.mediaIds || []).slice(1).map(id=>doc.mediaMap[id]?.dataUrl).filter(Boolean),
       });
     }
   }
   if (!questions.length) throw Error('Hãy thêm ít nhất một câu hỏi.');
-  return {title:doc.title,grade:doc.grade,subject:doc.subject,duration:Number(doc.duration),folderId:doc.folderId,
+  return {targetScore:doc.targetScore,title:doc.title,grade:doc.grade,subject:doc.subject,duration:Number(doc.duration),folderId:doc.folderId,
     description:doc.description || '',totalScore:Number(questions.reduce((n,q)=>n+q.points,0).toFixed(2)),questions};
 }
 
 // Store editor structure without duplicating the image data already used by the exam.
-// Original pages, teacher-only notes and transcripts remain in the local draft.
+// Page previews stay local. Imported text, teacher annotations and stable IDs
+// survive reopening in Studio without becoming student-facing question prompts.
 export function packStudio(doc, exam) {
-  const {pages,answerKeyRaw,audioScriptRaw,sourceText,...structure}=numbered(doc);
+  const {pages,answerKeyRaw,audioScriptRaw,...structure}=numbered(doc);
   const locations=new Map();
   exam.questions.forEach((q,i)=>{
-    [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl)]
+    [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl)]
       .forEach((url,j)=>{if(url) locations.set(url,[i,j]);});
   });
   const studioV2=JSON.stringify(structure,(_,v)=>typeof v==='string' && locations.has(v) ? {studioImage:locations.get(v)} : v);
@@ -100,11 +105,22 @@ export function packStudio(doc, exam) {
   return result;
 }
 
+// Reduce only the storage copy of oversized Word images. Keep the local originals.
+export async function prepareForStorage(source){
+  if(source.sourceType!=='docx'||estimateUtf8Bytes(source.mediaMap)<FIRESTORE_SAFE_DOC_BYTES*.8)return source;
+  const mediaMap={...source.mediaMap};
+  for(const [id,asset] of Object.entries(mediaMap)){
+    const dataUrl=await compressDataUrlImage(asset.dataUrl,760,.78);
+    if(dataUrl?.length<asset.dataUrl?.length)mediaMap[id]={...asset,dataUrl};
+  }
+  return {...source,mediaMap};
+}
+
 export function unpackStudio(exam) {
   const doc=JSON.parse(exam.studioV2,(_,v)=>{
     if (!Array.isArray(v?.studioImage)) return v;
     const [i,j]=v.studioImage, q=exam.questions[i];
-    return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl)][j];
+    return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl)][j];
   });
   return {...doc,pages:[],title:exam.title,subject:exam.subject,grade:exam.grade,duration:exam.duration,folderId:exam.folderId,description:exam.description};
 }
@@ -112,15 +128,47 @@ export function unpackStudio(exam) {
 export function validateStudio(exam) {
   if(!exam.title?.trim() || !exam.grade?.trim() || !exam.subject?.trim() || !(exam.duration>0)) throw Error('Cần tên đề, môn, khối lớp và thời gian làm bài.');
   if (exam.questions.some(q=>q.studioAudio.some(a=>!/^https?:\/\/|^\/api\/listening\/audio\?id=/.test(a.url)))) throw Error('Có âm thanh tạm hoặc liên kết không hợp lệ. Hãy tải lên Drive hoặc gỡ liên kết trước khi lưu.');
+  const issues=studioIssues(exam);
+  if(issues.length)throw Object.assign(Error('Cần kiểm tra dạng câu, điểm hoặc đáp án ở câu '+[...new Set(issues.map(x=>x.ref))].join(', ')+'. Bạn vẫn có thể lưu nháp.'),{issues});
+}
+
+export function studioIssues(exam){
   const missing=exam.questions.filter(q=>{
     if(q.needsReview || !Number.isFinite(q.points) || q.points<0) return true;
+    if(isBuilder(q))return !validBuilder(q);
+    if(q.type==='matching')return !validMatch(q);
     if(!q.prompt?.trim() && !q.imageUrl && !q.statements?.length && !q.studioAudio.length && !q.optionImages.some(Boolean))return true;
     if(q.type==='essay') return false;
     if(q.type==='true_false') return !q.statements.length || q.statements.some(s=>!['T','F'].includes(s.answer));
+    if(q.type==='mcq'&&q.multiple){
+      const keys=String(q.answer??'').split(',');
+      return q.options.filter((text,i)=>text.trim()||q.optionImages[i]).length<2||keys.some(k=>!/^\d+$/.test(k)||!(q.options[k]?.trim()||q.optionImages[k]));
+    }
     if(q.type==='mcq' && (!q.options.some((_,i)=>String(i)===String(q.answer)) ||
         q.options.filter((text,i)=>String(text).trim() || q.optionImages[i]).length<2 ||
         !(String(q.options[q.answer] ?? '').trim() || q.optionImages[q.answer]))) return true;
     return !String(q.answer ?? '').trim() || (q.type==='error_correction' && !q.correctionText);
   });
-  if(missing.length) throw Error('Cần kiểm tra dạng câu, điểm hoặc đáp án ở câu ' + missing.map(q=>q.questionRef).join(', ') + '. Bạn vẫn có thể lưu nháp.');
+  return missing.flatMap(q=>{
+    const base={id:q.id,ref:q.questionRef};
+    if(q.needsReview)return {...base,field:'type'};
+    if(!Number.isFinite(q.points)||q.points<0)return {...base,field:'points'};
+    if(q.type==='matching'){
+      const rows=q.matchKey.flatMap((p,i)=>{
+        const empty=x=>!x?.text?.trim()&&!x?.imageUrl;
+        const side=empty(q.matching.left[i])?1:empty(q.matching.right[i])?2:0;
+        const duplicate=q.matchKey.some(other=>other!==p&&other.rightId===p.rightId);
+        if(side||duplicate||!q.matching.right.some(x=>x.id===p.rightId)||!Number.isFinite(p.points)||p.points<0)
+          return [{...base,part:p.id,label:'cặp '+(i+1),side,field:side?'side':!Number.isFinite(p.points)||p.points<0?'pairPoints':'link'}];
+        return [];
+      });
+      if(rows.length)return rows;
+    }
+    if(q.type==='true_false'){
+      const rows=q.statements.flatMap((st,i)=>['T','F'].includes(st.answer)?[]:[{...base,part:st.id,label:q.statements.length>1?'ý '+(i+1):''}]);
+      if(rows.length)return rows;
+    }
+    if(q.type==='error_correction'&&q.answer&&!q.correctionText)return {...base,field:'fix'};
+    return base;
+  });
 }

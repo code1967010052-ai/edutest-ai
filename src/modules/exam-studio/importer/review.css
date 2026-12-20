@@ -1,3 +1,4 @@
+.primary-review .studio-highlight {outline:3px solid #e99412!important;outline-offset:-2px;box-shadow:0 0 0 3px #fef3c7}
 .primary-review {
   overflow-wrap: anywhere;
   overscroll-behavior: contain;

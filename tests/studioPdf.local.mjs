@@ -4,7 +4,7 @@ import http from 'node:http';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import {extractPdfDocument} from '../src/modules/exam-studio/importer/pdfImporter.js';
-import {analyzeExtractedDocument} from '../src/modules/exam-studio/importer/documentAnalyzer.js';
+import {importStudio} from '../src/modules/exam-studio/importer/studioImport.js';
 import {summarizeImportDocument} from '../src/modules/exam-studio/importer/primaryTaskTypes.js';
 import {projectStudio, packStudio, unpackStudio, numbered} from '../src/modules/exam-studio/importer/studioModel.js';
 
@@ -28,15 +28,16 @@ try {
   console.log(url,file.size);
   raw=await extractPdfDocument(file);
 }finally{server.close();}
-const doc=numbered({...analyzeExtractedDocument(raw),subject:'Tiếng Anh',grade:'Lớp 2',duration:35});
+const doc=numbered({...importStudio(raw),subject:'Tiếng Anh',grade:'Lớp 2',duration:35});
 const info=summarizeImportDocument(doc);
 console.log(info);
 assert.deepEqual([doc.pages.length,info.sectionCount,info.taskCount,info.questionCount],[4,2,7,25]);
+assert.equal(info.cardCount,20);
 assert.equal(info.mediaCount,26);
 assert.equal(info.referencedMediaCount,26);
 const React=req('react'),{create,act}=req('react-test-renderer');
 const dir='./src/modules/exam-studio/importer/';
-const build=buildSync({stdin:{contents:"export {default as View} from '"+dir+"ImportReviewWorkspace.jsx';export * from '"+dir+"useReviewDraft.js';",resolveDir:process.cwd()},bundle:true,format:'cjs',write:false,loader:{'.css':'empty'},external:['react']});
+const build=buildSync({stdin:{contents:"export {Practice} from '"+dir+"Practice.jsx';export {default as View} from '"+dir+"ImportReviewWorkspace.jsx';export * from '"+dir+"useReviewDraft.js';",resolveDir:process.cwd()},bundle:true,format:'cjs',write:false,loader:{'.css':'empty'},external:['react']});
 const mod={};
 new Function('module','require',build.outputFiles[0].text)(mod,req);
 const {View,useReviewDraft}=mod.exports;
@@ -58,15 +59,73 @@ act(()=>h.reset(doc));
 const button=text=>tree.root.findAllByType('button').find(b=>b.children.join('').includes(text));
 const click=async text=>act(async()=>{await button(text).props.onClick();});
 const inputs=()=>tree.root.findAllByType('input').filter(b=>b.props.accept?.includes('.mp3'));
-assert.equal(inputs().length,34);
+assert.equal(inputs().length,29);
+await click('Chia điểm');
+const sum=()=>summarizeImportDocument(h.current).totalPoints;
+assert.equal(sum(),10);
+assert(h.current.sections.flatMap(s=>s.tasks.flatMap(t=>t.questions.flatMap(q=>q.pairs||[q]))).every(x=>x.points===.4));
+await click('Hoàn tác');assert.equal(sum(),6.25);
+await click('Làm lại');assert.equal(sum(),10);
+const score=tree.root.findByProps({'aria-label':'Điểm câu 2'});
+act(()=>score.props.onChange({target:{value:'0,2'}}));
+assert.equal(sum(),9.8);
+assert(JSON.stringify(tree.toJSON()).includes('Thiếu'));
+act(()=>score.props.onBlur());
+await click('Hoàn tác');assert.equal(sum(),10);
+const matchGroups=doc.sections.flatMap(s=>s.tasks.flatMap(t=>t.questions)).filter(q=>q.type==='matching');
+assert.deepEqual(matchGroups.map(q=>q.pairs.length),[4,3]);
+for(const g of matchGroups){
+  assert.deepEqual(g.links,{});
+  assert(g.pairs.every(p=>doc.mediaMap[p.right.mediaId]?.dataUrl));
+}
+assert.deepEqual(matchGroups[0].pairs.map(p=>p.left.text),['1','2','3','4']);
+assert(matchGroups[1].pairs.some(p=>p.left.text.includes('sunny day')));
+const keySelect=tree.root.findAllByType('select').find(x=>x.findAllByType('option').some(o=>o.children.includes('Chưa ghép')));
+const [first,second]=matchGroups[0].pairs;
+act(()=>keySelect.props.onChange({target:{value:second.right.id}}));
+drag('Cặp ',1,0);
+const movedGroup=h.current.sections[0].tasks[0].questions[0];
+assert.equal(movedGroup.pairs[0].id,second.id);
+assert.equal(movedGroup.links[first.left.id],second.right.id);
 const typeSelects=tree.root.findAllByType('select').filter(s=>s.findAllByProps({value:'single_choice'}).length);
-assert.equal(typeSelects.length,25);
-act(()=>typeSelects.at(-1).props.onChange({target:{value:'unscramble_letters'}}));
-act(()=>typeSelects[4].props.onChange({target:{value:'single_choice'}}));
+assert.equal(typeSelects.length,18);
+const lastTask=h.current.sections.at(-1).tasks.at(-1);
+assert(lastTask.questions.every(q=>q.type==='unscramble_letters'&&!q.answer));
+assert.equal(lastTask.questions[1].builder.parts.map(t=>t.text).join(''),'zuiq');
+act(()=>tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'})[1].props.onChange({target:{value:'quiz'}}));
+act(()=>typeSelects[0].props.onChange({target:{value:'single_choice'}}));
 if(sample){
-  for (const i of [0,1,2,7,33])await act(async()=>{inputs()[i].props.onChange({target:{files:[sample]}});});
+  for (const i of [0,1,2,4,28])await act(async()=>{inputs()[i].props.onChange({target:{files:[sample]}});});
   assert.equal(uploads,5);
 }
+// Use extracted assets to author new pairs without changing the fixture for later checks.
+const baseline=h.current;
+await click('Thêm cặp nối');
+const group=()=>h.current.sections[0].tasks[0].questions[0];
+const field=(label,value)=>act(()=>tree.root.findAllByProps({'aria-label':label})[0].props.onChange({target:{value}}));
+const [img1,img2]=Object.keys(doc.mediaMap);
+field('Bố cục nối','caption');
+field('Kho ảnh Vế trái 5',img1);
+field('Vế phải 5','This is a complete sentence.');
+const added=group().pairs.at(-1);
+assert.equal(group().links[added.left.id],added.right.id);
+assert.equal(group().pairs.length,5);
+field('Bố cục nối','images');
+await click('Thêm cặp nối');
+field('Kho ảnh Vế trái 6',img2);
+field('Kho ảnh Vế phải 6',img1);
+const imagePair=group().pairs.at(-1);
+assert.equal(group().links[imagePair.left.id],imagePair.right.id);
+assert.equal(imagePair.right.mediaId,img1);
+const pairImage=doc.mediaMap[img2].dataUrl;
+const realImage=new File([await (await fetch(pairImage)).blob()],'picture.png',{type:'image/png'});
+globalThis.FileReader=class{
+  readAsDataURL(file){this.result=pairImage;assert.equal(file,realImage);this.onload();}
+};
+act(()=>tree.root.findAllByProps({'aria-label':'Kho ảnh Vế phải 6'})[0].parent.props.onPaste({preventDefault(){},clipboardData:{files:[realImage]}}));
+assert.equal(h.current.mediaMap[group().pairs.at(-1).right.mediaId].dataUrl,pairImage);
+assert.equal(group().links[imagePair.left.id],imagePair.right.id);
+act(()=>h.reset(baseline));
 const [s1,s2]=h.current.sections;
 console.log('Tested types after teacher selection:',s1.tasks[0].questions[0].type,s1.tasks[1].questions[0].type,s2.tasks.at(-1).questions.at(-1).type);
 if(sample) for(const node of [s1,s1.tasks[0],s1.tasks[0].questions[0],s1.tasks[1].questions[0],s2.tasks.at(-1).questions.at(-1)]) assert(node.audioUrl?.startsWith('/api/listening/audio'));
@@ -92,8 +151,15 @@ assert.deepEqual(moved.mediaIds,q.mediaIds);
 assert.equal(moved.audioUrl,q.audioUrl);
 assert.equal(moved.answer,q.answer);
 await click('Xác nhận');
-assert.equal(preview.questions.length,25);
+assert.equal(preview.questions.length,20);
+const quiz=preview.questions.find(q=>q.id===lastTask.questions[1].id);
+assert.equal(quiz.answer,'quiz');
+assert.deepEqual(quiz.builder.groups,[4]);
+assert.equal(quiz.imageUrl,doc.mediaMap[lastTask.questions[1].mediaIds[0]]?.dataUrl||'');
 assert.equal(preview.questions[0].id,q.id);
+const listening=preview.questions.find(x=>x.id===movedGroup.id);
+assert.equal(listening.matchKey[1].rightId,second.right.id);
+assert.equal(listening.matching.right[0].imageUrl,doc.mediaMap[second.right.mediaId].dataUrl);
 assert.equal(closed,false);
 assert.equal(tree.root.findAllByProps({role:'dialog'}).length,0);
 await click('Quay lại');
@@ -114,4 +180,30 @@ const packed=packStudio(h.current,preview);
 const reopened=unpackStudio(JSON.parse(JSON.stringify(packed)));
 assert.deepEqual(reopened.sections,JSON.parse(JSON.stringify(h.current.sections)));
 assert.deepEqual(reopened.mediaMap,JSON.parse(JSON.stringify(original.mediaMap)));
+const restoredExam=await projectStudio(reopened);
+assert.deepEqual(restoredExam.questions.map(q=>q.id),preview.questions.map(q=>q.id));
+for(const q of restoredExam.questions){
+  const original=preview.questions.find(item=>item.id===q.id);
+  for(const field of ['matching','matchKey','builder','builderKey','studioAudio','imageUrl','optionImages','points'])
+    assert.deepEqual(q[field],original[field]);
+}
+act(()=>tree.unmount());
+const {correctBuilder}=await import('../src/modules/exam-studio/importer/builder.js');
+const restoredQuiz=restoredExam.questions.find(q=>q.id===quiz.id);
+act(()=>{tree=create(React.createElement(mod.exports.Practice,{
+  questions:[restoredQuiz],Text:({content})=>React.createElement('p',{},content),
+  evaluate:([q],answers)=>({details:[{isCorrect:correctBuilder(q,answers[q.id])}]})
+}));});
+await click('Chơi thử thách');
+if(quiz.imageUrl)assert(tree.root.findAllByProps({src:quiz.imageUrl}).length);
+for(const c of 'quiz'){
+  const t=tree.root.findByProps({'aria-label':'Thẻ nguồn'}).findAllByType('button').find(x=>x.children[0]===c);
+  act(()=>t.props.onClick());
+}
+await click('Kiểm tra đáp án');
+assert(JSON.stringify(tree.toJSON()).includes('Chính xác'));
+await click('Tổng kết');
+assert(JSON.stringify(tree.toJSON()).includes('Hoàn thành'));
+act(()=>tree.unmount());
+if(process.env.STUDIO_DOM_DEPS)await (await import('./studioUi.local.mjs')).checkUi(doc);
 console.log('PASS',uploads,'mock uploads; exam bytes',Buffer.byteLength(JSON.stringify(packed)));

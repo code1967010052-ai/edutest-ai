@@ -1,0 +1,43 @@
+import React,{useRef} from 'react';
+import {Check,ZoomIn,X} from 'lucide-react';
+import './trueFalse.css';
+
+function ZoomImage({src,label}){
+  const dialog=useRef(null);
+  return <>
+    <button type="button" className="tf-thumb" aria-label={'Phóng to '+label} onClick={()=>dialog.current.showModal()}>
+      <img src={src} alt={label}/><ZoomIn size={22}/>
+    </button>
+    <dialog className="tf-dialog" ref={dialog} aria-label={label}
+      onClick={e=>{if(e.target===e.currentTarget)dialog.current.close();}}
+      onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();dialog.current.close();}}}>
+      <button type="button" aria-label="Đóng ảnh" onClick={()=>dialog.current.close()}><X/></button>
+      <img src={src} alt={label}/>
+    </dialog>
+  </>;
+}
+
+export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
+  const shared=q.imageUrl;
+  return <div className="tf-board">
+    {q.prompt&&!/^T\s+F$/i.test(q.prompt.trim())&&<Text content={q.prompt} className="whitespace-pre-wrap font-medium"/>}
+    {shared&&q.statements[0]?.imageUrl&&shared!==q.statements[0].imageUrl&&<div className="tf-line tf-picture"><ZoomImage src={shared} label="ảnh chung"/></div>}
+    {q.statements.map((st,i)=>{
+      const src=st.imageUrl||(!i&&shared);
+      return <div key={st.id}>
+        {st.text&&st.text!==q.prompt&&<Text content={st.text} className="whitespace-pre-wrap"/>}
+        <div className={'tf-line'+(src?' tf-picture':'')}>
+
+          {src&&<ZoomImage src={src} label={'ảnh nhận định '+(i+1)}/>}
+          <div className="tf-options" role="group" aria-label={'Nhận định '+(i+1)}>
+            {['T','F'].map(option=><button key={option} type="button" disabled={locked} data-choice={option}
+              aria-pressed={value?.[st.id]===option} onClick={()=>onChange({...value,[st.id]:option})}>
+              {value?.[st.id]===option&&<Check size={21} aria-hidden="true"/>}
+              {option==='T'?'True':'False'}
+            </button>)}
+          </div>
+        </div>
+      </div>;
+    })}
+  </div>;
+}

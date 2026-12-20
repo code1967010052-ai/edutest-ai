@@ -1,3 +1,4 @@
+import {numbered} from './studioModel.js';
 import { useState, useEffect } from 'react';
 
 async function storeDraft(key, value) {
@@ -33,6 +34,7 @@ async function transferMedia(doc, reading) {
   for (const section of copy.sections) {
     for (const node of [section,...section.tasks,...section.tasks.flatMap(t=>t.questions)]) {
       if(node.audioUrl) node.audioUrl=await portable(node.audioUrl,reading);
+      for(const p of node.pairs||[])if(p.pairAudio)p.pairAudio.audioUrl=await portable(p.pairAudio.audioUrl,reading);
     }
   }
   return copy;
@@ -56,6 +58,7 @@ export function useReviewDraft(key) {
   }, [dirty]);
 
   const reset = (doc, restored = false) => {
+    if(doc?.sections)doc=numbered(doc);
     setHistory({ past: [], current: doc, future: [] });
     setSaved(restored ? doc : null);
   };
@@ -66,7 +69,7 @@ export function useReviewDraft(key) {
     change: doc => setHistory(h => {
       const next = typeof doc === 'function' ? doc(h.current) : doc;
       if (!h.current || next === h.current) return h;
-      return { past: [...h.past.slice(-39), h.current], current: next, future: [] };
+      return { past: [...h.past.slice(-39), h.current], current: numbered(next), future: [] };
     }),
     undo: past.length ? () => setHistory({
       past: past.slice(0, -1), current: past.at(-1), future: [current, ...future],

@@ -1,10 +1,11 @@
+import {indices,canonical} from './choices.js';
 import {contentOrder,numbered} from './studioModel.js';
 
 // Build a writable tree without cloning heavy page and media payloads.
 function tree(doc) {
   return {...doc,sections:doc.sections.map(s=>({...s,tasks:s.tasks.map(t=>({
     ...t,contentOrder:[...contentOrder(t)],questions:t.questions.map(q=>({
-      ...q,mediaIds:[...(q.mediaIds||[])],statements:[...(q.statements||[])],options:[...(q.options||[])],
+      ...q,...(q.pairs?{pairs:[...q.pairs]}:{}),mediaIds:[...(q.mediaIds||[])],statements:[...(q.statements||[])],options:[...(q.options||[])],
     })),
   }))}))};
 }
@@ -17,7 +18,7 @@ export function relocate(doc,source,target,after=false,confirm=window.confirm) {
   const from=source.parent ? all.find(n=>n.id===source.parent) : next;
   const to=target.parent ? all.find(n=>n.id===target.parent) : next;
   const key=source.kind;
-  if(!from || !to || !['sections','tasks','questions','contentOrder','mediaIds','statements','options'].includes(key)) return doc;
+  if(!from || !to || !['sections','tasks','questions','contentOrder','mediaIds','statements','options','pairs'].includes(key)) return doc;
   const src=from[key],dst=to[key];
   if(!Array.isArray(src)||!Array.isArray(dst)) return doc;
   const locate=(arr,id)=>arr.findIndex(x=>(x.id ?? x)===id);
@@ -34,7 +35,7 @@ export function relocate(doc,source,target,after=false,confirm=window.confirm) {
       return next;
     }
   }
-  const answerId=key==='options' ? src[Number(from.answer)]?.id : null;
+  const selected=key==='options'?indices(from.answer).map(i=>src[i]?.id):[];
   const [item]=src.splice(i,1);
   const j=target.id==null?dst.length:locate(dst,target.id);
   if(j<0)return doc;
@@ -45,7 +46,7 @@ export function relocate(doc,source,target,after=false,confirm=window.confirm) {
   }
   if(key==='options'){
     from.options=dst.map((opt,n)=>({...opt,label:String.fromCharCode(65+n)}));
-    if(answerId && String(from.answer)!=='')from.answer=String(locate(dst,answerId));
+    from.answer=canonical(selected.map(id=>locate(dst,id)).filter(i=>i>=0));
   }
   return numbered(next);
 }

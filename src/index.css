@@ -2,6 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+:root{--edu-note:.8125rem;--edu-control:.875rem;--edu-body:1rem}
+body :is(p,small,label,summary):is(.text-xs,.text-\[10px\],.text-\[11px\],.text-\[12px\]){font-size:var(--edu-note);line-height:1.45}
+body button:is(.text-xs,.text-\[11px\],.text-\[12px\]):not(.rounded-full){font-size:var(--edu-control);line-height:1.35;overflow-wrap:anywhere}
+:is(.studio-input,.primary-review) :is(label,summary,.studio-order,.text-xs,.text-\[10px\],.text-\[11px\]){font-size:var(--edu-note);line-height:1.45}
+:is(.studio-input,.primary-review) :is(input:not([type=checkbox],[type=radio]),textarea,select){font-size:var(--edu-body);max-width:100%;min-width:0}
+.studio-input [tabindex="0"] :is(label,p){font-size:.95rem}
+.studio-input :is(button,label){max-width:100%;overflow-wrap:anywhere}
+.primary-review [data-prompt]{font-size:var(--edu-body)}
+@media(max-width:640px){.studio-input .flex:not(.flex-col){flex-wrap:wrap}}
+
 @layer base {
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
