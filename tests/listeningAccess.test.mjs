@@ -1,0 +1,85 @@
+import {test, mock} from 'node:test';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+
+const pass = 'test-password';
+const passwordHash = createHash('sha256').update(pass).digest('hex');
+const base = 'artifacts/edutest-ai-ca2d3/public/data/';
+const teacher = base + 'teachers/t1';
+const records = new Map([
+  [teacher,{username:'teacher',passwordHash,staffRole:'admin',unlimited:true}],
+  [base+'system_config/admin_credentials',{username:'root',passwordHash}],
+  [base+'students/s1',{username:'student',passwordHash}],
+]);
+const db={
+  doc(path) {
+    return {
+      get:async()=>({exists:records.has(path),data:()=>records.get(path),createTime:{toMillis:()=>1234}}),
+      set:async data=>records.set(path,data),delete:async()=>records.delete(path),
+    };
+  },
+  collection(path){
+    return {
+      doc:()=>({id:'newTeacher',...db.doc(path+'/newTeacher')}),
+      where:()=>({limit:()=>({get:async()=>({empty:true})})}),
+    };
+  },
+  runTransaction:async run=>run({get:ref=>ref.get(),set:(ref,data)=>ref.set(data),create:(ref,data)=>ref.set(data)}),
+};
+process.env.GOOGLE_CLIENT_SECRET='fixture-only';
+mock.module('../api/_lib/firebaseTeacher.js',{exports:{firebaseServices:()=>({
+  db,auth:{verifyIdToken:async token=>({uid:token[0],firebase:{sign_in_provider:'anonymous'}})},
+})}});
+const {login, logout, verifiedTeacher, setGrant, createStaff}=await import('../api/_lib/teacherSession.js');
+const request=(id,uid)=>({headers:{authorization:'Bearer '+uid.repeat(120),'x-edutest-account':id}});
+const response={setHeader(key,value){this[key]=value;}};
+async function enter(id,name,uid) {
+  const req=request(id,uid);
+  const account=await login(req,response,{id,username:name,password:pass,role:'admin',unlimited:true});
+  const cookie=response['Set-Cookie'];
+  assert.match(cookie,/HttpOnly; Secure; SameSite=Strict/);
+  req.headers.cookie=cookie.split(';')[0];
+  return {req,account};
+}
+
+test('anonymous Firebase identity alone, student and wrong password cannot upload',async()=>{
+  const req=request('t1','a');
+  await assert.rejects(verifiedTeacher(req),{status:401});
+  await assert.rejects(enter('s1','student','s'),{status:401});
+  await assert.rejects(login(req,response,{id:'t1',username:'teacher',password:passwordHash}),{status:401});
+});
+
+test('server grants, account binding, expiry, disable, password change and logout',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {req,account}=await enter('t1','teacher','b');
+  assert.equal(account.unlimited,false);
+  const user=await verifiedTeacher(req);
+  assert.equal(user.manager,false);
+  await assert.rejects(setGrant(user,'t1',true),{status:403});
+  const root=await enter('admin-root','root','r');
+  const admin=await verifiedTeacher(root.req);
+  const create={username:'new',password:pass,staffRole:'teacher',workspaceIds:[],fullName:'New',dob:'',unlimited:true};
+  await assert.rejects(createStaff(user,create),{status:403});
+  const {id}=await createStaff(admin,create);
+  const created=await enter(id,'new','n');
+  assert.equal((await verifiedTeacher(created.req)).unlimited,true);
+  assert.equal(created.account.manager,false);
+  await setGrant(admin,'t1',true);
+  assert.equal((await verifiedTeacher(req)).unlimited,true);
+  await setGrant(admin,'t1',false);
+  assert.equal((await verifiedTeacher(req)).unlimited,false);
+  for(const change of [{'x-edutest-account':'s1'},{authorization:'Bearer '+'s'.repeat(120)},{cookie:req.headers.cookie+'tampered'}]){
+    await assert.rejects(verifiedTeacher({headers:{...req.headers,...change}}),{status:401});
+  }
+  const original=records.get(teacher);
+  records.set(teacher,{...original,disabled:true});
+  await assert.rejects(verifiedTeacher(req),{status:403});
+  records.set(teacher,{...original,passwordHash:'a'.repeat(64)});
+  await assert.rejects(verifiedTeacher(req),{status:401});
+  records.set(teacher,original);
+  await logout(req,response);
+  await assert.rejects(verifiedTeacher(req),{status:401});
+  t.mock.timers.tick(12*3600000);
+  await assert.rejects(verifiedTeacher(root.req),{status:401});
+});
+

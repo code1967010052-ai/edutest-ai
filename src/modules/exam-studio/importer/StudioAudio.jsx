@@ -1,0 +1,81 @@
+import React, {useRef,useState} from 'react';
+
+let playing;
+function exclusive(player) {
+  if(playing && playing!==player) playing.pause();
+  playing=player;
+}
+
+export function AudioPanel({node,scope,patch,upload,onBusy}) {
+  const [status,setStatus]=useState('');
+  const [busy,setBusy]=useState(false);
+  const last=useRef();
+  async function send(file) {
+    if (!file || busy) return;
+    if (!/\.(mp3|m4a|wav|ogg)$/i.test(file.name) || !file.size || file.size>50*1024*1024) {
+      setStatus('Chọn MP3, WAV, M4A hoặc OGG tối đa 50 MB.');return;
+    }
+    last.current=file;
+    setBusy(true);onBusy(1);setStatus('Đang tải 0%');
+    try {
+      const audioUrl=await upload(file,n=>setStatus('Đang tải '+n+'%'));
+      patch({audioUrl,audioName:file.name,audioBytes:file.size});
+      last.current=null;setStatus('Tải thành công');
+    } catch(e) {setStatus(e.message);}
+    finally {setBusy(false);onBusy(-1);}
+  }
+  const url=node.audioUrl || '';
+  const link=/^https?:\/\/|^\/api\/listening\/audio\?|^blob:/.test(url);
+  return <details className="rounded-lg bg-indigo-50 text-indigo-950 text-xs p-2">
+    <summary className="font-semibold cursor-pointer">{url?'♫ '+(node.audioName || 'Đã gắn âm thanh'):'+ Thêm âm thanh'} · {scope}</summary>
+    <fieldset disabled={busy} className="flex flex-wrap gap-2 items-center mt-2 min-w-0">
+      <label className="cursor-pointer rounded-lg border border-dashed border-indigo-400 p-3 w-full text-center bg-white"
+        onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();e.stopPropagation();send(e.dataTransfer.files[0]);}}>
+        {url?'Thay file':'Chọn hoặc kéo thả file'} · MP3, WAV, M4A, OGG ≤ 50 MB
+        <input type="file" className="hidden" accept=".mp3,.m4a,.wav,.ogg" onChange={e=>{send(e.target.files[0]);e.target.value='';}}/>
+      </label>
+      <input className="w-full border rounded p-2" placeholder="Dán đường dẫn âm thanh HTTPS" value={url}
+        onChange={e=>patch({audioUrl:e.target.value.trim(),audioName:'',audioBytes:0})}/>
+      {url && <>{!!node.audioBytes && <span>{(node.audioBytes/1048576).toFixed(2)} MB</span>}
+        <button className="text-red-700" type="button" onClick={()=>{patch({audioUrl:'',audioName:'',audioBytes:0});setStatus('');}}>Gỡ liên kết</button>
+        {link ? <audio controls preload="none" className="w-full h-10" src={url} onPlay={e=>exclusive(e.currentTarget)}/> : 'Cần đường dẫn âm thanh hợp lệ.'}
+      </>}
+      <select className="p-1 rounded" aria-label="Số lượt nghe" value={node.maxPlays ?? 0} onChange={e=>patch({maxPlays:Number(e.target.value)})}>
+        {[0,1,2,3].map(n=><option key={n} value={n}>{n?n+' lượt':'Không giới hạn'}</option>)}
+      </select>
+      <label><input type="checkbox" checked={node.allowSeek!==false} onChange={e=>patch({allowSeek:e.target.checked})}/> Cho tua</label>
+    </fieldset>
+    <span role="status">{status}</span>
+    {!busy && last.current && <button type="button" className="ml-2 font-bold" onClick={()=>send(last.current)}>Thử lại</button>}
+  </details>;
+}
+
+function Player({track,counts,setCounts}) {
+  const time=useRef(0);
+  const started=useRef(false);
+  const count=counts[track.id] || 0;
+  const capped=track.maxPlays>0 && count>=track.maxPlays;
+  const [done,setDone]=useState(false);
+  const [failed,setFailed]=useState(false);
+  return <div className="p-2 rounded-lg bg-indigo-50 text-xs text-indigo-900">
+    <strong>{track.scope} · {track.name || 'Âm thanh'}</strong> {track.maxPlays>0 && count+'/'+track.maxPlays}
+    {failed && <p role="alert">Không phát được tệp. Hãy kiểm tra đường dẫn và quyền truy cập.</p>}
+    {capped && (!started.current || done) ? <p>Đã hết lượt nghe</p> :
+      <audio controls preload="none" onError={()=>setFailed(true)} src={track.url} className="w-full h-10" controlsList="nodownload"
+        onPlay={e=>{
+          exclusive(e.currentTarget);
+          if(started.current) return;
+          if(capped){e.currentTarget.pause();return;}
+          started.current=true;setDone(false);
+          setCounts(prev=>({...prev,[track.id]:(prev[track.id]||0)+1}));
+        }}
+        onTimeUpdate={e=>{if(!e.currentTarget.seeking) time.current=e.currentTarget.currentTime;}}
+        onSeeking={e=>{if(!track.seek && Math.abs(e.currentTarget.currentTime-time.current)>.3) e.currentTarget.currentTime=time.current;}}
+        onEnded={()=>{time.current=0;started.current=false;setDone(true);}}/>}
+  </div>;
+}
+
+export function StudioTracks({questions,index,counts,setCounts}) {
+  return (questions[index].studioAudio || []).filter(a=>!questions.slice(0,index).some(q=>q.studioAudio?.some(t=>t.id===a.id)))
+    .map(a=><Player key={a.id} track={a} counts={counts} setCounts={setCounts}/>);
+}

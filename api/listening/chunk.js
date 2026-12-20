@@ -1,4 +1,4 @@
-import { verifiedTeacher } from '../_lib/firebaseTeacher.js';
+import { verifiedTeacher } from '../_lib/teacherSession.js';
 import { CHUNK_SIZE, problem, handlerError, unseal } from '../_lib/drive.js';
 export const config = { api: { bodyParser: false } };
 async function readBuffer(req, max) {
@@ -11,7 +11,7 @@ export default async function handler(req,res) {
     if (req.method !== 'PUT') return res.status(405).json({error:'PUT only'});
     const uploader = await verifiedTeacher(req);
     const session = unseal(req.headers['x-edutest-upload-session']);
-    if (session.uid !== uploader.uid || session.email !== uploader.email) throw problem(403, 'Phiên tải không thuộc tài khoản giáo viên này.');
+    if (session.uid !== uploader.uid || !session.sid || session.sid !== uploader.sid || !session.uploadUrl) throw problem(403, 'Phiên tải không thuộc tài khoản giáo viên này.');
     if (Date.now() - session.ts > 45*60*1000) throw problem(403, 'Phiên tải đã hết hạn.');
     const start = Number(req.headers['x-edutest-offset']);
     const body = await readBuffer(req, CHUNK_SIZE);

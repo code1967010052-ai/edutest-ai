@@ -1,0 +1,33 @@
+.primary-review {
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.primary-review :is(div, span, input, select, textarea, button, label) {
+  min-width: 0;
+}
+.primary-review :is(input, select, button, textarea) { max-width: 100%; }
+.primary-review nav button {
+  padding: .45rem .65rem;
+  background: #334155;
+  border-radius: .5rem;
+}
+.primary-review nav button:disabled { opacity: .5; }
+.primary-review nav button:enabled:hover { background: #1d4ed8; }
+.studio-meta :is(input,select) {display:block;width:100%;margin-top:.25rem;padding:.45rem;border:1px solid #cbd5e1;border-radius:.45rem}
+.studio-order {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;padding:.35rem;font-size:.72rem;color:#475569;background:#f1f5f9;border-radius:.5rem}
+.studio-order button,.studio-actions button {padding:.35rem .58rem;border:1px solid #cbd5e1;border-radius:.5rem;background:white}
+.studio-actions button:last-child {color:white;background:#1d4ed8;border-color:#1d4ed8}
+.studio-actions button:nth-last-child(2) {background:#ecfdf5;color:#065f46}
+.primary-review button:disabled {opacity:.45}
+.studio-order:hover {outline:1px dashed #93c5fd}
+.studio-order button:enabled:hover {background:#dbeafe}
+body:has(.primary-review) { overflow: hidden; }
+@media (max-width: 639px) {
+  .primary-review nav { gap: .25rem; }
+  .primary-review nav button { padding: .4rem; }
+  .primary-review .flex:not(.flex-col) { flex-wrap: wrap; }
+  .primary-review .flex-col > .shrink-0:not(nav, header) {
+    max-height: 10dvh;
+    overflow-y: auto;
+  }
+}

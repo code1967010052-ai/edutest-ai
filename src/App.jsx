@@ -17,7 +17,8 @@ import {
 } from 'firebase/firestore';
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, signOut as firebaseSignOut, reload as reloadFirebaseUser } from 'firebase/auth';
+import { signOut as firebaseSignOut } from 'firebase/auth';
+import { staffSession, uploadListeningFile } from './modules/listening/client';
 import {
   EduTestBrandLogo,
   SidebarMascotRobot,
@@ -28,6 +29,15 @@ import {
   LoginHeaderBanner,
   LoginCardBottomWave
 } from './components/EduTestVisuals';
+import { extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
+import { extractDocxDocument } from './modules/exam-studio/importer/docxImporter';
+import { analyzeExtractedDocument, enhanceAnalysisWithGemini } from './modules/exam-studio/importer/documentAnalyzer';
+import { fromQuestions, projectStudio, packStudio, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
+import { StudioTracks } from './modules/exam-studio/importer/StudioAudio';
+import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
+import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
+import { useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
+import ImportReviewWorkspace from './modules/exam-studio/importer/ImportReviewWorkspace';
 
 // V17.1: Hiển thị công thức toán từ nội dung AI ($...$, \\(...\\), \\[...\\]).
 // MathJax chỉ dùng ở các khu vực xem đề; không thay đổi chuỗi đáp án lưu trong Firebase.
@@ -512,12 +522,7 @@ function eduQuestionFromPlainText(prompt, i) {
     mediaUrl:'', maxPlays:0, explanation:'',explanationImageUrl:'',correctionText:'',questionRef:'' };
 }
 
-const PRIMARY_GRADE_LABELS = {
-  G2: 'Lớp 2',
-  G3: 'Lớp 3',
-  G4: 'Lớp 4',
-  G5: 'Lớp 5',
-};
+const PRIMARY_GRADE_LABELS = Object.fromEntries(Array.from({length:12},(_,i)=>['G'+(i+1),'Lớp '+(i+1)]));
 
 const PRIMARY_TEACHER_SECTION_LINE_RE =
   /^\s*(?:[-–—=*#•■●►]+\s*)?(?:(?:PART|PHẦN)\s+[IVX\dA-Z]+\s*[.:\-–]?\s*|[IVX\dA-E]+[.)]\s+)?(?:ANSWER\s*KEYS?|ĐÁP\s*ÁN(?:\s*(?:VÀ|&)\s*(?:HƯỚNG\s*DẪN\s*CHẤM|THANG\s*ĐIỂM|BIỂU\s*ĐIỂM))?|HƯỚNG\s*DẪN\s*CHẤM|AUDIO\s*SCRIPTS?|AUDIOSCRIPTS?|TAPE\s*SCRIPTS?|TAPESCRIPTS?|LISTENING\s*SCRIPTS?|TRANSCRIPTS?|NỘI\s*DUNG\s*BÀI\s*NGHE|LỜI\s*BÀI\s*NGHE|KEY\s*[:\-])(?:\b|$)/i;
@@ -1580,6 +1585,7 @@ function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleI
     return {
       ...q,
       options: shuffled.map(item => item.opt),
+      ...(q.optionImages?.length ? {optionImages:shuffled.map(item=>q.optionImages[item.origIdx] || '')} : {}),
       answer: newAnswerIdx >= 0 ? String(newAnswerIdx) : q.answer
     };
   };
@@ -1873,11 +1879,11 @@ export default function App() {
     });
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     writeSavedSessionUser(null);
     setCurrentUser(null);
-    setListeningGoogleIdentity(null);
-    firebaseSignOut(auth).then(()=>ensureAuth()).catch(()=>{});
+    await staffSession(currentUser?.id,{action:'logout'}).catch(()=>{});
+    await firebaseSignOut(auth).then(()=>ensureAuth()).catch(()=>{});
     setProfileMenuOpen(false);
     setWsDropdownOpen(false);
     setNotifOpen(false);
@@ -2100,6 +2106,12 @@ export default function App() {
   const [primaryPreviewConfirmOpen, setPrimaryPreviewConfirmOpen] = useState(false);
   const [primaryPreviewScoreOverrides, setPrimaryPreviewScoreOverrides] = useState({});
   const [primaryPreviewTeacherEditMode, setPrimaryPreviewTeacherEditMode] = useState(false);
+  const [primaryExtractedRaw, setPrimaryExtractedRaw] = useState(null);
+  const reviewDraft = useReviewDraft(JSON.stringify([currentUser?.id, selectedWorkspaceId]));
+  const primaryImportDoc = reviewDraft.current;
+  const [primaryImportReviewOpen, setPrimaryImportReviewOpen] = useState(false);
+  const [primaryGeminiEnhancing, setPrimaryGeminiEnhancing] = useState(false);
+  const [primaryGeminiError, setPrimaryGeminiError] = useState('');
   const primaryPreviewAudioRefs = useRef({});
   const primaryFileInputRef = useRef(null);
   const primaryImageInputRef = useRef(null);
@@ -2369,14 +2381,16 @@ export default function App() {
       const prev = JSON.parse(localStorage.getItem(key) || '{}');
       localStorage.setItem(key, JSON.stringify({
         answers: studentAnswers,
+        studioCounts: audioPlayCounts,
         tabSwitches: tabSwitchCount,
         browserExits: Math.max(prev.browserExits || 0, browserExitCount)
       }));
     } catch {}
-  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount]);
+  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount, audioPlayCounts]);
 
   // TỰ ĐỘNG LƯU BẢN NHÁP MỖI 3 GIÂY KHI ĐANG THIẾT KẾ ĐỀ
   useEffect(() => {
+    if (primaryImportReviewOpen) return;
     if (activeTab !== 'create_exam' || editingExamId || !selectedWorkspaceId) return;
     if (!examTitle.trim() && questions.length === 0) return;
 
@@ -2411,7 +2425,7 @@ export default function App() {
     }, 3000);
 
     return () => clearTimeout(timer);
-  }, [activeTab, editingExamId, selectedWorkspaceId, examTitle, examSubject, examFolderId, examDuration, examTotalScore, questions, activeDraftId]);
+  }, [activeTab, editingExamId, selectedWorkspaceId, examTitle, examSubject, examFolderId, examDuration, examTotalScore, questions, activeDraftId, primaryImportReviewOpen]);
 
   // Đăng ký tài khoản Giáo viên mới
   const handleRegisterTeacher = async (e) => {
@@ -2485,6 +2499,7 @@ export default function App() {
         createdAt: new Date().toISOString()
       });
 
+      await connectStaff(tRef.id, uname, regPassword);
       updateCurrentUserSession({
         role: 'teacher',
         id: tRef.id,
@@ -2518,11 +2533,7 @@ export default function App() {
         if (adminSnap.exists()) {
           const data = adminSnap.data();
           if (data.username === usernameInput.trim() && data.passwordHash === inputHash) {
-            if(data.listeningEmail){
-              try {const c=await signInWithEmailAndPassword(auth,data.listeningEmail,passwordInput.trim());
-                if(c.user.emailVerified)setListeningGoogleIdentity({email:c.user.email,uid:c.user.uid});
-              } catch {setListeningGoogleIdentity(null);}
-            }
+            await connectStaff('admin-root',data.username,passwordInput.trim());
             updateCurrentUserSession({
               role: 'admin',
               id: 'admin-root',
@@ -2540,14 +2551,7 @@ export default function App() {
           t => t.username.toLowerCase() === usernameInput.trim().toLowerCase() && t.passwordHash === inputHash
         );
         if (foundTeacher) {
-          if(foundTeacher.listeningEmail) {
-            try {
-              const cred=await signInWithEmailAndPassword(auth,foundTeacher.listeningEmail,passwordInput.trim());
-              if(cred.user.emailVerified) {
-                setListeningGoogleIdentity({email:cred.user.email,uid:cred.user.uid});
-              } else { setListeningGoogleIdentity(null); }
-            } catch { setListeningGoogleIdentity(null); }
-          }
+          await connectStaff(foundTeacher.id,foundTeacher.username,passwordInput.trim());
           updateCurrentUserSession({
             role: foundTeacher.staffRole === 'admin' ? 'admin' : 'teacher',
             id: foundTeacher.id,
@@ -2567,6 +2571,7 @@ export default function App() {
         }
         setLoginError('Sai tên đăng nhập hoặc mật khẩu giáo viên.');
       } else {
+        await staffSession('',{action:'logout'}).catch(()=>{});
         const code = usernameInput.trim().toUpperCase();
         const found = students.find(s => s.studentCode === code && !s.archived);
         if (!found) {
@@ -3054,6 +3059,7 @@ export default function App() {
       duration: exam.duration,
       totalScore: exam.totalScore,
       questions: exam.questions || [],
+      ...(exam.studioV2 ? {studioV2:exam.studioV2} : {}),
       isShared: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -3196,98 +3202,28 @@ export default function App() {
   // V38 PILOT: Firebase Authentication email/password is the authenticated upload identity.
   // This is independent of browser-supplied role/localStorage. Google Drive ownership stays server-side.
   const [listeningUploadState, setListeningUploadState] = useState({idx:-1, progress:0, busy:false, error:''});
-  const [listeningDialogOpen, setListeningDialogOpen] = useState(false);
-  const [listeningGoogleError, setListeningGoogleError] = useState('');
-  const [listeningConnectionStatus, setListeningConnectionStatus] = useState('idle');
-  const [listeningEmail, setListeningEmail] = useState('');
-  const [listeningPass, setListeningPass] = useState('');
-  const [listeningBusy, setListeningBusy] = useState(false);
-  const [listeningGoogleIdentity, setListeningGoogleIdentity] = useState(null);
-  const readListeningJson = async response => {
-    const raw = await response.text();
-    let data;
-    try { data=JSON.parse(raw); } catch { throw new Error(`Máy chủ tải bài nghe chưa sẵn sàng (HTTP ${response.status}). Kiểm tra thư mục api và Vercel Logs.`); }
-    if (!response.ok) throw new Error(data?.error || `Lỗi máy chủ HTTP ${response.status}`);
-    return data;
-  };
-  const refreshListeningAccess = async ({showDialog=false}={}) => {
+  const [staffUnlimited, setStaffUnlimited] = useState(true);
+  const [staffSessionError, setStaffSessionError] = useState('');
+  const connectStaff = async (id,username,password) => {
+    setStaffSessionError('');
     try {
-      const u=auth.currentUser;
-      if (!u || u.isAnonymous) throw new Error('Cần kích hoạt tài khoản tải MP3 một lần bằng email của giáo viên.');
-      await reloadFirebaseUser(u);
-      if (!auth.currentUser?.emailVerified) throw new Error('Email chưa xác minh. Mở thư xác minh từ Firebase trong hộp thư, rồi nhấn Kiểm tra lại.');
-      const token=await auth.currentUser.getIdToken(true);
-      const response=await fetch('/api/listening/me',{method:'POST',headers:{authorization:`Bearer ${token}`}});
-      const info=await readListeningJson(response);
-      setListeningGoogleIdentity({email:info.email,uid:info.uid});
-      setListeningConnectionStatus('connected');setListeningGoogleError('');
-      if(showDialog)setListeningDialogOpen(false);
-      return info;
-    } catch(e) {
-      setListeningGoogleIdentity(null);setListeningConnectionStatus('error');
-      setListeningGoogleError(e.message);
-      if(showDialog)setListeningDialogOpen(true);
-      throw e;
+      await staffSession(id,{action:'login',id,username,password});
+    } catch (error) {
+      // Ordinary editing remains available when the API is offline.
+      setStaffSessionError(error.message);
     }
-  };
-  // Account activation only once for old accounts. New sessions reuse the *same*
-  // username/password for EduTest and Firebase Auth, if previously activated.
-  const activateListening = async () => {
-    if(!currentUser || currentUser.role==='student')return;
-    const email=listeningEmail.trim().toLowerCase();
-    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || listeningPass.length<8) {
-      setListeningGoogleError('Nhập email hợp lệ và mật khẩu từ 8 ký tự. Nên dùng đúng mật khẩu đăng nhập EduTest để những lần sau không phải nhập lại.');return;
-    }
-    setListeningBusy(true);setListeningGoogleError('');
-    try {
-      let credential;
-      try { credential=await signInWithEmailAndPassword(auth,email,listeningPass); }
-      catch(err) {
-        if(!['auth/user-not-found','auth/invalid-credential'].includes(err.code))throw err;
-        // Only create on explicit account activation. Existing wrong-password accounts
-        // may receive email-already-in-use and will NOT be overwritten.
-        credential=await createUserWithEmailAndPassword(auth,email,listeningPass);
-      }
-      if(!credential.user.emailVerified) {
-        await sendEmailVerification(credential.user);
-        setListeningGoogleError('Đã gửi thư xác minh đến '+email+'. Mở email và xác nhận, sau đó nhấn “Kiểm tra đã xác minh”.');
-      } else await refreshListeningAccess();
-      if(currentUser.role==='teacher') {
-        await updateDoc(doc(db,'artifacts',appId,'public','data','teachers',currentUser.id),{listeningEmail:email,listeningUid:credential.user.uid});
-      } else if(currentUser.role==='admin') {
-        await updateDoc(ADMIN_DOC_REF(),{listeningEmail:email,listeningUid:credential.user.uid});
-      }
-      setListeningEmail(email);setListeningPass('');
-    } catch(e) {setListeningGoogleError(e.message);}
-    finally {setListeningBusy(false);}
-  };
-  const listeningTeacherRequest=async(path,payload)=>{
-    const u=auth.currentUser;
-    if(!u || u.isAnonymous || !u.emailVerified)throw new Error('Cần xác minh email giáo viên một lần trước khi tải MP3.');
-    const token=await u.getIdToken();
-    const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(payload||{})});
-    return readListeningJson(response);
   };
   const handleAttachAudioFileToQuestion=async(idx,file)=>{
     if(!file)return;
     if(!/\.(mp3|wav|ogg|m4a)$/i.test(file.name)) {setListeningUploadState({idx,progress:0,busy:false,error:'Chỉ hỗ trợ MP3, M4A, WAV hoặc OGG.'});return;}
     if(file.size>50*1024*1024) {setListeningUploadState({idx,progress:0,busy:false,error:'File lớn hơn 50 MB.'});return;}
-    try {await refreshListeningAccess();}
-    catch {setListeningDialogOpen(true);return;}
+    const questionId = questions[idx]?.id;
     setListeningUploadState({idx,progress:0,busy:true,error:''});
     try {
-      const begin=await listeningTeacherRequest('/api/listening/start',{name:file.name,size:file.size,mimeType:file.type});
-      let offset=0,completed=null;
-      while(offset<file.size){
-        const u=auth.currentUser;const token=await u.getIdToken();
-        const slice=file.slice(offset,Math.min(file.size,offset+begin.chunkSize));
-        const response=await fetch('/api/listening/chunk',{method:'PUT',headers:{authorization:`Bearer ${token}`,'x-edutest-upload-session':begin.session,'x-edutest-offset':String(offset),'content-type':'application/octet-stream'},body:slice});
-        const data=await readListeningJson(response);
-        offset+=slice.size;completed=data.done?data:null;
-        setListeningUploadState({idx,progress:Math.min(100,Math.round(offset*100/file.size)),busy:true,error:''});
-      }
-      if(!completed?.mediaUrl)throw new Error('Drive chưa xác nhận hoàn tất file.');
-      setQuestions(prev=>prev.map((q,i)=>i===idx?{...q,mediaUrl:completed.mediaUrl}:q));
+      if (staffSessionError) throw new Error(staffSessionError);
+      const mediaUrl = await uploadListeningFile(currentUser.id,file,progress =>
+        setListeningUploadState({idx,progress,busy:true,error:''}));
+      setQuestions(prev => prev.map((q,i) => (questionId ? q.id === questionId : i === idx) ? {...q, mediaUrl} : q));
       setListeningUploadState({idx,progress:100,busy:false,error:''});
     } catch(e) {setListeningUploadState({idx,progress:0,busy:false,error:e.message});}
   };
@@ -3637,6 +3573,11 @@ export default function App() {
       }
       // V25: Gemini hoàn tất thì mở trang chỉnh sửa độc lập, không render bản đề phía dưới chỗ tải file.
       if (!formattedWithSolutions.length) throw new Error('Chưa nhận diện được câu nào từ tài liệu.');
+      if (createMode==='ai_file') {
+        openImportedItems(formattedWithSolutions.map(({selected,...q})=>q),detectedTitle?{title:detectedTitle}:{});
+        setAiPreviewList([]);
+        return;
+      }
       setQuestions(old => recalcScores([...old, ...formattedWithSolutions.map(({selected, ...q}) => q)], Number(examTotalScore) || 10));
       if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
       setAiPreviewList([]);
@@ -3691,7 +3632,10 @@ export default function App() {
         if (!parsed.questions.length) throw new Error('Không nhận diện được câu nào từ Word. Thầy có thể chuyển sang chế độ khoanh PDF hoặc soạn thủ công.');
         const conversionWarnings = (htmlResult.messages || []).filter(m => m.type === 'warning').slice(0, 5).map(m => m.message);
         // V25: chuyển hẳn sang trang chỉnh sửa, không đổ danh sách câu ngay dưới ô tải tệp.
-        handleImportManualQuestions(parsed.questions);
+        openImportedItems(parsed.questions,{
+          sourceText:blocks.map(b=>b.text || b.plainText).filter(Boolean).join('\n'),
+          ...(parsed.title ? {title:parsed.title} : {}),...(parsed.duration?{duration:parsed.duration}:{}),
+        });
         const warnings = [...parsed.warnings, ...conversionWarnings];
         setImportReviewNotice(warnings.length ? `Đã nhập ${parsed.questions.length} câu. Cần kiểm tra: ${warnings.slice(0, 5).join(' • ')}` : `Đã quét ${parsed.questions.length} câu. Vui lòng rà soát đáp án và điểm trước khi lưu.`);
       } else {
@@ -3700,7 +3644,7 @@ export default function App() {
         else if (uploadedFile && uploadedFile.type.startsWith('image/')) throw new Error('Ảnh chưa có OCR ở chế độ không AI. Hãy chuyển ảnh thành PDF rồi khoanh vùng.');
         const prompts = eduSplitPlainExamText(raw);
         if(!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Hãy chọn file Word hoặc dán văn bản.');
-        handleImportManualQuestions(prompts.map(eduQuestionFromPlainText));
+        openImportedItems(prompts.map(eduQuestionFromPlainText),{sourceText:raw});
         setImportReviewNotice('Văn bản TXT/dán chưa tự ghép đáp án; thầy vui lòng rà soát ở trang chỉnh sửa.');
       }
     } catch(e) {setAiErrorMsg('Không thể nhập đề Word: ' + (e.message || 'Lỗi không xác định'));}
@@ -3709,9 +3653,7 @@ export default function App() {
 
   const handleImportManualQuestions = (items) => {
     if (!items?.length) return;
-    setQuestions(old => recalcScores([...old, ...items], Number(examTotalScore) || 10));
-    if (!examTitle.trim() && uploadedFile) setExamTitle(uploadedFile.name.replace(/\.[^.]+$/, ''));
-    setCreateStep('editor');
+    openImportedItems(items);
     setAiErrorMsg('');
   };
 
@@ -3770,12 +3712,14 @@ export default function App() {
   const handlePrimaryImportFiles = async (fileList) => {
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
+    if (files.some(f => /\.(pdf|txt|docx)$/i.test(f.name)) && !reviewDraft.leave()) return;
     setPrimaryFileBusy(true);
+    setImportReviewNotice('');
     setPrimarySplitStatus('');
+    setPrimaryGeminiError('');
     try {
       const addedImages = [];
-      let extractedDocText = '';
-      let docName = '';
+      let extractedDoc = null;
 
       for (const file of files) {
         const isImg = /^image\/(png|jpeg|jpg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
@@ -3790,53 +3734,55 @@ export default function App() {
           continue;
         }
 
+        if (/\.pdf$/i.test(file.name)) {
+          extractedDoc = await extractPdfDocument(file, {
+            maxPages: 20,
+            scale: 1.5,
+            onProgress: (msg) => setPrimarySplitStatus(msg),
+          });
+          continue;
+        }
+
         if (/\.docx$/i.test(file.name)) {
-          const buf = await file.arrayBuffer();
-          const res = await mammoth.extractRawText({ arrayBuffer: buf });
-          extractedDocText = String(res.value || '').trim();
-          docName = file.name;
+          extractedDoc = await extractDocxDocument(file, {
+            onProgress: (msg) => setPrimarySplitStatus(msg),
+          });
           continue;
         }
 
         if (/\.txt$/i.test(file.name)) {
-          extractedDocText = String(await file.text() || '').trim();
-          docName = file.name;
-          continue;
-        }
-
-        if (/\.pdf$/i.test(file.name)) {
-          const pdfjsLib = await ensurePdfJsLib();
-          const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-          const pageTexts = [];
-          const maxPages = Math.min(pdf.numPages, 20);
-          for (let p = 1; p <= maxPages; p++) {
-            const page = await pdf.getPage(p);
-            let txt = '';
-            try {
-              const tc = await page.getTextContent();
-              txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
-            } catch (_) { /* PDF scan */ }
-            if (txt) {
-              pageTexts.push(txt);
-            } else {
-              const viewport = page.getViewport({ scale: 1.4 });
-              const canvas = document.createElement('canvas');
-              canvas.width = Math.round(viewport.width);
-              canvas.height = Math.round(viewport.height);
-              const ctx = canvas.getContext('2d');
-              ctx.fillStyle = '#ffffff';
-              ctx.fillRect(0, 0, canvas.width, canvas.height);
-              await page.render({ canvasContext: ctx, viewport }).promise;
-              addedImages.push({
-                id: `ppdf_${Date.now()}_${p}`,
-                name: `${file.name} (Trang ${p})`,
-                dataUrl: canvas.toDataURL('image/jpeg', 0.82),
-                targetRef: 'shared',
-              });
-            }
-          }
-          extractedDocText = pageTexts.join('\n').trim();
-          docName = file.name;
+          const rawTxt = String((await file.text()) || '').replace(/\r\n?/g, '\n');
+          const txtLines = rawTxt
+            .split('\n')
+            .map((line, i) => {
+              const plain = line.replace(/\s+/g, ' ').trim();
+              if (!plain) return null;
+              const cols = line.split('\t').map((c) => c.trim()).filter(Boolean);
+              return {
+                id: `ln_txt_${i + 1}`,
+                pageNumber: 1,
+                text: cols.length > 1 ? cols.join('\t') : plain,
+                plainText: plain,
+                columns: cols.map((t, ci) => ({ text: t, x: ci / Math.max(1, cols.length), right: (ci + 1) / Math.max(1, cols.length), isBold: false })),
+                bbox: { x: 0.05, y: Math.min(0.98, (i + 1) * 0.015), w: 0.9, h: 0.014 },
+                y: Math.min(0.98, (i + 1) * 0.015),
+                x: 0.05,
+                fontSize: 12,
+                isBold: false,
+                mediaIds: [],
+              };
+            })
+            .filter(Boolean);
+          extractedDoc = {
+            sourceType: 'txt',
+            fileName: file.name,
+            pageCount: 1,
+            pages: [{ pageNumber: 1, width: 595, height: 842, previewUrl: '', aiPreviewDataUrl: '', lineCount: txtLines.length, mediaIds: [] }],
+            lines: txtLines,
+            tables: [],
+            mediaMap: {},
+            mediaList: [],
+          };
         }
       }
 
@@ -3844,19 +3790,37 @@ export default function App() {
         setPrimaryAttachments((prev) => [...prev, ...addedImages]);
       }
 
-      if (extractedDocText) {
-        setPrimaryUploadedFileName(docName);
-        const { studentText, finalKeyRaw, didSplit, parsed } = buildPrimaryDraftFromSource(extractedDocText, primaryAnswerKeyRaw);
-        setPrimaryRawText(primaryAutoSplitKey && didSplit ? studentText : extractedDocText);
-        if (primaryAutoSplitKey && didSplit) {
-          setPrimaryAnswerKeyRaw(finalKeyRaw);
+      if (extractedDoc) {
+        if (primaryExtractedRaw?.pages) {
+          revokePageObjectUrls(primaryExtractedRaw.pages);
         }
-        if (parsed.detectedTitle) setPrimaryDetectedTitle(parsed.detectedTitle);
-        else if (docName && !primaryDetectedTitle) setPrimaryDetectedTitle(docName.replace(/\.[^.]+$/, ''));
-        setPrimaryDraftQuestions(parsed.questions);
-        setPrimaryPreviewScoreOverrides({});
-        const gradedCnt = parsed.questions.filter((q) => !q.isExample).length;
-        setPrimarySplitStatus(`Đã nhập tệp "${docName}" (${gradedCnt} câu tính điểm${didSplit ? ', đã tự tách ANSWER KEY / Audio Script' : ''})${addedImages.length ? ` và ${addedImages.length} ảnh minh họa` : ''}.`);
+        const analyzed = analyzeExtractedDocument(extractedDoc, {
+          defaultPoints: Number(primaryPointsPerQuestion) || 0.25,
+        });
+        setPrimaryUploadedFileName(extractedDoc.fileName);
+        setPrimaryExtractedRaw(extractedDoc);
+        const studioDoc = {...studioMeta(),...analyzed,grade:PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset,
+          duration:Number(primaryDurationMin),sourceText:rawPasteText};
+        if(primaryAudioUrl){
+          const first=studioDoc.sections.find(s=>s.tasks.some(t=>t.isListening)) || studioDoc.sections[0];
+          if(first) Object.assign(first,{audioUrl:primaryAudioUrl,audioName:primaryAudioName,maxPlays:Number(primaryMaxPlays)});
+        }
+        setEditingExamId('');
+        for(const asset of addedImages) studioDoc.mediaMap[asset.id]=asset;
+        reviewDraft.reset(studioDoc);
+        setPrimaryImportReviewOpen(true);
+
+        const stats = summarizeImportDocument(analyzed);
+        // Giữ nguyên dòng phân tách trong primaryRawText (không dồn 1 dòng)
+        const preservedLines = (extractedDoc.lines || []).map((l) => l.plainText).filter(Boolean).join('\n');
+        setPrimaryRawText(preservedLines);
+        if (analyzed.audioScriptRaw || analyzed.answerKeyRaw) {
+          setPrimaryAnswerKeyRaw([analyzed.audioScriptRaw, analyzed.answerKeyRaw].filter(Boolean).join('\n\n'));
+        }
+        if (analyzed.title) setPrimaryDetectedTitle(analyzed.title);
+        setPrimarySplitStatus(
+          `Đã phân tích "${extractedDoc.fileName}" (${extractedDoc.pageCount} trang): ${stats.sectionCount} Sections • ${stats.taskCount} Tasks • ${stats.questionCount} câu/cặp • ${stats.mediaCount} hình ảnh. Vui lòng rà soát trong Import Review trước khi đưa vào trình soạn thảo.`
+        );
       } else if (addedImages.length > 0) {
         setPrimarySplitStatus(`Đã thêm ${addedImages.length} ảnh minh họa (PNG/JPG/WEBP). Chọn câu hoặc phần để gắn ảnh bên dưới.`);
       } else {
@@ -3867,6 +3831,87 @@ export default function App() {
     } finally {
       setPrimaryFileBusy(false);
     }
+  };
+
+  const handlePrimaryEnhanceWithGemini = async () => {
+    if (!primaryExtractedRaw || !primaryImportDoc) return;
+    setPrimaryGeminiEnhancing(true);
+    setPrimaryGeminiError('');
+    try {
+      const keyPool = getApiKeyPool();
+      const models = geminiAutoFallback
+        ? [...new Set([geminiModel || 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'])]
+        : [geminiModel || 'gemini-3.5-flash-lite'];
+      const enhanced = await enhanceAnalysisWithGemini(primaryExtractedRaw, primaryImportDoc, {
+        apiKeys: keyPool,
+        models,
+        defaultPoints: Number(primaryPointsPerQuestion) || 0.25,
+      });
+      reviewDraft.change({...primaryImportDoc,...enhanced});
+    } catch (err) {
+      setPrimaryGeminiError(err?.message || 'Không thể phân tích bằng Gemini Vision.');
+    } finally {
+      setPrimaryGeminiEnhancing(false);
+    }
+  };
+
+  const studioMeta = () => ({
+    grade:createMode==='primary' ? (PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset) : examGrade,
+    subject:examSubject, duration:createMode==='primary'?Number(primaryDurationMin):Number(examDuration),
+    folderId:examFolderId, description:examDescription, keepExample:primaryKeepExample,
+    maxPlays:Number(primaryMaxPlays) || 0,
+  });
+
+  const openImportedItems = (items, meta={}) => {
+    if (!reviewDraft.leave()) return;
+    const list=meta.preservePoints ? items : recalcScores([...questions,...items], Number(examTotalScore)||10);
+    const doc=fromQuestions(list,{
+      ...studioMeta(),sourceType:'text',sourceText:rawPasteText,fileName:uploadedFile?.name || '',
+      title:examTitle || uploadedFile?.name.replace(/\.[^.]+$/,'') || 'Đề kiểm tra',...meta,
+    });
+    setEditingExamId('');
+    if(createMode==='primary'){
+      for(const asset of primaryAttachments) doc.mediaMap[asset.id]=asset;
+      if(primaryAudioUrl){
+        const sec=doc.sections[0];
+        Object.assign(sec,{audioUrl:primaryAudioUrl,audioName:primaryAudioName,maxPlays:Number(primaryMaxPlays)});
+        for(const task of sec.tasks) for(const q of task.questions) if(q.audioUrl===primaryAudioUrl)q.audioUrl='';
+      }
+    }
+    setPrimaryExtractedRaw(null);
+    reviewDraft.reset(doc);
+    setPrimaryImportReviewOpen(true);
+  };
+
+  const previewStudio = async doc => {
+    const exam=await projectStudio(doc);
+    startTakingExam({...exam,id:'studio',duration:exam.duration || 45},true);
+  };
+
+  const publishStudio = async doc => {
+    if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
+    const exam=await projectStudio(doc);
+    validateStudio(exam);
+    await handleSaveExam(null,packStudio(doc,exam));
+    reviewDraft.reset(null);
+    setPrimaryImportReviewOpen(false);
+  };
+
+  const restoreStudio = async () => {
+    const restored=await reviewDraft.restore();
+    if(!restored)return;
+    setEditingExamId('');
+    setPrimaryExtractedRaw(null);
+    setPrimaryUploadedFileName(restored.fileName);
+    setPrimaryImportReviewOpen(true);
+  };
+
+  const switchImageMode = async () => {
+    setCreateMode('primary');
+    if(primaryImportDoc && primaryImportDoc.fileName===uploadedFile?.name && primaryImportDoc.sourceType==='text') {setPrimaryImportReviewOpen(true);return;}
+    if(primaryImportDoc && !uploadedFile && !rawPasteText) {setPrimaryImportReviewOpen(true);return;}
+    if(rawPasteText) setPrimaryRawText(rawPasteText);
+    if(uploadedFile) await handlePrimaryImportFiles([uploadedFile]);
   };
 
   const handlePrimaryPasteMedia = async (e) => {
@@ -3899,11 +3944,14 @@ export default function App() {
     }
   };
 
-  const handlePrimaryAudioUpload = (file) => {
-    if (!file) return;
-    const objUrl = URL.createObjectURL(file);
-    setPrimaryAudioUrl(objUrl);
-    setPrimaryAudioName(file.name);
+  const handlePrimaryAudioUpload = async file => {
+    if(!file)return;
+    try {
+      const url=await uploadListeningFile(currentUser.id,file,n=>setPrimarySplitStatus('Đang tải '+n+'%'));
+      setPrimaryAudioUrl(url);
+      setPrimaryAudioName(file.name);
+      setPrimarySplitStatus('Đã tải âm thanh.');
+    } catch(e){setPrimarySplitStatus(e.message);}
   };
 
   const handlePrimaryUpdateQuestion = (qId, patch) => {
@@ -3984,20 +4032,20 @@ export default function App() {
   };
 
   const getPrimaryExamTitle = () => {
-    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset;
     const cleanSchool = primarySchoolName.trim();
     const cleanClass = primaryClassName.trim();
     const classLabel = cleanClass ? (/^lớp\s+/i.test(cleanClass) ? cleanClass : `Lớp ${cleanClass}`) : '';
     const autoTitle = [
-      `Đề kiểm tra Tiếng Anh ${gradeLabel}`,
+      `Đề kiểm tra ${examSubject} ${gradeLabel}`,
       classLabel,
       cleanSchool,
     ].filter(Boolean).join(' - ');
     return primaryDetectedTitle.trim() || autoTitle;
   };
 
-  const handleOpenPrimaryPreview = () => {
-    let itemsToUse = primaryDraftQuestions;
+  const handleOpenPrimaryPreview = source => {
+    let itemsToUse = Array.isArray(source) ? source : primaryDraftQuestions;
     if (itemsToUse.length === 0 && primaryRawText.trim()) {
       const { studentText, finalKeyRaw, didSplit, parsed } = buildPrimaryDraftFromSource(primaryRawText, primaryAnswerKeyRaw);
       if (primaryAutoSplitKey && didSplit) {
@@ -4055,7 +4103,7 @@ export default function App() {
   };
 
   const handleSyncPrimaryToEditor = () => {
-    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+    const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset;
     const durationVal = Number(primaryDurationMin) || 35;
     const maxPlaysVal = Number(primaryMaxPlays) || 0;
     const rawPts = Number(primaryPointsPerQuestion);
@@ -4141,40 +4189,8 @@ export default function App() {
       ? syncedQuestions
       : [{ ...buildNewQuestion('mcq'), points: pointStep, maxPlays: maxPlaysVal, mediaUrl: primaryAudioUrl || '' }];
 
-    const objTotal = Number(nextQuestions.filter(q => q.type !== 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
-    const essTotal = Number(nextQuestions.filter(q => q.type === 'essay').reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
-    const sumTotal = Number((objTotal + essTotal).toFixed(2));
-
-    setExamTitle(nextTitle);
-    setExamGrade(gradeLabel);
-    setExamSubject('Tiếng Anh');
-    setExamDuration(durationVal);
-    setExamDescription(metaParts.join(' • '));
-    setRawPasteText(studentText);
-    setQuestions(nextQuestions);
-    setExamTotalScore(sumTotal || 10);
-    setMcqGroupScore(objTotal);
-    setEssayGroupScore(essTotal);
-
-    const noticeParts = [
-      `Đã đồng bộ chế độ Tiểu học (${gradeLabel}${cleanClass ? ` - ${cleanClass}` : ''}, ${durationVal} phút, ${maxPlayLabel})`,
-      `${nextQuestions.length} câu (${sumTotal} điểm, bước điểm lẻ ${pointStep})`,
-    ];
-    if (matchedAnswers > 0) {
-      noticeParts.push(`đã tự ghép ${matchedAnswers}/${nextQuestions.length} đáp án`);
-    }
-    if (primaryKeepExample && exampleCount > 0) {
-      noticeParts.push(`giữ ${exampleCount} dòng Example mẫu (0 điểm)`);
-    }
-    if (finalKeyRaw) {
-      noticeParts.push('ANSWER KEY / Audio Script đã tách riêng, ẩn khỏi học sinh');
-    }
-
-    setImportReviewNotice(noticeParts.join(' • ') + '.');
-    setPrimarySplitStatus('');
     setPrimaryPreviewOpen(false);
-    setAiErrorMsg('');
-    setCreateStep('editor');
+    openImportedItems(nextQuestions,{preservePoints:true,title:nextTitle,description:metaParts.join(' • '),sourceText:studentText});
   };
 
   const handleApproveAiQuestions = () => {
@@ -4182,6 +4198,7 @@ export default function App() {
       .filter(q => q.selected)
       .map(({ selected, ...rest }) => rest);
     if (approved.length === 0) return;
+    if(createMode==='ai_file'){openImportedItems(approved);setAiPreviewList([]);return;}
     const merged = [...questions, ...approved];
     setQuestions(recalcScores(merged, Number(examTotalScore) || 10));
     setAiPreviewList([]);
@@ -4191,7 +4208,22 @@ export default function App() {
   };
 
   const openNewExamEditor = () => {
+    reviewDraft.reset(null);
+    setPrimaryExtractedRaw(null);
+    setPrimaryUploadedFileName('');
+    setPrimaryRawText('');
+    setPrimaryAnswerKeyRaw('');
+    setPrimaryDraftQuestions([]);
+    setPrimaryDetectedTitle('');
+    setPrimaryAudioUrl('');
+    setPrimaryAudioName('');
+    setPrimaryAttachments([]);
+    setUploadedFile(null);
+    setRawPasteText('');
     setEditingExamId('');
+    setPrimaryImportReviewOpen(false);
+    setPrimarySplitStatus('');
+    setWordImportPreview(null);
     setActiveDraftId('');
     setAutoSaveStatus('');
     setCreateStep('input');
@@ -4240,7 +4272,13 @@ export default function App() {
     setEditingExamId(exam.id);
     setActiveDraftId('');
     setAutoSaveStatus('');
-    setCreateStep('editor');
+    setPrimaryImportReviewOpen(false);
+    setCreateStep(exam.studioV2 ? 'input' : 'editor');
+    if(exam.studioV2){
+      reviewDraft.reset(unpackStudio(exam),true);
+      setPrimaryExtractedRaw(null);
+      setPrimaryImportReviewOpen(true);
+    }
     setSaveExamModalOpen(false);
     setExamTitle(exam.title || '');
     setExamGrade(exam.grade || 'Lớp 6');
@@ -4249,11 +4287,11 @@ export default function App() {
     setExamFolderId(exam.folderId || DEFAULT_FOLDER_ID);
     setExamDuration(exam.duration || 45);
     setExamTotalScore(exam.totalScore || 10);
-    setQuestions((exam.questions || []).map(q => ({
+    setQuestions((exam.studioV2 ? [] : exam.questions || []).map(q => ({
       ...q,
       type: q.type === 'word_bank' ? 'short' : q.type
     })));
-    setCreateMode('manual');
+    setCreateMode(exam.studioV2 ? 'primary' : 'manual');
     setInsertPickerAt(null);
     setActiveTab('create_exam');
   };
@@ -4271,9 +4309,9 @@ export default function App() {
     setActiveTab('exams');
   };
 
-  const handleSaveExam = async (e) => {
+  const handleSaveExam = async (e, studio=null) => {
     if (e) e.preventDefault();
-    if (!examTitle.trim() || questions.length === 0 || !selectedWorkspaceId) return;
+    if ((!studio && (!examTitle.trim() || questions.length === 0)) || !selectedWorkspaceId) return;
     const computedTotal = Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2)) || Number(examTotalScore) || 10;
     const payload = {
       workspaceId: selectedWorkspaceId,
@@ -4287,6 +4325,7 @@ export default function App() {
       duration: Number(examDuration) || 45,
       totalScore: computedTotal,
       questions,
+      ...(studio ? {...studio, folderId:studio.folderId || DEFAULT_FOLDER_ID} : {}),
       updatedAt: new Date().toISOString()
     };
 
@@ -4299,7 +4338,7 @@ export default function App() {
         createdAt: new Date().toISOString()
       });
       setInspectingExamId(ref.id);
-      if (activeDraftId) {
+      if (activeDraftId && !studio) {
         await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_drafts', activeDraftId)).catch(() => {});
         setActiveDraftId('');
       }
@@ -4523,6 +4562,7 @@ export default function App() {
   };
 
   const startTakingExam = (assignmentOrExam, previewMode = false) => {
+    let restoredCounts={};
     if (previewMode) {
       setIsTeacherPreview(true);
       setPreviewResultData(null);
@@ -4563,6 +4603,7 @@ export default function App() {
       try {
         const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
         if (saved) {
+          restoredCounts=saved.studioCounts || {};
           setStudentAnswers(saved.answers || {});
           setTabSwitchCount(saved.tabSwitches || 0);
           const exits = (saved.browserExits || 0) + 1;
@@ -4582,7 +4623,7 @@ export default function App() {
     }
 
     setStudentAnswerImages({});
-    setAudioPlayCounts({});
+    setAudioPlayCounts(restoredCounts);
     setFlaggedQs({});
     setTimeLeft((assignmentOrExam.duration || 45) * 60);
     setReceiptCode('');
@@ -5552,7 +5593,7 @@ useEffect(() => {
                 onClick={() => { setTakingAssignment(null); setIsTeacherPreview(false); setPreviewResultData(null); }}
                 className="px-5 py-2.5 bg-blue-600 text-white rounded-xl font-semibold text-sm hover:bg-blue-700"
               >
-                Hoàn tất & Quay về Chi tiết đề
+                {primaryImportReviewOpen ? 'Quay lại Exam Studio' : 'Hoàn tất & Quay về Chi tiết đề'}
               </button>
             </div>
           </div>
@@ -5672,7 +5713,7 @@ useEffect(() => {
               onClick={() => { setTakingAssignment(null); setIsTeacherPreview(false); }}
               className="px-2.5 py-0.5 bg-white text-amber-800 rounded text-xs font-bold"
             >
-              Thoát làm thử
+              {primaryImportReviewOpen ? 'Quay lại Exam Studio' : 'Thoát làm thử'}
             </button>
           </div>
         )}
@@ -5743,12 +5784,13 @@ useEffect(() => {
           <div className="flex-1 overflow-y-auto p-3 md:p-5 space-y-4">
             <div className="max-w-4xl mx-auto space-y-4 pb-16">
               {qs.map((q, idx) => {
-                const mediaInfo = getEmbeddedMediaInfo(q.mediaUrl);
+                const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
                 const playCount = audioPlayCounts[q.id] || 0;
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
 
                 return (
                   <React.Fragment key={q.id}>
+                    {q.studioAudio && <StudioTracks questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>}
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
                       const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
@@ -5829,6 +5871,7 @@ useEffect(() => {
                         </div>
                       )}
 
+                      {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
                       {q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
                           <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
@@ -6144,32 +6187,6 @@ useEffect(() => {
       {/* Nền sóng xanh trắng mềm mại phía sau không gian làm việc */}
       <DashboardWaveBackdrop />
 
-      {/* V38: One-time email verification for listening (not a Google popup on every upload). */}
-      {listeningDialogOpen && currentUser?.role !== 'student' && (
-        <div className="fixed inset-0 z-[300] bg-slate-950/65 flex items-center justify-center p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="listening-title" className="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden">
-            <div className="bg-blue-700 text-white px-5 py-4 flex justify-between items-center">
-              <h2 id="listening-title" className="text-lg font-extrabold">Kích hoạt tải MP3 cho giáo viên</h2>
-              <button type="button" aria-label="Đóng" onClick={()=>setListeningDialogOpen(false)}><X className="w-5 h-5"/></button>
-            </div>
-            <div className="p-5 space-y-3 text-sm">
-              <p>Giáo viên chỉ cần kích hoạt email một lần để bảo vệ kho Drive chung. Sau đó đăng nhập EduTest bằng tài khoản cũ và tải MP3 như bình thường, không dùng mã quản trị hoặc Google popup.</p>
-              {listeningGoogleIdentity ? <p className="text-green-700 font-bold">Đã xác minh: {listeningGoogleIdentity.email}</p> : <>
-                <label className="block font-bold">Email giáo viên
-                  <input type="email" autoComplete="email" value={listeningEmail} onChange={e=>setListeningEmail(e.target.value)} placeholder="ten@gmail.com" className="block w-full border rounded-xl p-3 mt-1"/>
-                </label>
-                <label className="block font-bold">Mật khẩu tài khoản tải MP3 (nên giống mật khẩu EduTest)
-                  <input type="password" autoComplete="current-password" value={listeningPass} onChange={e=>setListeningPass(e.target.value)} className="block w-full border rounded-xl p-3 mt-1"/>
-                </label>
-                <button type="button" disabled={listeningBusy} onClick={activateListening} className="w-full bg-blue-700 text-white font-bold py-3 rounded-xl disabled:opacity-50">Kích hoạt / Đăng nhập lần đầu</button>
-              </>}
-              <button type="button" disabled={listeningBusy} onClick={()=>refreshListeningAccess({showDialog:true}).catch(()=>{})} className="w-full border border-blue-300 text-blue-800 font-bold py-2.5 rounded-xl">Kiểm tra đã xác minh</button>
-              {listeningGoogleError && <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 break-words">{listeningGoogleError}</div>}
-              <button type="button" onClick={()=>setListeningDialogOpen(false)} className="w-full border p-2 rounded-xl">Đóng</button>
-            </div>
-          </section>
-        </div>
-      )}
 
       {/* Mobile overlay backdrop */}
       {sidebarOpen && (
@@ -7704,9 +7721,9 @@ useEffect(() => {
                         <h2 className="text-xl font-extrabold text-[#0F1E3D] flex items-center gap-2">
                           <Sparkles className="w-6 h-6 text-blue-600" />
                           {createMode === 'ai_file'
-                            ? 'Nhập đề thông minh từ File Word / PDF / Ảnh'
+                            ? 'Tạo đề không có hình ảnh'
                             : createMode === 'primary'
-                            ? 'Tạo đề kiểm tra Tiếng Anh Tiểu học (Lớp 2–5)'
+                            ? 'Tạo đề có hình ảnh'
                             : createMode === 'ai_prompt'
                             ? 'AI tự động biên soạn đề theo yêu cầu'
                             : 'Soạn thủ công & Dán ảnh chụp đề thi'}
@@ -7725,6 +7742,11 @@ useEffect(() => {
                         </button>
                       )}
                     </div>
+                    {['ai_file','primary'].includes(createMode) && <div className="flex flex-wrap gap-3 text-sm font-semibold text-indigo-700">
+                      <button type="button" onClick={restoreStudio}>Mở nháp trên máy</button>
+                      {primaryImportDoc && <button type="button" onClick={()=>setPrimaryImportReviewOpen(true)}>Tiếp tục Exam Studio</button>}
+                      {createMode==='ai_file' && <button type="button" onClick={switchImageMode}>Chuyển sang đề có hình ảnh</button>}
+                    </div>}
 
                     {createMode === 'ai_file' && (
                       <div className="space-y-4">
@@ -7856,36 +7878,19 @@ useEffect(() => {
                         className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4"
                       >
                         <div>
-                          <h2 className="text-xl font-bold text-slate-800">Tạo đề kiểm tra Tiếng Anh Tiểu học</h2>
+                          <h2 className="text-xl font-bold text-slate-800">Tạo đề có hình ảnh</h2>
                           <p className="text-sm text-slate-500 mt-1">
-                            Cấu hình riêng cho đề Lớp 2–5: tải/dán ảnh minh họa &amp; file đề, giới hạn lượt nghe Listening, giữ dòng Example mẫu (0 điểm), hỗ trợ điểm lẻ (0.25 / 0.5 / 0.75) và xem trước chế độ thi học sinh.
+                            Nhập tài liệu hoặc ảnh, sau đó đối chiếu và chỉnh sửa trong Exam Studio.
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                          {[
-                            { id: 'G2', label: 'Lớp 2', note: 'Nhiều ảnh, nối chữ', time: 30 },
-                            { id: 'G3', label: 'Lớp 3', note: 'Nghe đánh số, T/F', time: 35 },
-                            { id: 'G4', label: 'Lớp 4', note: 'Điền khuyết, viết đoạn', time: 35 },
-                            { id: 'G5', label: 'Lớp 5', note: 'Trọng âm, sắp xếp câu', time: 40 },
-                          ].map((g) => (
-                            <button
-                              key={g.id}
-                              type="button"
-                              onClick={() => {
-                                setPrimaryGradePreset(g.id);
-                                setPrimaryDurationMin(g.time);
-                              }}
-                              className={`p-3 rounded-xl border text-left transition-all ${
-                                primaryGradePreset === g.id
-                                  ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="font-bold text-sm">{g.label}</div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">{g.note}</div>
-                            </button>
-                          ))}
+                        <div className="grid sm:grid-cols-2 gap-3">
+                          <label>Khối lớp<select className="block border p-2 rounded w-full"
+                            value={PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset}
+                            onChange={e=>setPrimaryGradePreset(e.target.value)}>
+                            {GRADE_OPTIONS.map(g=><option key={g}>{g}</option>)}
+                          </select></label>
+                          <label>Môn học<input className="block border p-2 rounded w-full" value={examSubject} onChange={e=>setExamSubject(e.target.value)}/></label>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -7958,12 +7963,15 @@ useEffect(() => {
                         {/* Cấu hình Listening & Chế độ hiển thị kết quả cho học sinh */}
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-indigo-50/40 p-3.5 rounded-xl border border-indigo-200/80">
                           <div className="space-y-2">
+                            <details>
+                            <summary className="cursor-pointer text-xs font-semibold text-indigo-800">{primaryAudioUrl?'Âm thanh chung':'+ Thêm âm thanh'}</summary>
                             <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
                               <Volume2 className="w-4 h-4 text-indigo-600" />
                               Giới hạn số lần nghe (Listening)
                             </label>
                             <div className="flex flex-wrap gap-1.5">
                               {[
+                                { value: 1, label: 'Tối đa 1 lần' },
                                 { value: 2, label: 'Tối đa 2 lần (Mặc định)' },
                                 { value: 3, label: 'Tối đa 3 lần' },
                                 { value: 0, label: 'Không giới hạn' },
@@ -8016,6 +8024,7 @@ useEffect(() => {
                                 </button>
                               )}
                             </div>
+                            </details>
                           </div>
 
                           <div className="space-y-2">
@@ -8184,9 +8193,11 @@ useEffect(() => {
                             value={primaryRawText}
                             onChange={(e) => {
                               setPrimaryRawText(e.target.value);
+                              setPrimaryDraftQuestions([]);
+                              if(primaryImportDoc && !reviewDraft.dirty)reviewDraft.reset(null);
                               if (primarySplitStatus) setPrimarySplitStatus('');
                             }}
-                            placeholder="Dán nội dung đề Tiếng Anh tiểu học vào đây..."
+                            placeholder="Dán nội dung đề vào đây..."
                             className="w-full p-3 text-sm border border-emerald-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
                           />
                           <div className="flex flex-wrap items-center gap-2.5">
@@ -8199,7 +8210,7 @@ useEffect(() => {
                             </button>
                             <button
                               type="button"
-                              onClick={handleOpenPrimaryPreview}
+                              onClick={()=>primaryImportDoc ? previewStudio(primaryImportDoc).catch(e=>setPrimarySplitStatus(e.message)) : handleOpenPrimaryPreview()}
                               className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
                             >
                               <Eye className="w-4 h-4" />
@@ -8207,10 +8218,10 @@ useEffect(() => {
                             </button>
                             <button
                               type="button"
-                              onClick={handleSyncPrimaryToEditor}
+                              onClick={()=>primaryImportDoc ? setPrimaryImportReviewOpen(true) : handleSyncPrimaryToEditor()}
                               className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition shadow-sm"
                             >
-                              Đưa đề vào trình soạn thảo
+                              Mở Exam Studio
                             </button>
                           </div>
                           {primarySplitStatus && (
@@ -8708,13 +8719,13 @@ useEffect(() => {
                         <FileUp className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-xs">Từ File Word, PDF, Ảnh</div>
-                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Tải đề có sẵn lên để AI bóc tách tự động thành đề thi online.</div>
+                        <div className="font-bold text-slate-900 text-xs">Tạo đề không có hình ảnh</div>
+                        <div className="text-[11px] text-slate-500 mt-1">Nhập Word, PDF, ảnh hoặc văn bản, có hoặc không dùng AI.</div>
                       </div>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCreateMode('primary')}
+                      onClick={()=>createMode==='ai_file' ? switchImageMode() : setCreateMode('primary')}
                       className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
                         createMode === 'primary'
                           ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500'
@@ -8725,9 +8736,9 @@ useEffect(() => {
                         ★
                       </div>
                       <div>
-                        <div className="text-sm font-semibold text-slate-800">Tạo đề tiểu học</div>
+                        <div className="text-sm font-semibold text-slate-800">Tạo đề có hình ảnh</div>
                         <div className="text-xs text-slate-500 mt-0.5 leading-snug">
-                          Tối ưu cho đề Lớp 2–5: nhiều ảnh, Example mẫu, tách Audio Script &amp; Answer Key.
+                          Trích xuất ảnh, đối chiếu tài liệu và chỉnh sửa cho mọi môn học, khối lớp.
                         </div>
                       </div>
                     </button>
@@ -8800,117 +8811,16 @@ useEffect(() => {
                         className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 shrink-0"
                         title="Quay lại bước nhập đề AI"
                       >
-                        <ArrowLeft className="w-4 h-4" />
+                        ← Quay lại
                       </button>
-                      <input
-                        type="text"
-                        value={examTitle}
-                        onChange={e => setExamTitle(e.target.value)}
-                        placeholder="Nhập tên của đề kiểm tra..."
-                        className="flex-1 px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base font-bold text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
-                      />
+                      <input aria-label="Tên đề" className="min-w-0 flex-1 font-bold" placeholder="Tên đề" value={examTitle} onChange={e => setExamTitle(e.target.value)} />
                     </div>
-
-                    <div className="flex items-center gap-2.5 shrink-0 flex-wrap justify-end">
-                      <button type="button" onClick={()=>handleOpenExamAssistant('chatgpt')} className="px-3 py-2.5 bg-slate-900 text-white text-xs font-bold rounded-xl hover:bg-slate-700 flex items-center gap-1"><Sparkles className="w-4 h-4" /> ChatGPT hỗ trợ</button>
-                      <button type="button" onClick={()=>handleOpenExamAssistant('gemini')} className="px-3 py-2.5 bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-xl hover:bg-indigo-100 flex items-center gap-1"><Sparkles className="w-4 h-4" /> Gemini hỗ trợ</button>
-                      {autoSaveStatus && !editingExamId && (
-                        <span className="hidden md:inline-block text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
-                          ✓ {autoSaveStatus}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleDiscardExamBuilder}
-                        className="px-4 py-2.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-sm font-bold rounded-xl transition"
-                      >
-                        Hủy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (questions.length === 0) {
-                            alert('Đề chưa có câu hỏi nào. Vui lòng thêm ít nhất 1 câu hỏi trước khi lưu.');
-                            return;
-                          }
-                          setSaveExamModalOpen(true);
-                        }}
-                        className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm flex items-center gap-1.5 transition"
-                      >
-                        <Save className="w-4 h-4" /> Lưu đề
-                      </button>
-                    </div>
+                    <button type="button" className="rounded-xl bg-blue-600 px-4 py-2 text-white" onClick={() => setSaveExamModalOpen(true)}>Lưu đề</button>
+                    <button type="button" className="text-red-600" onClick={() => window.confirm('Hủy và xóa bản nháp này?') && handleDiscardExamBuilder()}>Hủy</button>
                   </div>
-
-                  {/* Khung Chia điểm Trắc nghiệm & Tự luận + Thời gian */}
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                      <h3 className="font-bold text-slate-900 text-base">
-                        Phân bổ điểm số ({questions.filter(q => q.type !== 'essay').length} câu trắc nghiệm/tự động • {questions.filter(q => q.type === 'essay').length} câu tự luận)
-                      </h3>
-                      <div className="text-xs font-bold text-blue-700 bg-blue-50 px-3 py-1 rounded-lg">
-                        Tổng điểm hiện tại: {Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2))} điểm
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">Điểm phần Trắc nghiệm / Tự động</label>
-                        <input
-                          type="number"
-                          step="0.25"
-                          min="0"
-                          value={mcqGroupScore}
-                          onChange={e => setMcqGroupScore(e.target.value)}
-                          className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-bold outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">Điểm phần Tự luận</label>
-                        <input
-                          type="number"
-                          step="0.25"
-                          min="0"
-                          value={essayGroupScore}
-                          onChange={e => setEssayGroupScore(e.target.value)}
-                          className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-bold outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">Thời gian làm bài mặc định (phút)</label>
-                        <input
-                          type="number"
-                          min="1"
-                          value={examDuration}
-                          onChange={e => setExamDuration(e.target.value)}
-                          className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-bold outline-none"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setQuestions(applyGroupScoreSplit(questions, mcqGroupScore, essayGroupScore))}
-                        className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
-                      >
-                        Áp dụng chia điểm tự động
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Danh sách các câu đã phân tích để thầy cô sửa, thêm, xóa, tùy chỉnh dạng câu */}
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-slate-900">
-                        Danh sách câu hỏi ({questions.length} câu) — Tùy chỉnh nội dung, dạng câu & điểm từng câu
-                      </h3>
-                      <span className="text-xs text-slate-500">
-                        Mẹo: Bôi đen từ bấm <strong>Gạch chân</strong>, hoặc bấm <strong>Ctrl+V</strong> dán thẳng ảnh chụp đề vào câu!
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-center">
-                      <button
-                        type="button"
-                        onClick={() => setInsertPickerAt(insertPickerAt === 0 ? null : 0)}
+                  <div className="space-y-4 min-w-0">
+                    <div>
+                      <button type="button" onClick={() => setInsertPickerAt(insertPickerAt === 0 ? null : 0)}
                         className="px-3 py-1 bg-white hover:bg-blue-50 border border-dashed border-blue-300 text-blue-600 rounded-full text-xs font-bold flex items-center gap-1 shadow-sm transition"
                       >
                         <Plus className="w-3.5 h-3.5" /> Thêm câu vào đầu đề
@@ -9038,12 +8948,7 @@ useEffect(() => {
 
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-semibold text-slate-600">Âm thanh bài nghe:</span>
-                            {listeningGoogleIdentity ? (
-                              <span className="text-green-700 font-semibold">✓ Đã xác minh giáo viên: {listeningGoogleIdentity.email}</span>
-                            ) : (
-                              <button type="button" onClick={() => setListeningDialogOpen(true)} className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 font-bold shadow-sm">Kích hoạt tải MP3</button>
-                            )}
-                            <span className="text-slate-500">Xác minh email một lần; các lần sau chỉ đăng nhập EduTest AI.</span>
+                            {staffSessionError && <span className="text-amber-800">{staffSessionError}</span>}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
                             <Volume2 className="w-4 h-4 text-blue-600 shrink-0" />
@@ -9439,7 +9344,7 @@ useEffect(() => {
 
               {/* MODAL XEM TRƯỚC CHẾ ĐỘ THI NGHIÊM TÚC (HỌC SINH) & CHẤM / GHI ĐÈ ĐIỂM (GIÁO VIÊN) */}
               {primaryPreviewOpen && (() => {
-                const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || 'Lớp 4';
+                const gradeLabel = PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset;
                 const previewTitle = getPrimaryExamTitle();
                 const previewGradedQs = primaryDraftQuestions.filter((q) => !q.isExample);
                 const sharedImages = primaryAttachments.filter((a) => a.targetRef === 'shared');
@@ -9791,10 +9696,19 @@ useEffect(() => {
                                                     onChange={() => setPrimaryPreviewAnswers((prev) => ({ ...prev, [q.id]: String(oIdx) }))}
                                                     className="mt-0.5"
                                                   />
-                                                  <span className="text-sm text-slate-800">
-                                                    <strong className="mr-1.5">{String.fromCharCode(65 + oIdx)}.</strong>
-                                                    {opt}
-                                                  </span>
+                                                  <div className="space-y-1.5 flex-1">
+                                                    <span className="text-sm text-slate-800">
+                                                      <strong className="mr-1.5">{String.fromCharCode(65 + oIdx)}.</strong>
+                                                      {opt}
+                                                    </span>
+                                                    {q.optionImages?.[oIdx] && (
+                                                      <img
+                                                        src={q.optionImages[oIdx]}
+                                                        alt={`Hình đáp án ${String.fromCharCode(65 + oIdx)}`}
+                                                        className="max-h-36 w-auto object-contain rounded-lg border border-slate-200 bg-white"
+                                                      />
+                                                    )}
+                                                  </div>
                                                 </label>
                                               );
                                             })}
@@ -10002,7 +9916,7 @@ useEffect(() => {
                                   onClick={handleSyncPrimaryToEditor}
                                   className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
                                 >
-                                  Đưa đề vào trình soạn thảo
+                                  Mở Exam Studio
                                 </button>
                               </div>
                             </div>
@@ -10300,6 +10214,30 @@ useEffect(() => {
                   </div>
                 );
               })()}
+
+              {/* IMPORT REVIEW 2 CỘT (ĐỀ GỐC THEO TRANG <-> CẤU TRÚC CÂU HỎI ĐÃ NHẬN DIỆN) */}
+              {primaryImportReviewOpen && primaryImportDoc && (
+                <ImportReviewWorkspace
+                  importDoc={primaryImportDoc}
+                  draft={reviewDraft}
+                  onChangeDoc={reviewDraft.change}
+                  folders={myFolders}
+                  importNotice={importReviewNotice}
+                  loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.pdf$/i.test(uploadedFile?.name || '') ? async () => {
+                    const raw=await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5});
+                    setPrimaryExtractedRaw(raw);
+                    reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:'pdf',mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
+                  } : null}
+                  upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
+                  onPreview={previewStudio}
+                  onPublish={publishStudio}
+                  onClose={() => setPrimaryImportReviewOpen(false)}
+                  onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
+                  geminiEnhancing={primaryGeminiEnhancing}
+                  geminiError={primaryGeminiError}
+                  defaultPoints={Number(primaryPointsPerQuestion) || 0.25}
+                />
+              )}
             </div>
           )}
 
@@ -11472,6 +11410,27 @@ useEffect(() => {
                             </div>
                             <div className="text-slate-500 mt-0.5">Tài khoản: <strong className="font-mono">{t.username}</strong></div>
                           </div>
+                          <div className="flex flex-wrap gap-1">
+                            {currentUser.id === 'admin-root' && t.staffRole === 'admin' && (
+                              <button type="button" className="text-xs text-purple-700 p-1 border rounded"
+                                onClick={async () => {
+                                  if (!window.confirm('Cấp quyền quản lý tài khoản và hạn mức âm thanh cho ' + t.username + '?')) return;
+                                  try {
+                                    await staffSession(currentUser.id,{action:'grant',id:t.id,unlimited:true,delegate:true});
+                                    setStaffMgmtMsg('Đã cấp quyền quản lý cho ' + t.username);
+                                  } catch (error) { setStaffMgmtMsg('Lỗi: ' + error.message); }
+                                }}>Cấp quyền quản lý</button>
+                            )}
+                            {[true,false].map(unlimited => (
+                              <button type="button" key={String(unlimited)} className="text-xs text-blue-700 p-1 border rounded"
+                                onClick={async () => {
+                                  try {
+                                    await staffSession(currentUser.id,{action:'grant',id:t.id,unlimited});
+                                    setStaffMgmtMsg(t.username + (unlimited ? ' được tải không giới hạn ngày.' : ' được tải 15 lượt/ngày.'));
+                                  } catch (error) { setStaffMgmtMsg('Lỗi: ' + error.message); }
+                                }}>{unlimited ? 'Cấp tải không giới hạn ngày' : 'Đặt 15 lượt/ngày'}</button>
+                            ))}
+                          </div>
                           <button
                             type="button"
                             onClick={async () => {
@@ -11505,16 +11464,16 @@ useEffect(() => {
                           setStaffMgmtMsg('Lỗi: Tên đăng nhập này đã tồn tại.');
                           return;
                         }
-                        const passHash = await sha256(newStaffPassword.trim());
-                        await addDoc(TEACHERS_COL(), {
-                          fullName: newStaffFullName.trim(),
-                          dob: newStaffDob,
-                          username: uname,
-                          passwordHash: passHash,
-                          staffRole: newStaffRole,
-                          workspaceIds: newStaffWsIds,
-                          createdAt: new Date().toISOString()
-                        });
+                        try {
+                          await staffSession(currentUser.id,{
+                            action:'create', fullName:newStaffFullName.trim(), dob:newStaffDob,
+                            username:uname, password:newStaffPassword.trim(), staffRole:newStaffRole,
+                            workspaceIds:newStaffWsIds, unlimited:staffUnlimited,
+                          });
+                        } catch (error) {
+                          setStaffMgmtMsg('Lỗi: ' + error.message);
+                          return;
+                        }
                         setNewStaffFullName('');
                         setNewStaffDob('');
                         setNewStaffUsername('');
@@ -11542,6 +11501,10 @@ useEffect(() => {
                           </button>
                         </div>
                       </div>
+                      {newStaffRole === 'teacher' && <label className="flex gap-2 text-sm">
+                        <input type="checkbox" checked={staffUnlimited} onChange={e=>setStaffUnlimited(e.target.checked)} />
+                        Cho phép tải âm thanh không giới hạn ngày (bỏ chọn để áp dụng 15 lượt/ngày)
+                      </label>}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
