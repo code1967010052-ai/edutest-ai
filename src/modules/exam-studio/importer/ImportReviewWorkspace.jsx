@@ -549,6 +549,7 @@ export default function ImportReviewWorkspace({
             {importDoc.aiReview&&<p role="alert" className="rounded bg-amber-50 p-3">AI đề xuất · Cần kiểm tra và xác nhận đáp án, lời giải trước khi lưu.</p>}
             <MaterialPanel doc={importDoc} summary={summary} change={onChangeDoc} jump={x=>setMaterialJump({...x})}/>
             <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
+            <AudioPanel scope="Toàn đề" node={importDoc.examAudio||{}} patch={v=>onChangeDoc({...importDoc,examAudio:{id:"exam",...importDoc.examAudio,...v}})} upload={upload} onBusy={n=>setUploads(x=>x+n)}/>
             <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
             {importDoc.sections.map((sec,si) => (
               <div key={sec.id} className="rounded-2xl border border-slate-300 bg-white overflow-hidden shadow-sm">

@@ -4,7 +4,7 @@ import {OrderTools} from './OrderTools.jsx';
 export function StudioMeta({doc,change,folders}) {
   const edit=(field,value)=>change({...doc,[field]:value});
   return <div className="studio-meta grid grid-cols-2 gap-2 text-xs rounded-xl bg-white border p-3">
-    {[['grade','Khối lớp'],['subject','Môn học'],['duration','Thời gian (phút)'],['description','Mô tả']].map(([k,l])=>
+    {[['description','Mô tả']].map(([k,l])=>
       <label key={k}>{l}<input type={k==='duration'?'number':'text'} min={1} value={doc[k] ?? ''} onChange={e=>edit(k,e.target.value)}/></label>)}
     <label className="col-span-2">Thư mục lưu đề
       <select value={doc.folderId || ''} onChange={e=>edit('folderId',e.target.value)}>

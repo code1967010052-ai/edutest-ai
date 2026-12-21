@@ -59,7 +59,7 @@ act(()=>h.reset(doc));
 const button=text=>tree.root.findAllByType('button').find(b=>b.children.join('').includes(text));
 const click=async text=>act(async()=>{await button(text).props.onClick();});
 const inputs=()=>tree.root.findAllByType('input').filter(b=>b.props.accept?.includes('.mp3'));
-assert.equal(inputs().length,29);
+assert.equal(inputs().length,30);
 await click('Chia điểm');
 const sum=()=>summarizeImportDocument(h.current).totalPoints;
 assert.equal(sum(),10);
@@ -95,7 +95,7 @@ assert.equal(lastTask.questions[1].builder.parts.map(t=>t.text).join(''),'zuiq')
 act(()=>tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'})[1].props.onChange({target:{value:'quiz'}}));
 act(()=>typeSelects[0].props.onChange({target:{value:'single_choice'}}));
 if(sample){
-  for (const i of [0,1,2,4,28])await act(async()=>{inputs()[i].props.onChange({target:{files:[sample]}});});
+  for (const i of [1,2,3,5,29])await act(async()=>{inputs()[i].props.onChange({target:{files:[sample]}});});
   assert.equal(uploads,5);
 }
 // Use extracted assets to author new pairs without changing the fixture for later checks.

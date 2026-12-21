@@ -1,0 +1,113 @@
+import React,{useState} from 'react';
+import {summary} from './publishing.js';
+
+const field='block w-full min-w-0 mt-1 rounded-xl border border-slate-300 px-3 py-2 bg-white text-slate-900';
+const button='rounded-xl bg-blue-50 text-blue-800 px-4 py-3 font-bold';
+function Group({title,children}){
+  return <section className="rounded-2xl bg-white border p-4 space-y-3">
+    <h3 className="font-bold text-blue-900">{title}</h3>{children}
+  </section>;
+}
+function Limit({label,value,change}){
+  const [custom,setCustom]=useState(value>3);
+  return <label className="block">{label}
+    <select className={field} value={custom?'custom':value} onChange={e=>{
+      const other=e.target.value==='custom';setCustom(other);change(other?4:Number(e.target.value));
+    }}>
+      {[1,2,3,0].map(n=><option key={n} value={n}>{n?n+' lần':'Không giới hạn'}</option>)}
+      <option value="custom">Tùy chỉnh</option>
+    </select>
+    {custom&&<input className={field} type="number" min={1} required value={value||''} onChange={e=>change(Number(e.target.value))}/>}
+  </label>;
+}
+
+export default function Publishing({exam,classes,students,change,save,back,close,done}){
+  const [search,find]=useState('');
+  const [message,notify]=useState('');
+  const [busy,setBusy]=useState(false);
+  const c=exam.settings;
+  const set=(key,value)=>{notify('');change({...exam,settings:{...c,[key]:value}})};
+  const {cards,parts,files}=summary(exam);
+  const url=window.location.origin+'/?exam='+encodeURIComponent(exam.id);
+  const byClass=c.audience==='class';
+  const key=byClass?'classes':'students';
+  const choices=(byClass?classes:students).filter(x=>!x.archived&&
+    (byClass||[x.fullName||x.name,x.studentCode].join(' ').toLowerCase().includes(search.toLowerCase())));
+  const toggle=(k,label)=><label className="flex items-center gap-3 py-1 cursor-pointer">
+    <input className="w-5 h-5 shrink-0" type="checkbox" checked={!!c[k]} onChange={e=>set(k,e.target.checked)}/>{label}</label>;
+  const input=(k,label,type='text')=><label>{label}<input className={field} type={type}
+    required={k!=='classLabel'} min={1} value={c[k]??''} onChange={e=>set(k,type==='number'?Number(e.target.value):e.target.value)}/></label>;
+  async function persist(publish){
+    if(busy)return;
+    setBusy(true);notify('');
+    try{await save(publish);notify(publish?'':'Đã lưu bản nháp trong kho đề.')}
+    catch(e){notify('Không lưu được. '+e.message)}
+    finally{setBusy(false)}
+  }
+  return <div className="w-full max-w-4xl mx-auto min-w-0 text-slate-800 space-y-4 break-words">
+    <p className="text-sm text-blue-700 font-bold">{done?'4 / 4 · Đã xuất bản':'3 / 4 · '+(exam.status==='published'?'Đang sửa bản đã xuất bản':'Bản nháp')}</p>
+    <h2 className="font-bold text-xl">{done?c.title:'THIẾT LẬP BÀI THI'}</h2>
+    {exam.liveOnly&&!done&&<p>Đang thay đổi thiết lập cho bản đã xuất bản. Bản sửa trong kho vẫn được giữ riêng.</p>}
+    <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
+    {done?<Group title="Xuất bản thành công">
+      <p>{c.duration} phút · {exam.targetLabel}</p>
+      <input className={field} readOnly value={url} onFocus={e=>e.target.select()}/>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} onClick={async()=>{try{await navigator.clipboard.writeText(url);notify('Đã sao chép')}catch{notify('Hãy chọn và sao chép đường link ở trên.')}}}>Sao chép đường link</button>
+        <a className={button} href={url} target="_blank" rel="noreferrer">Mở bài thi</a>
+        <button className={button} onClick={close}>Về kho đề</button>
+        <button className={button} onClick={()=>{notify('');change(exam)}}>Chỉnh sửa thiết lập</button>
+      </div>
+    </Group>:<form onSubmit={e=>{e.preventDefault();persist(true)}}>
+      <fieldset disabled={busy} className="min-w-0 space-y-4">
+        <Group title="Thông tin chung">
+          {input('title','Tên bài thi')}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>Khối lớp<select className={field} value={c.grade} onChange={e=>set('grade',e.target.value)}>
+              {Array.from({length:12},(_,i)=><option key={i}>Lớp {i+1}</option>)}
+            </select></label>
+            {input('subject','Môn học')}{input('classLabel','Lớp')}{input('duration','Thời gian (phút)','number')}
+          </div>
+        </Group>
+        <Group title="Đối tượng dự thi">
+          <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>set('audience',e.target.value)}>
+            <option value="everyone">Mọi học sinh đăng nhập có đường link</option>
+            <option value="class">Giao theo lớp học</option><option value="students">Giao theo học sinh</option>
+          </select>
+          {c.audience!=='everyone'&&<>
+            {!byClass&&<input className={field} placeholder="Tìm tên hoặc mã học sinh" value={search} onChange={e=>find(e.target.value)}/>}
+            <div className="max-h-56 overflow-auto">{choices.map(x=><label key={x.id} className="flex gap-2 p-2">
+              <input type="checkbox" checked={c[key].includes(x.id)} onChange={e=>set(key,e.target.checked?[...c[key],x.id]:c[key].filter(id=>id!==x.id))}/>
+              {x.fullName||x.name} {x.studentCode}</label>)}</div>
+            <button type="button" className={button} onClick={()=>set(key,[])}>Bỏ chọn ({c[key].length})</button>
+          </>}
+          {toggle('lab','Thi tại phòng máy · Đăng xuất học sinh sau khi nộp thành công')}
+        </Group>
+        <Group title="Quy định làm bài">
+          <Limit label="Số lần làm bài" value={c.maxAttempts} change={n=>set('maxAttempts',n)}/>
+          <label className="block">Mật khẩu đề thi (tùy chọn)
+            <input type="password" autoComplete="new-password" className={field} value={exam.password||''}
+              placeholder={c.passwordRef?'Đã đặt · Nhập để thay thế':'Không yêu cầu'}
+              onChange={e=>change({...exam,password:e.target.value})}/>
+          </label>
+          {c.passwordRef&&<button type="button" className={button} onClick={()=>set('passwordRef','')}>Gỡ mật khẩu</button>}
+          {toggle('monitor','Giám sát màn hình · Chỉ ghi sự kiện trình duyệt phát hiện được')}
+          {toggle('shuffleQuestions','Đảo thứ tự câu hỏi độc lập trong cùng Task')}
+          {toggle('shuffleOptions','Đảo thứ tự đáp án lựa chọn')}
+          {!!files&&<Limit label="Số lượt phát tối đa cho mỗi tệp nghe" value={c.plays} change={n=>set('plays',n)}/>}
+        </Group>
+        <Group title="Sau khi nộp bài">
+          {toggle('score','Cho học sinh xem điểm')}
+          {toggle('review','Cho học sinh xem lại đề thi và đáp án đúng')}
+        </Group>
+        <div className="flex flex-wrap gap-2">
+          {!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
+          {!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
+          <button type="button" className={button} onClick={close}>Về kho đề</button>
+          <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">Xuất bản bài thi</button>
+        </div>
+      </fieldset>
+    </form>}
+    <p role="status">{busy?'Đang lưu…':message}</p>
+  </div>;
+}

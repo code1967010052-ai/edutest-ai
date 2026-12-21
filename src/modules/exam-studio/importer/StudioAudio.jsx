@@ -53,21 +53,23 @@ export function AudioPanel({node,scope,patch,upload,onBusy}) {
 function Player({track,counts,setCounts}) {
   const time=useRef(0);
   const started=useRef(false);
-  const count=counts[track.id] || 0;
+  const key=track.countKey||track.id;
+  const count=counts[key] || 0;
   const capped=track.maxPlays>0 && count>=track.maxPlays;
   const [done,setDone]=useState(false);
   const [failed,setFailed]=useState(false);
   return <div className="p-2 rounded-lg bg-indigo-50 text-xs text-indigo-900">
-    <strong>{track.scope} · {track.name || 'Âm thanh'}</strong> {track.maxPlays>0 && count+'/'+track.maxPlays}
+    <strong>{track.scope} · {track.name || 'Âm thanh'}</strong> {track.maxPlays>0 ? 'Còn '+Math.max(0,track.maxPlays-count)+'/'+track.maxPlays+' lượt nghe':'Không giới hạn'}
     {failed && <p role="alert">Không phát được tệp. Hãy kiểm tra đường dẫn và quyền truy cập.</p>}
     {capped && (!started.current || done) ? <p>Đã hết lượt nghe</p> :
       <audio controls preload="none" onError={()=>setFailed(true)} src={track.url} className="w-full h-10" controlsList="nodownload"
-        onPlay={e=>{
-          exclusive(e.currentTarget);
+        onPlay={e=>exclusive(e.currentTarget)}
+        onPlaying={e=>{
+          setFailed(false);
           if(started.current) return;
           if(capped){e.currentTarget.pause();return;}
           started.current=true;setDone(false);
-          setCounts(prev=>({...prev,[track.id]:(prev[track.id]||0)+1}));
+          setCounts(prev=>({...prev,[key]:(prev[key]||0)+1}));
         }}
         onTimeUpdate={e=>{if(!e.currentTarget.seeking) time.current=e.currentTarget.currentTime;}}
         onSeeking={e=>{if(!track.seek && Math.abs(e.currentTarget.currentTime-time.current)>.3) e.currentTarget.currentTime=time.current;}}

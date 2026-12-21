@@ -12,12 +12,14 @@ import {
   Calendar, Shuffle, Trophy, ListOrdered, CheckSquare, Square, UserCog
 } from 'lucide-react';
 import {
-  collection, doc, getDoc, setDoc, updateDoc, deleteDoc,
+  collection, doc, writeBatch, runTransaction, getDoc, setDoc, updateDoc, deleteDoc,
   onSnapshot, addDoc
 } from 'firebase/firestore';
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
 import { signOut as firebaseSignOut } from 'firebase/auth';
+import Publishing from './modules/exam-studio/ExamPublishingPage.jsx';
+import {settings,eligible,assignmentFor,prepareAttempt} from './modules/exam-studio/publishing.js';
 import { staffSession, uploadListeningFile } from './modules/listening/client';
 import {
   EduTestBrandLogo,
@@ -1913,6 +1915,8 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setSetup(null);
+    setEditingExamId('');
     writeSavedSessionUser(null);
     setCurrentUser(null);
     await staffSession(currentUser?.id,{action:'logout'}).catch(()=>{});
@@ -2085,11 +2089,13 @@ export default function App() {
 
 
   // State Tạo / Sửa đề (2 bước: Bước 1 Nhập đề -> Bước 2 Chỉnh sửa & Chia điểm -> Modal Lưu đề)
+  const [setup,setSetup]=useState(null);
+  const [published,setPublished]=useState(false);
   const [editingExamId, setEditingExamId] = useState('');
   const [activeDraftId, setActiveDraftId] = useState('');
   const [autoSaveStatus, setAutoSaveStatus] = useState('');
   const [createStep, setCreateStep] = useState('input'); // 'input' | 'editor'
-  const [saveExamModalOpen, setSaveExamModalOpen] = useState(false);
+  const [savingContent,setSavingContent]=useState(false);
   const [examTitle, setExamTitle] = useState('');
   const [examGrade, setExamGrade] = useState('Lớp 6');
   const [examSubject, setExamSubject] = useState('Tiếng Anh');
@@ -2267,6 +2273,8 @@ export default function App() {
   const [cheatBannerMsg, setCheatBannerMsg] = useState('');
   const [cheatWarningModal, setCheatWarningModal] = useState(null); // { reason, count }
   const essayInputRefs = useRef({});
+  const submitting=useRef(false);
+  const [events,setEvents]=useState([]);
   const lastLeaveTimeRef = useRef(0);
 
   useEffect(() => {
@@ -2360,9 +2368,18 @@ export default function App() {
   useEffect(() => {
     if (!takingAssignment || isTeacherPreview || previewResultData || receiptCode || takingAssignment.monitorMode === 'none') return;
 
+    let away=false;
+    const log=reason=>setEvents(list=>[...list,{reason,at:new Date().toISOString()}]);
+    const onReturn=()=>{
+      if(!away||document.hidden)return;
+      away=false;
+      log('Quay lại màn hình thi');
+    };
     const recordLeave = (reasonText) => {
       const now = Date.now();
-      if (now - lastLeaveTimeRef.current < 1500) return;
+      if(away||now-lastLeaveTimeRef.current<300)return;
+      away=true;
+      log(reasonText);
       lastLeaveTimeRef.current = now;
       setTabSwitchCount(prev => {
         const next = prev + 1;
@@ -2376,6 +2393,7 @@ export default function App() {
 
     const onVisChange = () => {
       if (document.hidden) recordLeave('chuyển sang tab hoặc ứng dụng khác');
+      else onReturn();
     };
     const onWindowBlur = () => {
       recordLeave('rời khỏi màn hình làm bài');
@@ -2383,29 +2401,19 @@ export default function App() {
     const onFullscreenChange = () => {
       if (!document.fullscreenElement) {
         recordLeave('thoát chế độ toàn màn hình');
+        if(!document.hidden&&document.hasFocus?.())onReturn();
       }
     };
-    const onBeforeUnload = () => {
-      const key = `edutest_session_${takingAssignment.id}_${currentUser?.id}`;
-      try {
-        const cur = JSON.parse(localStorage.getItem(key) || '{}');
-        localStorage.setItem(key, JSON.stringify({
-          ...cur,
-          browserExits: (cur.browserExits || 0) + 1
-        }));
-      } catch {}
-    };
-
+    window.addEventListener('focus',onReturn);
     document.addEventListener('visibilitychange', onVisChange);
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('fullscreenchange', onFullscreenChange);
-    window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisChange);
       window.removeEventListener('blur', onWindowBlur);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
-      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('focus',onReturn);
     };
   }, [takingAssignment, isTeacherPreview, previewResultData, receiptCode, currentUser]);
 
@@ -2418,12 +2426,14 @@ export default function App() {
       localStorage.setItem(key, JSON.stringify({
         answers: mapExamChoices(takingAssignment.exam.questions,studentAnswers),
         originalChoices:true,
+        events,answerImages:studentAnswerImages,
+        seed:takingAssignment.seed,attempt:takingAssignment.attempt,deadline:takingAssignment.deadline,
         studioCounts: audioPlayCounts,
         tabSwitches: tabSwitchCount,
         browserExits: Math.max(prev.browserExits || 0, browserExitCount)
       }));
     } catch {}
-  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount, audioPlayCounts]);
+  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount, audioPlayCounts,events,studentAnswerImages]);
 
   // TỰ ĐỘNG LƯU BẢN NHÁP MỖI 3 GIÂY KHI ĐANG THIẾT KẾ ĐỀ
   useEffect(() => {
@@ -3926,10 +3936,12 @@ export default function App() {
   const publishStudio = async doc => {
     if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
     if(doc.aiReview&&!window.confirm('Đề có nội dung AI đề xuất. Thầy cô đã kiểm tra đáp án và lời giải trước khi lưu?'))return;
+    const original=doc;
     doc=await prepareForStorage({...doc,aiReview:false});
     const exam=await projectStudio(doc);
     validateStudio(exam);
     await handleSaveExam(null,packStudio(doc,exam));
+    setSetup(prev=>({...prev,source:original}));
     reviewDraft.reset(null);
     setPrimaryImportReviewOpen(false);
   };
@@ -4285,7 +4297,6 @@ export default function App() {
     setAutoSaveStatus('');
     setCreateStep('input');
     setImportReviewNotice('');
-    setSaveExamModalOpen(false);
     setExamTitle('');
     setExamGrade('Lớp 6');
     setExamSubject('Tiếng Anh');
@@ -4307,7 +4318,6 @@ export default function App() {
     setActiveDraftId(draft.id);
     setAutoSaveStatus('Đã khôi phục bản nháp');
     setCreateStep('editor');
-    setSaveExamModalOpen(false);
     setExamTitle(draft.title === 'Đề chưa đặt tên (Bản nháp)' ? '' : (draft.title || ''));
     setExamGrade(draft.grade || 'Lớp 6');
     setExamSubject(draft.subject || 'Tiếng Anh');
@@ -4325,20 +4335,23 @@ export default function App() {
     await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_drafts', draftId));
   };
 
-  const openEditExistingExam = (exam) => {
+  const openEditExistingExam = (exam,keepSetup=false) => {
+    if(!keepSetup&&exam.hasWorkingCopy)return openSetup(exam);
+    if(!keepSetup)setSetup(null);
     setEditingExamId(exam.id);
     setActiveDraftId('');
     setAutoSaveStatus('');
     setPrimaryImportReviewOpen(false);
     setCreateStep(exam.studioV2 ? 'input' : 'editor');
     if(exam.studioV2){
-      const restored=unpackStudio(exam);
+      const restored=keepSetup&&setup.source
+        ? {...setup.source,title:exam.title,grade:exam.grade,duration:exam.duration,subject:exam.subject}
+        : unpackStudio(exam);
       setPrimaryRawText(restored.sourceText||'');setSourceOpen(false);setSourceChanged(false);
       reviewDraft.reset(restored,true);
       setPrimaryExtractedRaw(null);
       setPrimaryImportReviewOpen(true);
     }
-    setSaveExamModalOpen(false);
     setExamTitle(exam.title || '');
     setExamGrade(exam.grade || 'Lớp 6');
     setExamSubject(exam.subject || 'Tiếng Anh');
@@ -4363,7 +4376,6 @@ export default function App() {
     setEditingExamId('');
     setQuestions([]);
     setExamTitle('');
-    setSaveExamModalOpen(false);
     setCreateStep('input');
     setActiveTab('exams');
   };
@@ -4388,23 +4400,86 @@ export default function App() {
       updatedAt: new Date().toISOString()
     };
 
-    if (editingExamId) {
-      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exams', editingExamId), payload);
-      setInspectingExamId(editingExamId);
-    } else {
-      const ref = await addDoc(EXAMS_COL(), {
-        ...payload,
-        createdAt: new Date().toISOString()
-      });
-      setInspectingExamId(ref.id);
-      if (activeDraftId && !studio) {
-        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_drafts', activeDraftId)).catch(() => {});
-        setActiveDraftId('');
-      }
+    const existing=exams.find(x=>x.id===editingExamId);
+    if(editingExamId&&(!existing||existing.workspaceId!==selectedWorkspaceId))
+      throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
+    const prior=editingExamId&&setup?.id===editingExamId?setup:existing;
+    const base={...existing,...payload,status:existing?.status||'draft',createdAt:existing?.createdAt||payload.updatedAt};
+    const next={...base,settings:{...(prior?.settings||settings(base)),title:base.title}};
+    if(editingExamId){
+      next.id=editingExamId;
+      await saveWorkingCopy(next);
+    }else{
+      const ref=await addDoc(EXAMS_COL(),next);
+      next.id=ref.id;
     }
-    setSaveExamModalOpen(false);
-    setEditingExamId('');
-    setActiveTab('exams');
+    setSetup({...next,password:prior?.password||''});
+    setPublished(false);
+    setEditingExamId(next.id);
+    setActiveTab('publishing');
+  };
+
+  const examRef=id=>doc(EXAMS_COL(),id);
+  const workingRef=id=>doc(examRef(id),'working','current');
+  const saveWorkingCopy=async ({id,password,targetLabel,...data})=>{
+    const live=data.status==='published'||assignments.some(a=>a.examId===id);
+    if(!live)return setDoc(examRef(id),data,{merge:true});
+    const batch=writeBatch(db);
+    batch.set(workingRef(id),data);
+    batch.update(examRef(id),{hasWorkingCopy:true});
+    await batch.commit();
+  };
+  const openSetup=async (exam,liveOnly=false)=>{
+    try{
+      const copy=!liveOnly&&exam.hasWorkingCopy?(await getDoc(workingRef(exam.id))).data():null;
+      const data={...exam,...copy};
+      setSetup({...data,liveOnly,settings:copy?.settings||data.settings||settings(data)});
+      setPublished(false);
+      setEditingExamId(data.id);
+      setActiveTab('publishing');
+    }catch(e){alert('Không mở được thiết lập. '+e.message)}
+  };
+  const saveSetup=async publish=>{
+    const {id,password,targetLabel,source,liveOnly,...data}=setup;
+    if(data.workspaceId!==selectedWorkspaceId||!exams.some(x=>x.id===id))
+      throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
+    const c={...data.settings};
+    if(password){
+      const result=await staffSession(currentUser.id,{action:'exam-password',password,examId:id});
+      if(!result.ref)throw Error('Máy chủ chưa hỗ trợ đặt mật khẩu đề.');
+      c.passwordRef=result.ref;
+    }
+    const next={...data,settings:c,title:c.title,grade:c.grade,subject:c.subject,duration:c.duration,updatedAt:new Date().toISOString()};
+    if(!publish){
+      await saveWorkingCopy({...next,id});
+      setSetup({...next,id,source});
+      return;
+    }
+    if(next.studioV2)validateStudio(next);
+    else {
+      const missing=next.questions.flatMap((q,i)=>{
+        if(q.type==='essay')return [];
+        const invalid=q.type==='true_false'&&q.statements?.length?
+          q.statements.some(s=>!['T','F'].includes(s.answer)):
+          q.type==='matching'?!q.matchKey?.length:!String(q.answer??'').trim();
+        return invalid?[i+1]:[];
+      });
+      if(missing.length)throw Error('Cần kiểm tra đáp án câu '+missing.join(', '));
+    }
+    const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
+    const previous=exams.find(x=>x.id===id);
+    if(submissions.some(x=>x.examId===id)&&JSON.stringify(previous?.questions)!==JSON.stringify(next.questions))
+      throw Error('Đề đã có bài nộp. Hãy giữ nội dung cũ khi cập nhật thiết lập để bảo toàn kết quả.');
+    const batch=writeBatch(db);
+    next.status='published';
+    next.hasWorkingCopy=Boolean(previous?.hasWorkingCopy&&liveOnly);
+    batch.set(examRef(id),next,{merge:true});
+    if(previous?.hasWorkingCopy&&!liveOnly)batch.delete(workingRef(id));
+    const prior=assignments.find(a=>a.id===id);
+    batch.set(doc(ASSIGNMENTS_COL(),id),{...assignment,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
+    await batch.commit();
+    setSetup({...next,id,source,liveOnly,targetLabel:assignment.className});
+    setPublished(true);
   };
 
   const handleDeleteExam = async (examId) => {
@@ -4457,6 +4532,7 @@ export default function App() {
   };
 
   const openAssignPageForExam = (exam) => {
+    if(exam?.status||exam?.hasWorkingCopy)return openSetup(exam);
     if (!exam) return;
     const now = new Date();
     const oneWeekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
@@ -4519,6 +4595,11 @@ export default function App() {
       alert('Chế độ "sau khi tất cả làm xong" cần có danh sách học sinh được giao. Thầy/cô hãy tạo tài khoản học sinh, chọn lớp hoặc chọn học sinh trước khi giao bài.');
       return;
     }
+    let passwordRef='';
+    if(assignPassword.trim()){
+      try{passwordRef=(await staffSession(currentUser.id,{action:'exam-password',password:assignPassword.trim(),examId:assigningExamObj.id})).ref}
+      catch(error){alert(error.message);return}
+    }
     const shareCode = Math.random().toString(36).substring(2, 8).toLowerCase();
     const docPayload = {
       workspaceId: selectedWorkspaceId,
@@ -4537,7 +4618,7 @@ export default function App() {
       allowedStudentIds: assignTargetType === 'students' ? assignSelectedStudentIds : [],
       assignedStudentIds, // V33: danh sách cố định, phục vụ mở khóa sau khi tất cả nộp bài
       maxAttempts: assignMaxAttempts ? Number(assignMaxAttempts) : 0,
-      examPassword: assignPassword.trim(),
+      passwordRef,
       monitorMode: assignMonitorMode,
       verifyIdentity: assignVerifyIdentity,
       shuffleMode: assignShuffleMode,
@@ -4629,7 +4710,9 @@ export default function App() {
   };
 
   const startTakingExam = (assignmentOrExam, previewMode = false) => {
-    let restoredCounts={};
+    let restoredCounts={},restoredImages={},deadline;
+    setEvents([]);
+    lastLeaveTimeRef.current=0;
     if (previewMode) {
       setIsTeacherPreview(true);
       setPreviewResultData(null);
@@ -4653,7 +4736,16 @@ export default function App() {
       }
       const exam = exams.find(e => e.id === assignmentOrExam.examId);
       if (!exam) return;
-      const preparedQuestions = buildStudentExamQuestions(
+      if(!eligible(assignmentOrExam,latestStudent)||exam.status==='draft')return;
+      const attempt=submissions.filter(s=>s.assignmentId===assignmentOrExam.id&&s.studentId===currentUser.id).length+1;
+      if(assignmentOrExam.maxAttempts>0&&attempt>assignmentOrExam.maxAttempts)return;
+      const sessionKey = `edutest_session_${assignmentOrExam.id}_${currentUser.id}`;
+      let saved;
+      try{saved=JSON.parse(localStorage.getItem(sessionKey)||'null')}catch{}
+      if(assignmentOrExam.v3&&saved?.attempt!==attempt)saved=null;
+      const seed=saved?.seed??Math.floor(Math.random()*4294967296);
+      deadline=saved?.deadline||Date.now()+assignmentOrExam.duration*60000;
+      const preparedQuestions = assignmentOrExam.v3?prepareAttempt(exam.questions,assignmentOrExam,seed):buildStudentExamQuestions(
         exam.questions || [],
         assignmentOrExam.shuffleMode || 'none',
         assignmentOrExam.shuffleQuestionIds || []
@@ -4661,21 +4753,22 @@ export default function App() {
       setIsTeacherPreview(false);
       setPreviewResultData(null);
       setTakingAssignment({
-        ...assignmentOrExam,
+        ...assignmentOrExam,seed,attempt,deadline,
         exam: { ...exam, questions: preparedQuestions }
       });
 
-      // Kiểm tra xem học sinh có thoát trình duyệt trước đó khi đang làm bài này không
-      const sessionKey = `edutest_session_${assignmentOrExam.id}_${currentUser.id}`;
+      setCheatBannerMsg('');
       try {
-        const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
         if (saved) {
+          restoredImages=saved.answerImages||{};
           restoredCounts=saved.studioCounts || {};
           setStudentAnswers(saved.originalChoices?mapExamChoices(preparedQuestions,saved.answers||{},true):saved.answers||{});
           setTabSwitchCount(saved.tabSwitches || 0);
-          const exits = (saved.browserExits || 0) + 1;
+          const monitoring=assignmentOrExam.monitorMode!=='none';
+          if(monitoring)setEvents([...(saved.events||[]),{reason:'Mở lại phiên thi',at:new Date().toISOString()}]);
+          const exits = monitoring?(saved.browserExits || 0) + 1:0;
           setBrowserExitCount(exits);
-          setCheatBannerMsg(`Phát hiện bạn đã thoát trình duyệt/tải lại trang (${exits} lần) trong lúc làm bài!`);
+          if(monitoring)setCheatBannerMsg(`Phát hiện bạn đã thoát trình duyệt/tải lại trang (${exits} lần) trong lúc làm bài!`);
         } else {
           setStudentAnswers({});
           setTabSwitchCount(0);
@@ -4689,10 +4782,10 @@ export default function App() {
       }
     }
 
-    setStudentAnswerImages({});
+    setStudentAnswerImages(restoredImages);
     setAudioPlayCounts(restoredCounts);
     setFlaggedQs({});
-    setTimeLeft((assignmentOrExam.duration || 45) * 60);
+    setTimeLeft(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):(assignmentOrExam.duration || 45) * 60);
     setReceiptCode('');
 
     fiveMinWarnedRef.current = false;
@@ -4743,7 +4836,10 @@ export default function App() {
     const receipt = 'BN-' + Date.now().toString().slice(-6);
     const spentSecs = Math.max(1, (takingAssignment.duration || 45) * 60 - timeLeft);
 
-    await addDoc(SUBMISSIONS_COL(), {
+    if(submitting.current||currentUser.role!=='student')return;
+    submitting.current=true;
+    const submission={
+      events,
       workspaceId: takingAssignment.workspaceId,
       assignmentId: takingAssignment.id,
       examId: takingAssignment.examId,
@@ -4771,13 +4867,41 @@ export default function App() {
       durationSeconds: spentSecs,
       autoTimeout,
       submittedAt: new Date().toISOString()
-    });
+    };
+    try{
+      if(!takingAssignment.v3)await addDoc(SUBMISSIONS_COL(),submission);
+      else await runTransaction(db,async tx=>{
+        const ref=doc(SUBMISSIONS_COL(),[takingAssignment.id,currentUser.id,takingAssignment.attempt].join('_'));
+        const active=(await tx.get(doc(ASSIGNMENTS_COL(),takingAssignment.id))).data();
+        const student=(await tx.get(doc(STUDENTS_COL(),currentUser.id))).data();
+        if(!active||!student||!eligible(active,{...student,id:currentUser.id})||
+          active.maxAttempts>0&&takingAssignment.attempt>active.maxAttempts||
+          (await tx.get(ref)).exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
+        tx.set(ref,{...submission,attempt:takingAssignment.attempt});
+      });
+    }catch(e){
+      alert('Chưa nộp được bài. Bài làm vẫn được giữ, hãy thử lại. '+e.message);
+      return;
+    }finally{submitting.current=false}
 
     try {
       localStorage.removeItem(`edutest_session_${takingAssignment.id}_${currentUser.id}`);
     } catch {}
 
     setCheatWarningModal(null);
+    if(takingAssignment.lab&&currentUser.role==='student'){
+      setTakingAssignment(null);setStudentAnswers({});setStudentAnswerImages({});setEvents([]);
+      setAudioPlayCounts({});setFlaggedQs({});setCheatBannerMsg('');
+      setUsernameInput('');setPasswordInput('');setExamJoinPasswordInput('');
+      setStudentPasswordOld('');setStudentPasswordNew('');setStudentPasswordConfirm('');
+      setExamIdentityName('');setExamIdentityClass('');setExamIdentityNote('');
+      setStudentPasswordNotice('');setOpenStudentReviewId('');setShowLoginPass(false);
+      setLoginMode('student');setPendingExamCode(takingAssignment.id);
+      setLoginError('Nộp bài thành công. Mời học sinh tiếp theo đăng nhập.');
+      if(document.fullscreenElement)document.exitFullscreen?.().catch(()=>{});
+      writeSavedSessionUser(null);setCurrentUser(null);
+      return;
+    }
     setReceiptCode(receipt);
     playParentAlertSound();
     try {
@@ -5417,12 +5541,19 @@ useEffect(() => {
       const nowMs = Date.now();
       const notStartedYet = targetAssignment.startTime && nowMs < new Date(targetAssignment.startTime).getTime();
       const expired = targetAssignment.endTime && nowMs > new Date(targetAssignment.endTime).getTime();
-      const notInTarget =
-        (targetAssignment.targetType === 'class' && targetAssignment.classId !== currentUser.classId) ||
-        (targetAssignment.targetType === 'students' && !(targetAssignment.allowedStudentIds || []).includes(currentUser.id));
+      const notInTarget = !eligible(targetAssignment,latestStu)||targetExam?.status==='draft';
       const overMaxAttempts = targetAssignment.maxAttempts > 0 && attemptCount >= targetAssignment.maxAttempts;
 
-      const handleStartWithChecks = () => {
+      const handleStartWithChecks = async () => {
+        if(notInTarget||expired||notStartedYet||overMaxAttempts)return;
+        if(!targetExam){setExamJoinError('Đề chưa tải xong. Hãy thử lại.');return;}
+        if(targetAssignment.passwordRef){
+          try{
+            const result=await staffSession('',{action:'check-exam',examId:targetAssignment.examId,ref:targetAssignment.passwordRef,password:examJoinPasswordInput});
+            if(!result.ok)throw Error('Không xác minh được mật khẩu.');
+          }catch(e){setExamJoinError(e.message);return;}
+        }
+        setExamJoinPasswordInput('');
         setExamJoinError('');
         if (targetAssignment.examPassword && examJoinPasswordInput.trim() !== targetAssignment.examPassword) {
           setExamJoinError('Mật khẩu bài thi không đúng. Vui lòng hỏi lại thầy/cô.');
@@ -5495,7 +5626,7 @@ useEffect(() => {
               </div>
             ) : (
               <div className="space-y-3">
-                {targetAssignment.examPassword && (
+                {(targetAssignment.examPassword||targetAssignment.passwordRef) && (
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Mật khẩu vào phòng thi:</label>
                     <input
@@ -5672,6 +5803,7 @@ useEffect(() => {
     }
 
     if (receiptCode) {
+      const release=assignments.find(a=>a.id===takingAssignment.id);
       const spentSecs = Math.max(1, (takingAssignment.duration || 45) * 60 - timeLeft);
       const spentM = Math.floor(spentSecs / 60);
       const spentS = spentSecs % 60;
@@ -5700,7 +5832,7 @@ useEffect(() => {
             </div>
             <h2 className="text-xl font-bold text-slate-900">Nộp bài thành công!</h2>
             <p className="text-sm text-slate-600">Máy chủ đã ghi nhận đầy đủ bài làm của em.</p>
-            {isReleasedForStudent(takingAssignment, takingAssignment.showScoreMode || 'after_submit') ? (
+            {release&&isReleasedForStudent(release, release.showScoreMode || 'after_submit') ? (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-2xl text-sm text-blue-900 space-y-1">
                 <div className="font-extrabold">Điểm chấm tự động: {eduScoreText(evaluateSubmission(takingAssignment.exam.questions || [], studentAnswers).autoScore)} / {eduScoreText(eduAutoMaxScore(takingAssignment.exam.questions || []))} điểm</div>
                 {eduEssayMaxScore(takingAssignment.exam.questions || []) > 0 ? (
@@ -5740,7 +5872,7 @@ useEffect(() => {
               </div>
             </div>
 
-            {isReleasedForStudent(takingAssignment, takingAssignment.showAnswerMode || 'none') ? (
+            {release&&isReleasedForStudent(release, release.showAnswerMode || 'none') ? (
               <EduReleasedAnswerDetails exam={takingAssignment.exam} answers={studentAnswers} answerImages={studentAnswerImages} evaluateSubmission={evaluateSubmission} />
             ) : takingAssignment.showAnswerMode === 'after_all' ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
@@ -7605,12 +7737,13 @@ useEffect(() => {
                                 </div>
                                 <div>
                                   <div className="font-bold text-slate-900 text-base hover:text-blue-600">{ex.title}</div>
+                                  {ex.status&&<span className="text-xs font-bold text-indigo-700">{ex.status==='published'?'Đã xuất bản':'Bản nháp'}{ex.hasWorkingCopy?' · Có bản sửa':''}</span>}
                                   <div className="text-xs text-slate-500 mt-1">
                                     Môn: {ex.subject} • {ex.questions?.length || 0} câu • {ex.duration} phút • Thang {ex.totalScore} điểm
                                   </div>
                                 </div>
                               </div>
-                              {!examSelectMode && <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                              {!examSelectMode && <div className="flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
                                 <button
                                   type="button"
                                   onClick={() => startTakingExam(ex, true)}
@@ -7630,8 +7763,9 @@ useEffect(() => {
                                   onClick={() => openAssignPageForExam(ex)}
                                   className="px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700"
                                 >
-                                  Giao bài
+                                  {ex.status?'Thiết lập':'Giao bài'}
                                 </button>
+                                {ex.status==='published'&&ex.hasWorkingCopy&&<button className="text-xs font-bold text-blue-700" onClick={()=>openSetup(ex,true)}>Thiết lập bản đang thi</button>}
                               </div>}
                             </div>
                           ))}
@@ -7775,6 +7909,11 @@ useEffect(() => {
           )}
 
           {/* TAB: TẠO / CHỈNH SỬA ĐỀ KIỂM TRA (BƯỚC 1: NHẬP ĐỀ AI LỚN BÊN TRÁI + 3 CHẾ ĐỘ BÊN PHẢI -> BƯỚC 2: CHỈNH SỬA & CHIA ĐIỂM -> LƯU THƯ MỤC) */}
+          {activeTab==='publishing'&&setup&&currentUser.role!=='student'&&setup.workspaceId===selectedWorkspaceId&&
+            <Publishing exam={setup} classes={wsClasses} students={wsStudents} done={published}
+              change={next=>{setPublished(false);setSetup(next)}} save={saveSetup}
+              back={()=>openEditExistingExam({...setup,...setup.settings},true)}
+              close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
             <div className="w-full max-w-none space-y-6">
               {createStep === 'input' ? (
@@ -7794,7 +7933,7 @@ useEffect(() => {
                             : 'Soạn thủ công & Dán ảnh chụp đề thi'}
                         </h2>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Sau khi phân tích xong, hệ thống sẽ mở trang chỉnh sửa chi tiết, chia điểm từng phần và lưu vào kho.
+                          1. Nhập tài liệu → 2. Chỉnh sửa trong Exam Studio → 3. Thiết lập → 4. Xuất bản
                         </p>
                       </div>
                       {questions.length > 0 && (
@@ -7839,7 +7978,7 @@ useEffect(() => {
                             acceptImportedFile(e.dataTransfer.files?.[0]);
                             if (importFileRef.current) importFileRef.current.value = '';
                           }}
-                          className={`border-2 border-dashed rounded-2xl px-5 py-7 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
+                          className={`border-2 border-dashed rounded-2xl w-full min-h-56 px-5 py-10 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
                           role="region"
                           aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
                         >
@@ -7953,171 +8092,6 @@ useEffect(() => {
                         onPaste={handlePrimaryPasteMedia}
                         className="bg-white min-w-0 w-full space-y-4"
                       >
-                        <div>
-                          <h2 className="text-xl font-bold text-slate-800">Tạo đề có hình ảnh</h2>
-                          <p className="text-sm text-slate-500 mt-1">
-                            Nhập tài liệu hoặc ảnh, sau đó đối chiếu và chỉnh sửa trong Exam Studio.
-                          </p>
-                        </div>
-
-                        <div className="grid sm:grid-cols-2 gap-3">
-                          <label>Khối lớp<select className="block border p-2 rounded w-full"
-                            value={PRIMARY_GRADE_LABELS[primaryGradePreset] || primaryGradePreset}
-                            onChange={e=>setPrimaryGradePreset(e.target.value)}>
-                            {GRADE_OPTIONS.map(g=><option key={g}>{g}</option>)}
-                          </select></label>
-                          <label>Môn học<input className="block border p-2 rounded w-full" value={examSubject} onChange={e=>setExamSubject(e.target.value)}/></label>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Trường (tùy chọn)</label>
-                            <input
-                              type="text"
-                              value={primarySchoolName}
-                              onChange={(e) => setPrimarySchoolName(e.target.value)}
-                              placeholder="VD: Tiểu học ..."
-                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Lớp</label>
-                            <input
-                              type="text"
-                              value={primaryClassName}
-                              onChange={(e) => setPrimaryClassName(e.target.value)}
-                              placeholder="VD: 5B"
-                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Thời gian (phút)</label>
-                            <input
-                              type="number"
-                              min={10}
-                              max={90}
-                              value={primaryDurationMin}
-                              onChange={(e) => setPrimaryDurationMin(Number(e.target.value) || 35)}
-                              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-                            />
-                          </div>
-                        </div>
-
-                        {/* Cấu hình Listening & Chế độ hiển thị kết quả cho học sinh */}
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-indigo-50/40 p-3.5 rounded-xl border border-indigo-200/80">
-                          <div className="space-y-2">
-                            <details>
-                            <summary className="cursor-pointer text-xs font-semibold text-indigo-800">{primaryAudioUrl?'Âm thanh chung':'+ Thêm âm thanh'}</summary>
-                            <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
-                              <Volume2 className="w-4 h-4 text-indigo-600" />
-                              Giới hạn số lần nghe (Listening)
-                            </label>
-                            <div className="flex flex-wrap gap-1.5">
-                              {[
-                                { value: 1, label: 'Tối đa 1 lần' },
-                                { value: 2, label: 'Tối đa 2 lần (Mặc định)' },
-                                { value: 3, label: 'Tối đa 3 lần' },
-                                { value: 0, label: 'Không giới hạn' },
-                              ].map((opt) => (
-                                <button
-                                  key={opt.value}
-                                  type="button"
-                                  onClick={() => setPrimaryMaxPlays(opt.value)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                                    Number(primaryMaxPlays) === opt.value
-                                      ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
-                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              ))}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 pt-1">
-                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 cursor-pointer">
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>{primaryAudioName ? `Đã chọn: ${primaryAudioName}` : 'Tải file nghe (.mp3/.wav)'}</span>
-                                <input
-                                  type="file"
-                                  accept=".mp3,.m4a,.wav,.ogg,audio/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    if (e.target.files?.[0]) handlePrimaryAudioUpload(e.target.files[0]);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
-                              <input
-                                type="text"
-                                value={primaryAudioUrl.startsWith('blob:') ? '' : primaryAudioUrl}
-                                onChange={(e) => {
-                                  setPrimaryAudioUrl(e.target.value);
-                                  setPrimaryAudioName('');
-                                }}
-                                placeholder="Hoặc dán link MP3 / Google Drive..."
-                                className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
-                              />
-                              {primaryAudioUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() => { setPrimaryAudioUrl(''); setPrimaryAudioName(''); }}
-                                  className="text-xs font-semibold text-red-600 hover:underline"
-                                >
-                                  Xóa
-                                </button>
-                              )}
-                            </div>
-                            </details>
-                          </div>
-
-                          <div className="space-y-2">
-                            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                              <Eye className="w-4 h-4 text-blue-600" />
-                              Hiển thị sau khi học sinh nộp bài
-                            </label>
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setPrimaryResultViewMode('score_only')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
-                                  primaryResultViewMode === 'score_only'
-                                    ? 'border-slate-800 bg-slate-800 text-white shadow-sm'
-                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                <EyeOff className="w-3.5 h-3.5" /> Chỉ hiện điểm
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setPrimaryResultViewMode('with_answers')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
-                                  primaryResultViewMode === 'with_answers'
-                                    ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
-                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Hiện kèm đáp án đúng
-                              </button>
-                            </div>
-                            <p className="text-[11px] text-slate-500">
-                              Giáo viên có thể mở hoặc khóa lại quyền xem đáp án bất cứ lúc nào ngay cả sau khi học sinh đã nộp bài.
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap gap-4 text-sm text-slate-700">
-                          <span>Exam Studio tự ghép đáp án, kịch bản nghe và lời giải khi mở.</span>
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={primaryKeepExample}
-                              onChange={(e) => setPrimaryKeepExample(e.target.checked)}
-                              className="rounded border-slate-300 text-blue-600"
-                            />
-                            <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
-                          </label>
-                        </div>
-
                         {/* Khu vực tải / kéo thả / dán ảnh (PNG/JPG/WEBP) và file đề (.docx, .pdf, .txt) */}
                         <div
                           onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setPrimaryFileDragActive(true); }}
@@ -8129,7 +8103,7 @@ useEffect(() => {
                             setPrimaryFileDragActive(false);
                             handlePrimaryImportFiles(e.dataTransfer.files);
                           }}
-                          tabIndex={0} className={`w-full min-w-0 rounded-xl border-2 border-dashed px-4 py-8 sm:p-9 transition-colors space-y-4 ${
+                          tabIndex={0} className={`w-full min-w-0 rounded-xl border-2 border-dashed min-h-56 px-4 py-10 sm:p-12 transition-colors space-y-4 ${
                             primaryFileDragActive
                               ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
                               : 'border-slate-300 bg-slate-50/70'
@@ -8224,6 +8198,19 @@ useEffect(() => {
                               ))}
                             </div>
                           )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-4 text-sm text-slate-700">
+                          <span>Exam Studio tự ghép đáp án, kịch bản nghe và lời giải khi mở.</span>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={primaryKeepExample}
+                              onChange={(e) => setPrimaryKeepExample(e.target.checked)}
+                              className="rounded border-slate-300 text-blue-600"
+                            />
+                            <span>Giữ dòng <b>Example</b> mẫu (không tính điểm)</span>
+                          </label>
                         </div>
 
                         <div className="flex flex-wrap gap-2 items-center">
@@ -8783,11 +8770,20 @@ useEffect(() => {
                       >
                         ← Quay lại
                       </button>
+                      <select aria-label="Thư mục lưu đề" className="max-w-full border rounded p-2" value={examFolderId} onChange={e=>setExamFolderId(e.target.value)}>
+                        <option value={DEFAULT_FOLDER_ID}>Đề cá nhân</option>
+                        {myFolders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
+                      </select>
                       <input aria-label="Tên đề" className="min-w-0 flex-1 font-bold" placeholder="Tên đề" value={examTitle} onChange={e => setExamTitle(e.target.value)} />
                     </div>
-                    <button type="button" className="rounded-xl bg-blue-600 px-4 py-2 text-white" onClick={() => setSaveExamModalOpen(true)}>Lưu đề</button>
+                    <button type="button" className="rounded-xl bg-blue-600 px-4 py-2 text-white" disabled={savingContent} onClick={async()=>{
+                      if(!examTitle.trim()||!questions.length)return alert('Hãy nhập tên đề và thêm câu hỏi.');
+                      setSavingContent(true);
+                      try{await handleSaveExam()}catch(e){alert(e.message)}finally{setSavingContent(false)}
+                    }}>Lưu đề</button>
                     <button type="button" className="text-red-600" onClick={() => window.confirm('Hủy và xóa bản nháp này?') && handleDiscardExamBuilder()}>Hủy</button>
                   </div>
+                  <textarea aria-label="Mô tả đề" className="w-full border rounded-xl p-2" placeholder="Mô tả (nếu có)" value={examDescription} onChange={e=>setExamDescription(e.target.value)}/>
                   <div className="space-y-4 min-w-0">
                     <div>
                       <button type="button" onClick={() => setInsertPickerAt(insertPickerAt === 0 ? null : 0)}
@@ -9219,98 +9215,7 @@ useEffect(() => {
                 </div>
               )}
 
-              {/* POPUP LƯU ĐỀ: CHỌN THƯ MỤC, KHỐI LỚP (1-12, ĐẠI HỌC, KHÁC), MÔN HỌC, MÔ TẢ */}
-              {saveExamModalOpen && (
-                <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
-                  <form onSubmit={handleSaveExam} className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <h3 className="text-lg font-extrabold text-slate-900">Lưu đề kiểm tra vào Kho đề</h3>
-                      <button type="button" onClick={() => setSaveExamModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700">
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
 
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Tên đề kiểm tra *</label>
-                      <input
-                        type="text"
-                        required
-                        value={examTitle}
-                        onChange={e => setExamTitle(e.target.value)}
-                        placeholder="Nhập tên đề kiểm tra..."
-                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Thư mục lưu đề</label>
-                      <select
-                        value={examFolderId}
-                        onChange={e => setExamFolderId(e.target.value)}
-                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold bg-amber-50/50 outline-none"
-                      >
-                        <option value={DEFAULT_FOLDER_ID}>📁 Đề cá nhân (Mặc định)</option>
-                        {myFolders.map(f => (
-                          <option key={f.id} value={f.id}>📁 {f.name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Bài thi lớp mấy / Cấp bậc</label>
-                        <select
-                          value={examGrade}
-                          onChange={e => setExamGrade(e.target.value)}
-                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold outline-none"
-                        >
-                          {GRADE_OPTIONS.map(g => (
-                            <option key={g} value={g}>{g}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Môn học *</label>
-                        <input
-                          type="text"
-                          required
-                          value={examSubject}
-                          onChange={e => setExamSubject(e.target.value)}
-                          placeholder="VD: Tiếng Anh, Toán..."
-                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Nội dung mô tả (nếu có)</label>
-                      <textarea
-                        rows={3}
-                        value={examDescription}
-                        onChange={e => setExamDescription(e.target.value)}
-                        placeholder="Ghi chú phạm vi kiến thức, dặn dò cho đề thi..."
-                        className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm outline-none"
-                      />
-                    </div>
-
-                    <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => setSaveExamModalOpen(false)}
-                        className="px-4 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50"
-                      >
-                        Quay lại sửa
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm flex items-center gap-1.5"
-                      >
-                        <Check className="w-4 h-4" /> Lưu
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
 
               {/* MODAL XEM TRƯỚC CHẾ ĐỘ THI NGHIÊM TÚC (HỌC SINH) & CHẤM / GHI ĐÈ ĐIỂM (GIÁO VIÊN) */}
               {primaryPreviewOpen && (() => {
@@ -10805,7 +10710,7 @@ useEffect(() => {
                       const assignSubs = submissions.filter(s => s.assignmentId === a.id);
                       const wsObj = workspaces.find(w => w.id === a.workspaceId);
                       const expectedRoster = a.targetType === 'class' && a.classId !== 'all_students'
-                        ? students.filter(s => s.classId === a.classId)
+                        ? students.filter(s => (a.classIds||[a.classId]).includes(s.classId))
                         : a.targetType === 'students'
                         ? students.filter(s => (a.allowedStudentIds || []).includes(s.id))
                         : [];
@@ -10889,7 +10794,7 @@ useEffect(() => {
 
             // Danh sách học sinh đang làm / chưa nộp thuộc đợt giao này
             const expectedRoster = activeAssignment.targetType === 'class' && activeAssignment.classId !== 'all_students'
-              ? students.filter(s => s.classId === activeAssignment.classId)
+              ? students.filter(s => (activeAssignment.classIds||[activeAssignment.classId]).includes(s.classId))
               : activeAssignment.targetType === 'students'
               ? students.filter(s => (activeAssignment.allowedStudentIds || []).includes(s.id))
               : [];
@@ -10911,7 +10816,7 @@ useEffect(() => {
                   ? students.filter(st => assignSubs.some(sub => sub.studentId === st.id))
                   : activeAssignment.targetType === 'students'
                   ? students.filter(st => (activeAssignment.allowedStudentIds || []).includes(st.id))
-                  : students.filter(st => st.classId === activeAssignment.classId);
+                  : students.filter(st => (activeAssignment.classIds||[activeAssignment.classId]).includes(st.classId));
 
                 const mergedRoster = [...classRoster];
                 assignSubs.forEach(sub => {
@@ -11290,6 +11195,8 @@ useEffect(() => {
                                       <span>Thoát màn hình / Trình duyệt:</span>
                                       <strong className={(sub.tabSwitchCount > 0 || sub.browserExitCount > 0) ? 'text-red-600' : 'text-emerald-600'}>
                                         {sub.tabSwitchCount || 0} / {sub.browserExitCount || 0} lần
+                                        {!!sub.events?.length&&<details><summary>Lịch sử ({sub.events.length})</summary>
+                                          {sub.events.map((ev,i)=><div key={i}>{new Date(ev.at).toLocaleString('vi-VN')} · {ev.reason}</div>)}</details>}
                                       </strong>
                                     </div>
                                   </div>
@@ -11835,20 +11742,20 @@ useEffect(() => {
                   {studentPasswordNotice && <p className="text-sm">{studentPasswordNotice}</p>}
                 </div>
               </details>
-              {assignments.filter(a => a.workspaceId === currentUser.workspaceId && (a.targetType === 'students' ? (a.allowedStudentIds || []).includes(currentUser.id) : a.targetType === 'class' ? a.classId === currentUser.classId : true)).length === 0 ? (
+              {assignments.filter(a=>a.workspaceId===currentUser.workspaceId&&eligible(a,currentUser)).length === 0 ? (
                 <div className="bg-white p-6 rounded-2xl border border-slate-200 text-sm text-slate-500">
                   Hiện chưa có bài kiểm tra nào được giao.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {assignments.filter(a => a.workspaceId === currentUser.workspaceId && (a.targetType === 'students' ? (a.allowedStudentIds || []).includes(currentUser.id) : a.targetType === 'class' ? a.classId === currentUser.classId : true)).map(a => (
+                  {assignments.filter(a=>a.workspaceId===currentUser.workspaceId&&eligible(a,currentUser)).map(a => (
                     <div key={a.id} className="bg-white p-5 rounded-2xl border border-slate-200 flex items-center justify-between">
                       <div>
                         <div className="font-bold text-slate-900">{a.examTitle}</div>
                         <div className="text-xs text-slate-500 mt-1">Môn: {a.subject} • Thời gian: {a.duration} phút</div>
                       </div>
                       <button
-                        onClick={() => startTakingExam(a, false)}
+                        onClick={() => {setExamJoinPasswordInput('');setExamJoinError('');setPendingExamCode(a.id)}}
                         className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl flex items-center gap-1.5"
                       >
                         <Play className="w-4 h-4" /> Làm bài
@@ -12017,7 +11924,7 @@ useEffect(() => {
                           <div>
                             <div className="font-bold text-slate-900">{sub.examTitle}</div>
                             <div className="text-xs text-slate-500">Mã biên nhận: {sub.receiptCode}</div>
-                            {sub.teacherComment && <div className="text-xs text-blue-700 mt-1"><strong>Nhận xét:</strong> {sub.teacherComment}</div>}
+                            {canViewAnswers && sub.teacherComment && <div className="text-xs text-blue-700 mt-1"><strong>Nhận xét:</strong> {sub.teacherComment}</div>}
                           </div>
                           <div className="text-right flex-shrink-0">
                             {canViewScore ? (

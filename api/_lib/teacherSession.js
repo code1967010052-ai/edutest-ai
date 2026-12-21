@@ -13,7 +13,7 @@ function writeCookie(res, value) {
   res.setHeader('Set-Cookie', cookie + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=' + (value ? lifetime : 0));
 }
 
-async function client(req) {
+export async function client(req) {
   const token = /^Bearer ([\w.-]{100,6000})$/.exec(req.headers.authorization || '');
   if (!token || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) throw denied();
   const {auth,db} = firebaseServices();

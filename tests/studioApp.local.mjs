@@ -11,7 +11,7 @@ const user={id:'test',name:'Test',role:'teacher',workspaceIds:['ws']};
 const settings=new Map(),spoken=[];
 let cancellations=0;
 globalThis.localStorage={getItem:key=>key==='edutest_session_user_v1'?JSON.stringify(user):settings.get(key)??null,setItem:(k,v)=>settings.set(k,v),removeItem:k=>settings.delete(k)};
-globalThis.window={location:{search:''},addEventListener(){},removeEventListener(){},confirm:()=>true};
+globalThis.window={location:{search:'',origin:'http://127.0.0.1:4173'},addEventListener(){},removeEventListener(){},confirm:()=>true};
 globalThis.document={documentElement:{style:{}},body:{style:{}}};
 window.navigator={userActivation:{isActive:true}};
 window.speechSynthesis={getVoices:()=>[{name:'Nam Minh',lang:'vi-VN'},{name:'Hoài My',lang:'vi-VN'}],speak:u=>spoken.push(u),cancel:()=>cancellations++};
@@ -20,7 +20,14 @@ let saved,notify,assignment;
 const submitted=[];
 const storage=new Map();
 const ref=(...a)=>a.at(-1);
+let failSubmit=false;
 const firestore={
+  runTransaction:async (db,fn)=>{
+    if(failSubmit)throw Error('offline');
+    await fn({get:async key=>({data:()=>key==='task'?assignment:user,exists:()=>false}),set:(key,data)=>submitted.push(data)});
+  },
+  setDoc:async(id,data)=>{assert.equal(id,'exam');saved=structuredClone(data);notify({docs:[{id,data:()=>saved}]})},
+  writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
   collection:ref,doc:ref,getDoc:async()=>({exists:()=>true,data:()=>({})}),
   onSnapshot:(name,cb)=>{
     if(name==='workspaces')cb({docs:[{id:'ws',data:()=>({name:'Test'})}]});
@@ -105,7 +112,7 @@ try{
   }
   assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,1);
   const audioInputs=()=>tree.root.findAllByType('input').filter(n=>n.props.placeholder?.includes('Dán đường dẫn âm thanh'));
-  assert.equal(audioInputs().length,3);
+  assert.equal(audioInputs().length,4);
   for (let i=0;i<3;i++)act(()=>audioInputs()[i].props.onChange({target:{value:'https://example.invalid/'+i+'.mp3'}}));
   await click('Nối cặp');
   await click('Thêm cặp nối');
@@ -182,7 +189,24 @@ try{
   assert.equal(saved.questions[1].matching.left[0].text,'A whole sentence stays together.');
   assert.equal(saved.workspaceId,'ws');
   assert.equal(saved.questions[0].studioAudio.length,3);
-  await click('Chỉnh sửa câu hỏi & đáp án');
+  assert.equal(saved.status,'draft');
+  assert(text(tree.root).includes('THIẾT LẬP BÀI THI'));
+  const duration=()=>tree.root.findAllByType('input').find(x=>x.props.type==='number'&&x.props.min===1);
+  act(()=>duration().props.onChange({target:{value:'42'}}));
+  await click('Lưu bản nháp');
+  await click('Về kho đề');
+  await click('Thiết lập');
+  assert.equal(duration().props.value,42);
+  await click('Quay lại chỉnh sửa đề');
+  await click('Lưu vào kho đề');
+  await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
+  assert.equal(saved.status,'published');
+  assert.equal(assignment.examId,'exam');
+  assert.equal(assignment.maxAttempts,1);
+  assert.equal(assignment.duration,42);
+  assert.equal(tree.root.findByProps({readOnly:true}).props.value,'http://127.0.0.1:4173/?exam=exam');
+  await click('Chỉnh sửa thiết lập');
+  await click('Quay lại chỉnh sửa đề');
   assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,3);
   assert.deepEqual(tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'}).map(x=>x.props.value),['quả lê','This is my book.']);
   assert.equal(audioInputs()[2].props.value,'https://example.invalid/2.mp3');
@@ -196,6 +220,7 @@ try{
   const mount=async()=>{
     await act(async()=>{tree=create(React.createElement(mod.exports.default));});
     await click('Làm bài');
+    await click('Bắt đầu thi');
     assert(!text(tree.root).includes('Chơi thử thách'));
   };
   const choose=(left,right)=>{
@@ -275,6 +300,50 @@ try{
     await mount();await click('Nộp bài');await click('Nộp ngay');
     assert.equal(text(tree.root).includes('Chơi thử thách'),!pending);
   }
+  act(()=>tree.unmount());
+  const listeners={};
+  document.addEventListener=window.addEventListener=(key,fn)=>listeners[key]=fn;
+  document.removeEventListener=window.removeEventListener=()=>{};
+  const notices=[];
+  globalThis.alert=msg=>notices.push(msg);
+  assignment={...assignment,v3:true,lab:true,monitorMode:'on',maxAttempts:1,plays:2,shuffleOptions:true,showAnswerMode:'none'};
+  submitted.length=0;
+  window.location.search='?exam=task';
+  const enter=async()=>{
+    await act(async()=>{tree=create(React.createElement(mod.exports.default))});
+    await click('Bắt đầu thi');
+  };
+  await enter();
+  act(()=>listeners.blur());
+  document.hidden=true;
+  act(()=>listeners.visibilitychange());
+  document.hidden=false;
+  act(()=>listeners.focus());
+  const player=tree.root.findAllByType('audio')[0];
+  const playback={currentTarget:{pause(){}}};
+  act(()=>player.props.onPlay(playback));
+  assert(text(tree.root).includes('Còn 2/2'));
+  act(()=>player.props.onPlaying(playback));
+  act(()=>player.props.onPlaying(playback));
+  assert(text(tree.root).includes('Còn 1/2'));
+  act(()=>tree.unmount());
+  await enter();
+  assert(text(tree.root).includes('Còn 1/2'));
+  failSubmit=true;
+  await click('Nộp bài');await click('Nộp ngay');
+  assert(notices.some(x=>x.includes('offline')));
+  assert(storage.has('edutest_session_task_student'));
+  failSubmit=false;
+  await click('Nộp bài');await click('Nộp ngay');
+  assert(!storage.has('edutest_session_task_student'),JSON.stringify(notices));
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0].tabSwitchCount,1);
+  assert.equal(submitted[0].events.length,3);
+  assert(text(tree.root).includes('Nộp bài thành công'));
+  act(()=>tree.unmount());
+  await act(async()=>{tree=create(React.createElement(mod.exports.default))});
+  assert(text(tree.root).includes('đã dùng hết'));
+  console.log('PASS V3: link, events, audio resume, reload, failed submission, lab logout, attempt cap');
   assert(!spoken.some(u=>u.text.includes('đến với bài thi')));
   console.log('PASS: Student Exam, reload, submission, release policy, practice and game',saved.questions.map(q=>q.type));
 }finally{if(tree)act(()=>tree.unmount());}

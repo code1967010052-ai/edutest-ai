@@ -78,7 +78,7 @@ export async function projectStudio(source) {
         correctionText:q.correctionText || '', explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
         prefixText:q.prefixText || '', passage:q.passage || '', answer:q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
-        studioAudio:[sectionAudio,taskAudio,audio(q,'Câu'),
+        studioAudio:[audio(doc.examAudio || { }, "Toàn đề"),sectionAudio,taskAudio,audio(q,'Câu'),
           ...(q.pairs||[]).map((p,i)=>p.pairAudio&&audio(p.pairAudio,'Cặp '+(i+1)))].filter(Boolean),
         extraImages:(q.mediaIds || []).slice(1).map(id=>doc.mediaMap[id]?.dataUrl).filter(Boolean),
       });

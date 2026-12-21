@@ -1,0 +1,84 @@
+import {canonical,indices} from './importer/choices.js';
+
+function audioTracks(q){
+  if(q.studioAudio)return q.studioAudio;
+  return /^(data:audio\/)|\.(mp3|wav|m4a|ogg)([?#]|$)|\/api\/listening\/audio/i.test(q.mediaUrl)
+    ? [{id:q.id,url:q.mediaUrl,scope:'Câu',seek:true}] : [];
+}
+
+export function summary(exam) {
+  const qs=exam.questions||[];
+  const urls=new Set(qs.flatMap(q=>audioTracks(q).map(a=>a.url)).filter(Boolean));
+  return {cards:qs.length,parts:qs.reduce((n,q)=>n+(q.matchKey?.length||q.statements?.length||1),0),files:urls.size};
+}
+
+export function settings(exam){
+  return {audience:'everyone',classes:[],students:[],maxAttempts:1,plays:2,score:true,review:false,
+    lab:false,monitor:false,shuffleQuestions:false,shuffleOptions:false,classLabel:'',
+    ...exam.settings,title:exam.title,grade:exam.grade,subject:exam.subject,duration:exam.duration};
+}
+
+export function eligible(a,user){
+  if(!user || user.banned || user.archived)return false;
+  if(a.targetType==='everyone')return true;
+  if(user.workspaceId!==a.workspaceId)return false;
+  if(a.targetType==='students')return !!a.allowedStudentIds?.includes(user.id);
+  if(a.targetType==='class')return (a.classIds||[a.classId]).includes(user.classId);
+  return !a.v3;
+}
+
+export function assignmentFor(exam,classes,students){
+  const c=exam.settings;
+  const ids=c.audience==='class'?classes.filter(x=>c.classes.includes(x.id)):[];
+  const roster=students.filter(x=>!x.archived&&(c.audience==='students'?c.students.includes(x.id):ids.some(y=>y.id===x.classId))).map(x=>x.id);
+  if(!exam.questions.length||!c.title.trim()||!c.subject.trim()||!c.grade||
+    !Number.isSafeInteger(c.duration)||c.duration<1||![c.maxAttempts,c.plays].every(n=>Number.isSafeInteger(n)&&n>=0))
+    throw Error('Kiểm tra tên, môn, khối, thời gian và giới hạn số lượt.');
+  if(c.audience==='class'&&!ids.length||c.audience==='students'&&!roster.length)throw Error('Hãy chọn lớp hoặc học sinh được giao.');
+  return {v3:true,examId:exam.id,shareCode:exam.id,examTitle:c.title,workspaceId:exam.workspaceId,
+    subject:c.subject,grade:c.grade,duration:c.duration,totalScore:exam.totalScore,
+    targetType:c.audience,classId:ids[0]?.id||(c.audience==='students'?'selected_students':'all_students'),
+    classIds:ids.map(x=>x.id),className:ids.map(x=>x.name).join(', ')||(c.audience==='students'?'Học sinh đã chọn':'Tất cả'),
+    allowedStudentIds:c.audience==='students'?roster:[],assignedStudentIds:roster,
+    maxAttempts:c.maxAttempts,plays:c.plays,lab:c.lab,monitorMode:c.monitor?'on':'none',
+    shuffleQuestions:c.shuffleQuestions,shuffleOptions:c.shuffleOptions,passwordRef:c.passwordRef||'',
+    showScoreMode:c.score?'after_submit':'none',showAnswerMode:c.review?'after_submit':'none'};
+}
+
+export function prepareAttempt(questions,a,seed){
+  let state=seed;
+  function shuffle(items){
+    for(let i=items.length-1;i>0;--i){
+      state=(Math.imul(1664525,state)+1013904223)>>>0;
+      const j=Math.floor(state/4294967296*(i+1));
+      [items[i],items[j]]=[items[j],items[i]];
+    }
+    return items;
+  }
+  const result=questions.map(q=>{
+    const item={...q};
+    const tracks=audioTracks(q);
+    if(tracks.length)item.studioAudio=tracks.map(t=>({...t,maxPlays:a.plays,countKey:'file:'+t.url}));
+    if(a.shuffleOptions&&q.type==='mcq'&&!q.isExample&&!q.fixedOrder&&q.options?.length){
+      const order=shuffle(q.options.map((_,i)=>i));
+      item.optionOrder=order;
+      item.options=order.map(i=>q.options[i]);
+      if(q.optionImages?.length)item.optionImages=order.map(i=>q.optionImages[i]||'');
+      item.answer=canonical(indices(q.answer).map(i=>order.indexOf(i)));
+    }
+    return item;
+  });
+  if(a.shuffleQuestions){
+    for(let i=0;i<result.length;){
+      const first=result[i];
+      let end=i+1;
+      while(end<result.length&&result[end].groupId===first.groupId&&result[end].sectionId===first.sectionId)end++;
+      const group=result.slice(i,end);
+      if(!group.some(q=>q.fixedOrder||q.isExample||q.dependsOn||q.passage||q.groupStem||q.matching||q.mediaUrl||
+        q.studioAudio?.some(t=>t.scope!=='Toàn đề')||/listen|nghe/i.test(q.groupTitle||'')))
+        result.splice(i,group.length,...shuffle(group));
+      i=end;
+    }
+  }
+  return result;
+}
