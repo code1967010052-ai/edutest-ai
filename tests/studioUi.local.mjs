@@ -120,6 +120,49 @@ export async function checkUi(pdf){
       assert.equal(scrolled.closest('[data-part]').dataset.part,first.questions[0].pairs[0].id);
     }
   }
+  const originalReader=globalThis.FileReader;
+  globalThis.FileReader=window.FileReader;
+  for(const type of ['single_choice','image_choice']){
+    const initial=fromQuestions([{id:'options',type:'mcq',prompt:'Choose',options:['','','',''],answer:'3',points:1}],
+      {title:'Images',subject:'English',grade:'Lớp 2',duration:30});
+    initial.sections[0].tasks[0].questions[0].type=type;
+    initial.mediaMap=pdf.mediaMap;
+    await act(async()=>root.render(h(Editor,{initial:numbered(initial),key:type})));
+    const opts=()=>doc.sections[0].tasks[0].questions[0].options;
+    for(const [i,label] of [...'ABCD'].entries()){
+      const group=query('[aria-label="Ảnh phương án '+label+'"]');
+      const action=name=>Array.from(group.querySelectorAll('button')).find(b=>b.textContent===name);
+      assert(action('+ Tải ảnh lên'));
+      await click(action('+ Ảnh tài liệu'));
+      const thumbs=group.querySelectorAll('dialog[open] button[aria-pressed]');
+      assert.equal(thumbs.length,26);
+      const url=thumbs[i].querySelector('img').src;
+      await click(thumbs[i]);
+      assert.equal(doc.mediaMap[opts()[i].mediaId].dataUrl,url);
+      await click(action('Phóng to'));
+      assert.equal(group.querySelector('dialog[open] img').src,url);
+      await click(action('Đóng'));
+    }
+    validateStudio(await projectStudio(doc));
+    const ids=opts().map(o=>o.mediaId);
+    const d=query('[aria-label="Ảnh phương án D"]');
+    const input=d.querySelector('input[type=file]');
+    let opened=false;
+    input.addEventListener('click',()=>{opened=true});
+    await click(Array.from(d.querySelectorAll('button')).find(b=>b.textContent==='+ Tải ảnh lên'));
+    assert(opened);
+    const png=new window.File([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')],'pixel.png',{type:'image/png'});
+    Object.defineProperty(input,'files',{value:[png]});
+    await act(async()=>{
+      input.dispatchEvent(new window.Event('change',{bubbles:true}));
+      await new Promise(resolve=>setTimeout(resolve,50));
+    });
+    assert.equal(doc.mediaMap[opts()[3].mediaId].name,'pixel.png');
+    await click(Array.from(d.querySelectorAll('button')).find(b=>b.textContent==='Xóa ảnh'));
+    assert.deepEqual(opts().map(o=>o.mediaId),[...ids.slice(0,3),'']);
+    console.log('PASS DOM',type,'A–D library, zoom, image-only validation, upload and removal');
+  }
+  globalThis.FileReader=originalReader;
   act(()=>root.unmount());
   window.close();
   console.log('PASS DOM: PDF True/False, zoom, Escape, passage, navigation, reorder, both import modes');

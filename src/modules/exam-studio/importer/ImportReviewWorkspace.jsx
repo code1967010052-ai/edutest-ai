@@ -37,6 +37,55 @@ function SharedPassage({task,patch}){
     <button type="button" className="text-xs text-blue-700" onClick={()=>setEditing(true)}>+ Thêm đoạn đọc chung</button>;
 }
 
+// Older drafts may lack option IDs. Never apply an option edit to the question image.
+function withOptionImage(options,target,mediaId){
+  return options.map((o,i)=>(target.id ? o.id===target.id : i===target.index)
+    ? {...o,mediaId} : o);
+}
+
+function OptionImage({label,src,media,select,upload}) {
+  const file=useRef(null);
+  const dialog=useRef(null);
+  const [mode,setMode]=useState('');
+  const open=next=>{
+    setMode(next);
+    dialog.current.showModal();
+  };
+  const images=mode==='library'?media.filter(m=>m.dataUrl && m.source!=='upload'):[];
+  const action='rounded-lg border border-blue-200 bg-white px-2 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50';
+  return <div role="group" aria-label={'Ảnh phương án '+label} className="space-y-1">
+    {src&&<button type="button" className="w-full cursor-zoom-in rounded-lg border bg-white" aria-label={'Phóng to ảnh '+label} onClick={()=>open('zoom')}>
+      <img src={src} alt={'Phương án '+label} className="w-full h-24 object-contain"/>
+      <span className="text-xs text-blue-700">Phóng to</span>
+    </button>}
+    <div className="flex flex-wrap gap-1 items-center">
+      {src&&<span className="text-xs font-semibold">Đổi ảnh</span>}
+      <button type="button" className={action} onClick={()=>open('library')}>+ Ảnh tài liệu</button>
+      <button type="button" className={action} onClick={()=>file.current.click()}>+ Tải ảnh lên</button>
+      <input ref={file} type="file" accept="image/png,image/jpeg,image/webp" hidden
+        onChange={e=>{upload(e.target.files?.[0]);e.target.value='';}}/>
+      {src&&<button type="button" className="text-xs font-semibold text-red-700 p-1" onClick={()=>select('')}>Xóa ảnh</button>}
+    </div>
+    <dialog ref={dialog} aria-label={'Ảnh cho phương án '+label}
+      className="m-auto w-[92vw] max-w-3xl rounded-2xl p-4 backdrop:bg-slate-950/70"
+      onClose={()=>setMode('')} onClick={e=>{if(e.target===e.currentTarget)dialog.current.close();}}>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <strong>{mode==='library'?'Ảnh tài liệu':'Xem ảnh'} · Phương án {label}</strong>
+        <button type="button" className={action} onClick={()=>dialog.current.close()}>Đóng</button>
+      </div>
+      {mode==='zoom'&&<img src={src} alt={'Phương án '+label} className="w-full max-h-[75dvh] object-contain"/>}
+      {mode==='library'&&(images.length?<div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[70dvh] overflow-auto">
+        {images.map((m,i)=><button type="button" key={m.id} aria-pressed={m.dataUrl===src}
+          className="min-w-0 rounded-lg border p-1 hover:border-blue-600 aria-pressed:border-blue-600"
+          onClick={()=>{select(m.id);dialog.current.close();}}>
+          <img src={m.dataUrl} loading="lazy" alt={'Ảnh '+(i+1)} className="w-full h-24 object-contain"/>
+          <span className="block truncate text-xs">{m.name||'Ảnh '+(i+1)}</span>
+        </button>)}
+      </div>:<p>Chưa có ảnh trích xuất từ Word/PDF. Hãy dùng “+ Tải ảnh lên” để chọn ảnh trên máy.</p>)}
+    </dialog>
+  </div>;
+}
+
 export default function ImportReviewWorkspace({
   draft,
   importDoc: source, folders=[], upload, loadSource, importNotice,
@@ -87,7 +136,7 @@ export default function ImportReviewWorkspace({
   const audio=(node,scope)=><AudioPanel node={scope==='Task' ? {maxPlays:importDoc.maxPlays,...node} : node} scope={scope} patch={patch(node.id)} upload={upload} onBusy={n=>setUploads(v=>v+n)}/>;
   const insert=(kind,parent,index,node)=>onChangeDoc(doc=>insertAt(doc,kind,parent,index,node));
 
-  const attachImage = (questionId,file,optionId) => {
+  const attachImage = (questionId,file,option) => {
     if(!file || !/^image\/(png|jpeg|webp)$/i.test(file.type))return;
     const reader=new FileReader();
     reader.onerror=()=>setError('Không đọc được ảnh.');
@@ -98,8 +147,8 @@ export default function ImportReviewWorkspace({
         if(!doc)return doc;
         const q=doc.sections.flatMap(s=>s.tasks.flatMap(t=>t.questions)).find(x=>x.id===questionId);
         if(!q)return doc;
-        const changes=optionId
-          ? {options:q.options.map(o=>o.id===optionId ? {...o,mediaId:id} : o)}
+        const changes=option
+          ? {options:withOptionImage(q.options,option,id)}
           : {mediaIds:[id,...(q.mediaIds || []).slice(1)]};
         return {...updateNode(doc,questionId,changes),mediaMap:{...doc.mediaMap,[id]:asset}};
       });
@@ -203,6 +252,7 @@ export default function ImportReviewWorkspace({
                 { id: 'opt_0', label: 'A', text: '', mediaId: '' },
                 { id: 'opt_1', label: 'B', text: '', mediaId: '' },
                 { id: 'opt_2', label: 'C', text: '', mediaId: '' },
+                { id: 'opt_3', label: 'D', text: '', mediaId: '' },
               ]
             : [],
         pair: defType === 'matching_pair' ? { leftText: '', rightOptions: [], leftMediaId: '', rightMediaId: '' } : null,
@@ -734,6 +784,7 @@ export default function ImportReviewWorkspace({
                                                       { id: 'opt_0', label: 'A', text: '', mediaId: '' },
                                                       { id: 'opt_1', label: 'B', text: '', mediaId: '' },
                                                       { id: 'opt_2', label: 'C', text: '', mediaId: '' },
+                                                      { id: 'opt_3', label: 'D', text: '', mediaId: '' },
                                                     ]
                                                   : cur.options,
                                             }));
@@ -863,9 +914,10 @@ export default function ImportReviewWorkspace({
 
                                     {/* Dạng chọn hình / trắc nghiệm: options A/B/C/D + cắt ảnh riêng từng phương án */}
                                     {(q.type === 'single_choice' || q.type === 'image_choice') && (
-                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                         {(q.options || []).map((opt, oIdx) => {
                                           const optImg = opt.mediaId ? importDoc.mediaMap?.[opt.mediaId]?.dataUrl : '';
+                                          const target={id:opt.id,index:oIdx};
                                           return (
                                             <div key={opt.id || oIdx} className="border border-slate-200 rounded-lg p-1.5 space-y-1 bg-slate-50/50">
                                               <OrderTools kind="options" parent={q.id} items={q.options} index={oIdx} change={onChangeDoc}/>
@@ -897,13 +949,9 @@ export default function ImportReviewWorkspace({
                                                   className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] border border-slate-200 rounded bg-white"
                                                 />
                                               </div>
-                                              <label className="cursor-pointer text-[11px] text-blue-700">+ Ảnh phương án
-                                                <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
-                                                  onChange={e=>{attachImage(q.id,e.target.files[0],opt.id);e.target.value='';}}/>
-                                              </label>
-                                              {optImg && <button type="button" className="text-xs ml-2"
-                                                onClick={()=>patch(q.id)({options:q.options.map(o=>o.id===opt.id?{...o,mediaId:''}:o)})}>Gỡ</button>}
-                                              {optImg && <img src={optImg} alt={opt.label} className="h-12 w-full object-contain bg-white rounded border" />}
+                                              <OptionImage label={opt.label} src={optImg} media={mediaList}
+                                                upload={file=>attachImage(q.id,file,target)}
+                                                select={mediaId=>patch(q.id)({options:withOptionImage(q.options,target,mediaId)})}/>
                                               {activePage?.previewUrl && (
                                                 <button
                                                   type="button"
