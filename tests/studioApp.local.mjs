@@ -122,7 +122,8 @@ try{
   fill('Vế trái 2','Two');
   fill('Vế phải 2','Hai');
   const addBuilder=async(type,answer)=>{
-    await click('Thêm câu');
+    const addBtn=tree.root.findAllByType('button').filter(b=>b.children.join('').includes('Thêm câu')).at(-1);
+    await act(async()=>{await addBtn.props.onClick();});
     const sel=tree.root.findAllByType('select').filter(s=>s.findAllByProps({value:'single_choice'}).length).at(-1);
     act(()=>sel.props.onChange({target:{value:type}}));
     act(()=>tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'}).at(-1).props.onChange({target:{value:answer}}));

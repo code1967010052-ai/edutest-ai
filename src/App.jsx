@@ -43,6 +43,7 @@ import { summarizeImportDocument } from './modules/exam-studio/importer/primaryT
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
 import { useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
 import ImportReviewWorkspace from './modules/exam-studio/importer/ImportReviewWorkspace';
+import { sanitizeFormattedHtml } from './modules/exam-studio/importer/richText.js';
 
 // V17.1: Hiển thị công thức toán từ nội dung AI ($...$, \\(...\\), \\[...\\]).
 // MathJax chỉ dùng ở các khu vực xem đề; không thay đổi chuỗi đáp án lưu trong Firebase.
@@ -94,7 +95,7 @@ function EduMathText({ content = '', className = '', allowHtml = false }) {
     };
   }, [source]);
   return allowHtml
-    ? <div ref={elementRef} className={`edutest-math-text ${className}`} dangerouslySetInnerHTML={{ __html: source }} />
+    ? <div ref={elementRef} className={`edutest-math-text ${className}`} dangerouslySetInnerHTML={{ __html: sanitizeFormattedHtml(source) }} />
     : <div ref={elementRef} className={`edutest-math-text ${className}`}>{source}</div>;
 }
 
@@ -5771,7 +5772,7 @@ useEffect(() => {
                     {(eduVisibleExplanation(q.explanation) || q.explanationImageUrl) && (
                       <div className="mt-3 p-3 rounded-lg border border-violet-200 bg-violet-50">
                         <strong className="text-xs text-violet-800">Lời giải / Giải thích</strong>
-                        {eduVisibleExplanation(q.explanation) && <EduMathText content={eduVisibleExplanation(q.explanation)} className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
+                        {eduVisibleExplanation(q.explanation) && <EduMathText content={eduVisibleExplanation(q.explanation)} allowHtml className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
                         {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-w-full h-auto object-contain rounded-lg mt-2" />}
                       </div>
                     )}
@@ -6459,6 +6460,33 @@ useEffect(() => {
 
       {/* MAIN VIEWPORT */}
       <div className="flex-1 flex flex-col min-w-0 relative z-10">
+        {activeTab === 'create_exam' && primaryImportReviewOpen && primaryImportDoc ? (
+          <ImportReviewWorkspace
+            embedded
+            onToggleMobileSidebar={() => setSidebarOpen(true)}
+            importDoc={primaryImportDoc}
+            draft={reviewDraft}
+            onChangeDoc={reviewDraft.change}
+            folders={myFolders}
+            importNotice={importReviewNotice}
+            loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.(pdf|docx)$/i.test(uploadedFile?.name || '') ? async () => {
+              const raw=/\.pdf$/i.test(uploadedFile.name)
+                ? await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5})
+                : await extractDocxDocument(uploadedFile);
+              setPrimaryExtractedRaw(raw);
+              reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:raw.sourceType,mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
+            } : null}
+            upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
+            onPreview={previewStudio}
+            onPublish={publishStudio}
+            onClose={() => setPrimaryImportReviewOpen(false)}
+            onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
+            geminiEnhancing={primaryGeminiEnhancing}
+            geminiError={primaryGeminiError}
+            defaultPoints={Number(primaryPointsPerQuestion) || 0.25}
+          />
+        ) : (
+        <>
         {/* TOP HEADER BAR */}
         <header className="sticky top-0 z-20 bg-[#F4F8FF]/85 backdrop-blur-md border-b border-[#DCE7FA]/80 px-4 sm:px-5 lg:px-9 py-3">
           <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,auto)_minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 md:gap-x-4 gap-y-2.5">
@@ -7888,7 +7916,7 @@ useEffect(() => {
                             ))}
                           </div>
                         )}
-                        {eduVisibleExplanation(q.explanation) && <div className="rounded-lg bg-violet-50 border border-violet-200 p-2.5"><strong className="text-xs text-violet-800">Lời giải:</strong><EduMathText content={eduVisibleExplanation(q.explanation)} className="text-xs whitespace-pre-wrap mt-1" /></div>}
+                        {eduVisibleExplanation(q.explanation) && <div className="rounded-lg bg-violet-50 border border-violet-200 p-2.5"><strong className="text-xs text-violet-800">Lời giải:</strong><EduMathText content={eduVisibleExplanation(q.explanation)} allowHtml className="text-xs whitespace-pre-wrap mt-1" /></div>}
                         {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Ảnh lời giải gốc" className="max-h-48 rounded-lg border border-violet-200" />}
                         {q.type === 'error_correction' && (
                           <div className="text-xs text-emerald-700 font-bold pl-3">
@@ -8866,34 +8894,6 @@ useEffect(() => {
                               <button
                                 type="button"
                                 onClick={() => applyUnderlineSelection(idx)}
-                                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 rounded-lg text-xs font-bold flex items-center gap-1"
-                              >
-                                <Underline className="w-3.5 h-3.5" /> Gạch chân
-                              </button>
-
-                              {(q.prompt || '').includes('<u>') && (
-                                <button
-                                  type="button"
-                                  onClick={() => clearUnderlineInPrompt(idx)}
-                                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-xs"
-                                >
-                                  Bỏ gạch chân
-                                </button>
-                              )}
-
-                              <button
-                                type="button"
-                                onClick={() => setQuestions(questions.filter((_, i) => i !== idx))}
-                                className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg"
-                                title="Xóa câu này"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="rounded-xl border border-dashed border-blue-200 p-2.5 bg-blue-50/40 space-y-2 text-xs">
-                            {!q.groupId ? (
                               <button type="button" onClick={() => createQuestionGroup(idx)} className="text-blue-700 font-bold hover:underline">+ Biến câu này thành nhóm nhiều ý (Câu I, II...)</button>
                             ) : (
                               <>
@@ -10089,30 +10089,6 @@ useEffect(() => {
                   </div>
                 );
               })()}
-
-              {/* IMPORT REVIEW 2 CỘT (ĐỀ GỐC THEO TRANG <-> CẤU TRÚC CÂU HỎI ĐÃ NHẬN DIỆN) */}
-              {primaryImportReviewOpen && primaryImportDoc && (
-                <ImportReviewWorkspace
-                  importDoc={primaryImportDoc}
-                  draft={reviewDraft}
-                  onChangeDoc={reviewDraft.change}
-                  folders={myFolders}
-                  importNotice={importReviewNotice}
-                  loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.pdf$/i.test(uploadedFile?.name || '') ? async () => {
-                    const raw=await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5});
-                    setPrimaryExtractedRaw(raw);
-                    reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:'pdf',mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
-                  } : null}
-                  upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
-                  onPreview={previewStudio}
-                  onPublish={publishStudio}
-                  onClose={() => setPrimaryImportReviewOpen(false)}
-                  onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
-                  geminiEnhancing={primaryGeminiEnhancing}
-                  geminiError={primaryGeminiError}
-                  defaultPoints={Number(primaryPointsPerQuestion) || 0.25}
-                />
-              )}
             </div>
           )}
 
@@ -12038,6 +12014,8 @@ useEffect(() => {
             </div>
           )}
         </main>
+        </>
+        )}
       </div>
     </div>
   );

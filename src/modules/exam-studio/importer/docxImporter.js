@@ -107,6 +107,287 @@ function parseDocxRels(xmlText) {
   return map;
 }
 
+function localTag(node) {
+  return (node?.localName || node?.nodeName || '').replace(/^.*:/, '');
+}
+
+function getAttr(node, ...names) {
+  if (!node || typeof node.getAttribute !== 'function') return '';
+  for (const name of names) {
+    const val = node.getAttribute(name);
+    if (val != null && val !== '') return val;
+  }
+  return '';
+}
+
+function isEnabledProp(propNode) {
+  if (!propNode) return false;
+  const val = getAttr(propNode, 'w:val', 'val').toLowerCase();
+  return val !== '0' && val !== 'false' && val !== 'none';
+}
+
+function findDirectChild(node, name) {
+  for (const child of node?.childNodes || []) {
+    if (child.nodeType === 1 && localTag(child) === name) return child;
+  }
+  return null;
+}
+
+// Trích xuất cấu trúc hiển thị trung thực của một đoạn <w:p> (căn lề, định dạng chữ, ảnh đúng vị trí & tỷ lệ, ngắt trang)
+function extractVisualParagraph(pNode, rIdToMediaId) {
+  const pPr = findDirectChild(pNode, 'pPr');
+  const jcNode = pPr ? findDirectChild(pPr, 'jc') : null;
+  const rawAlign = getAttr(jcNode, 'w:val', 'val').toLowerCase();
+  const align = rawAlign === 'center' ? 'center' : rawAlign === 'right' ? 'right' : rawAlign === 'both' ? 'justify' : 'left';
+  const pageBreakBefore = Boolean(pPr && findDirectChild(pPr, 'pageBreakBefore'));
+  const hasSectPr = Boolean(pPr && findDirectChild(pPr, 'sectPr'));
+
+  const runs = [];
+  let hasExplicitBreak = false;
+  let maxImgH = 0;
+
+  const walkRun = (runNode) => {
+    const rPr = findDirectChild(runNode, 'rPr');
+    const bold = isEnabledProp(rPr && findDirectChild(rPr, 'b'));
+    const italic = isEnabledProp(rPr && findDirectChild(rPr, 'i'));
+    const underline = isEnabledProp(rPr && findDirectChild(rPr, 'u'));
+    const szNode = rPr && findDirectChild(rPr, 'sz');
+    const halfPts = Number(getAttr(szNode, 'w:val', 'val'));
+    const fontSizePt = Number.isFinite(halfPts) && halfPts > 0 ? Math.max(8, Math.min(28, halfPts / 2)) : null;
+
+    const visit = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const tag = localTag(node);
+      if (tag === 't') {
+        const text = node.textContent || '';
+        if (text) runs.push({ kind: 'text', text, bold, italic, underline, fontSizePt });
+        return;
+      }
+      if (tag === 'tab') {
+        runs.push({ kind: 'tab' });
+        return;
+      }
+      if (tag === 'lastRenderedPageBreak') {
+        runs.push({ kind: 'pageBreak' });
+        hasExplicitBreak = true;
+        return;
+      }
+      if (tag === 'br' || tag === 'cr') {
+        const brType = getAttr(node, 'w:type', 'type').toLowerCase();
+        if (brType === 'page') {
+          runs.push({ kind: 'pageBreak' });
+          hasExplicitBreak = true;
+        } else {
+          runs.push({ kind: 'br' });
+        }
+        return;
+      }
+      if (tag === 'drawing' || tag === 'pict') {
+        let widthPx = 0;
+        let heightPx = 0;
+        const ext = node.getElementsByTagNameNS?.('*', 'extent')?.[0];
+        if (ext) {
+          const cx = Number(getAttr(ext, 'cx'));
+          const cy = Number(getAttr(ext, 'cy'));
+          if (cx > 0) widthPx = Math.round(cx / 9525);
+          if (cy > 0) heightPx = Math.round(cy / 9525);
+        }
+        const blips = [...(node.getElementsByTagNameNS?.('*', 'blip') || [])];
+        const imgDatas = [...(node.getElementsByTagNameNS?.('*', 'imagedata') || [])];
+        for (const b of blips) {
+          const rId = getAttr(b, 'r:embed', 'embed', 'r:link');
+          if (rId && rIdToMediaId.has(rId)) {
+            const mediaId = rIdToMediaId.get(rId);
+            runs.push({ kind: 'image', mediaId, widthPx, heightPx });
+            maxImgH = Math.max(maxImgH, heightPx || 90);
+          }
+        }
+        for (const im of imgDatas) {
+          const rId = getAttr(im, 'r:id', 'id');
+          if (rId && rIdToMediaId.has(rId)) {
+            const mediaId = rIdToMediaId.get(rId);
+            runs.push({ kind: 'image', mediaId, widthPx, heightPx });
+            maxImgH = Math.max(maxImgH, heightPx || 90);
+          }
+        }
+        return;
+      }
+      for (const ch of node.childNodes || []) visit(ch);
+    };
+
+    for (const ch of runNode.childNodes || []) {
+      if (ch.nodeType === 1 && localTag(ch) !== 'rPr') visit(ch);
+    }
+  };
+
+  for (const child of pNode.childNodes || []) {
+    if (child.nodeType !== 1) continue;
+    const tag = localTag(child);
+    if (tag === 'r') {
+      walkRun(child);
+    } else if (tag === 'hyperlink' || tag === 'ins' || tag === 'smartTag' || tag === 'sdt') {
+      for (const sub of child.getElementsByTagNameNS?.('*', 'r') || []) walkRun(sub);
+    }
+  }
+
+  return {
+    kind: 'paragraph',
+    align,
+    pageBreakBefore,
+    hasSectPr,
+    hasExplicitBreak,
+    maxImgH,
+    runs,
+  };
+}
+
+function extractVisualTable(tblNode, rIdToMediaId) {
+  const tblPr = findDirectChild(tblNode, 'tblPr');
+  const bordersNode = tblPr ? findDirectChild(tblPr, 'tblBorders') : null;
+  let hasBorders = true;
+  if (bordersNode) {
+    const insideH = findDirectChild(bordersNode, 'insideH');
+    const topB = findDirectChild(bordersNode, 'top');
+    if (
+      getAttr(insideH, 'w:val', 'val') === 'none' &&
+      getAttr(topB, 'w:val', 'val') === 'none'
+    ) {
+      hasBorders = false;
+    }
+  }
+
+  const rows = [];
+  let hasExplicitBreak = false;
+  for (const tr of tblNode.childNodes || []) {
+    if (tr.nodeType !== 1 || localTag(tr) !== 'tr') continue;
+    const cells = [];
+    for (const tc of tr.childNodes || []) {
+      if (tc.nodeType !== 1 || localTag(tc) !== 'tc') continue;
+      const tcPr = findDirectChild(tc, 'tcPr');
+      const spanNode = tcPr ? findDirectChild(tcPr, 'gridSpan') : null;
+      const colspan = Math.max(1, Number(getAttr(spanNode, 'w:val', 'val')) || 1);
+      const vMergeNode = tcPr ? findDirectChild(tcPr, 'vMerge') : null;
+      const vMergeVal = vMergeNode ? (getAttr(vMergeNode, 'w:val', 'val') || 'continue') : '';
+      const paragraphs = [];
+      for (const pChild of tc.childNodes || []) {
+        if (pChild.nodeType === 1 && localTag(pChild) === 'p') {
+          const vp = extractVisualParagraph(pChild, rIdToMediaId);
+          if (vp.hasExplicitBreak) hasExplicitBreak = true;
+          if (vp.runs.length > 0) paragraphs.push(vp);
+        }
+      }
+      cells.push({ colspan, vMerge: vMergeVal, paragraphs });
+    }
+    if (cells.length > 0) rows.push(cells);
+  }
+  return { kind: 'table', hasBorders, hasExplicitBreak, rows };
+}
+
+function estimateBlockHeightPx(block) {
+  if (!block) return 18;
+  if (block.kind === 'paragraph') {
+    const textLen = block.runs.reduce((n, r) => n + (r.kind === 'text' ? r.text.length : 0), 0);
+    const brCount = block.runs.filter((r) => r.kind === 'br').length;
+    const textLines = Math.max(1, Math.ceil(textLen / 76) + brCount);
+    return Math.max(20, textLines * 20, (block.maxImgH || 0) + 12);
+  }
+  if (block.kind === 'table') {
+    return block.rows.reduce((sum, row) => {
+      const rowH = row.reduce((mx, cell) => {
+        const ch = cell.paragraphs.reduce((ps, p) => ps + estimateBlockHeightPx(p), 0);
+        return Math.max(mx, ch || 26);
+      }, 28);
+      return sum + rowH + 8;
+    }, 12);
+  }
+  return 20;
+}
+
+// Chia khối DOCX thành từng trang A4 (ưu tiên ngắt trang thật trong Word, dự phòng chia theo chiều cao A4)
+function paginateDocxBlocks(visualBlocks) {
+  const MAX_A4_PX = 940;
+  const pages = [];
+  let curBlocks = [];
+  let curHeight = 0;
+
+  const flush = () => {
+    if (curBlocks.length > 0) {
+      pages.push({ pageNumber: pages.length + 1, docxBlocks: curBlocks });
+      curBlocks = [];
+      curHeight = 0;
+    }
+  };
+
+  for (const blk of visualBlocks) {
+    if (blk.kind === 'paragraph') {
+      if (blk.pageBreakBefore) flush();
+      if (blk.hasExplicitBreak) {
+        let segRuns = [];
+        for (const r of blk.runs) {
+          if (r.kind === 'pageBreak') {
+            if (segRuns.length) curBlocks.push({ ...blk, runs: segRuns });
+            segRuns = [];
+            flush();
+          } else {
+            segRuns.push(r);
+          }
+        }
+        if (segRuns.length) {
+          const part = { ...blk, runs: segRuns };
+          const h = estimateBlockHeightPx(part);
+          if (curBlocks.length > 0 && curHeight + h > MAX_A4_PX) flush();
+          curBlocks.push(part);
+          curHeight += h;
+        }
+        if (blk.hasSectPr) flush();
+        continue;
+      }
+      if (blk.runs.length === 0) {
+        curHeight += 10;
+        continue;
+      }
+      const h = estimateBlockHeightPx(blk);
+      if (curBlocks.length > 0 && curHeight + h > MAX_A4_PX) flush();
+      curBlocks.push(blk);
+      curHeight += h;
+      if (blk.hasSectPr) flush();
+    } else if (blk.kind === 'table') {
+      // Nếu bảng dài hơn 1 trang, tách theo từng hàng <tr> để không bao giờ bị cắt ngang ô
+      let rowBuf = [];
+      let rowBufH = 0;
+      for (const row of blk.rows) {
+        const rowBreak = row.some((c) => c.paragraphs.some((p) => p.hasExplicitBreak));
+        const rowH = estimateBlockHeightPx({ kind: 'table', rows: [row] });
+        if (curBlocks.length > 0 && rowBuf.length === 0 && curHeight + rowH > MAX_A4_PX) {
+          flush();
+        } else if (rowBuf.length > 0 && curHeight + rowBufH + rowH > MAX_A4_PX) {
+          curBlocks.push({ ...blk, rows: rowBuf });
+          rowBuf = [];
+          rowBufH = 0;
+          flush();
+        }
+        rowBuf.push(row);
+        rowBufH += rowH;
+        if (rowBreak) {
+          curBlocks.push({ ...blk, rows: rowBuf });
+          rowBuf = [];
+          rowBufH = 0;
+          flush();
+        }
+      }
+      if (rowBuf.length > 0) {
+        curBlocks.push({ ...blk, rows: rowBuf });
+        curHeight += rowBufH;
+      }
+    }
+  }
+  flush();
+  if (pages.length === 0) {
+    pages.push({ pageNumber: 1, docxBlocks: [] });
+  }
+  return pages;
+}
+
 function extractParagraphContent(pNode, rIdToMediaId) {
   const textParts = [];
   const mediaIds = [];
@@ -219,6 +500,7 @@ export async function extractDocxDocument(file, options = {}) {
 
   const lines = [];
   const tables = [];
+  const visualBlocks = [];
   let lineSeq = 0;
 
   const pushLine = (text, extra = {}) => {
@@ -259,7 +541,9 @@ export async function extractDocxDocument(file, options = {}) {
     if (local === 'p') {
       const pInfo = extractParagraphContent(child, rIdToMediaId);
       pushLine(pInfo.text, { mediaIds: pInfo.mediaIds, isBold: pInfo.isBold });
+      visualBlocks.push(extractVisualParagraph(child, rIdToMediaId));
     } else if (local === 'tbl') {
+      visualBlocks.push(extractVisualTable(child, rIdToMediaId));
       tblSeq += 1;
       const tableId = `tbl_docx_${tblSeq}`;
       const rows = [];
@@ -297,21 +581,50 @@ export async function extractDocxDocument(file, options = {}) {
     }
   }
 
+  const paginatedPages = paginateDocxBlocks(visualBlocks).map((pg) => {
+    const pageMediaIds = [];
+    const collect = (blocks) => {
+      for (const b of blocks || []) {
+        if (b.kind === 'paragraph') {
+          for (const r of b.runs || []) {
+            if (r.kind === 'image' && r.mediaId && !pageMediaIds.includes(r.mediaId)) {
+              pageMediaIds.push(r.mediaId);
+            }
+          }
+        } else if (b.kind === 'table') {
+          for (const row of b.rows || []) {
+            for (const cell of row) collect(cell.paragraphs);
+          }
+        }
+      }
+    };
+    collect(pg.docxBlocks);
+    return {
+      pageNumber: pg.pageNumber,
+      width: 595,
+      height: 842,
+      previewUrl: '',
+      aiPreviewDataUrl: '',
+      docxBlocks: pg.docxBlocks,
+      lineCount: lines.length,
+      mediaIds: pageMediaIds,
+    };
+  });
+
+  // Cập nhật pageNumber cho từng ảnh dựa trên trang đầu tiên nó xuất hiện
+  for (const pg of paginatedPages) {
+    for (const mid of pg.mediaIds) {
+      if (mediaMap[mid] && mediaMap[mid].pageNumber === 1 && pg.pageNumber > 1) {
+        mediaMap[mid].pageNumber = pg.pageNumber;
+      }
+    }
+  }
+
   return {
     sourceType: 'docx',
     fileName: file.name || 'exam.docx',
-    pageCount: 1,
-    pages: [
-      {
-        pageNumber: 1,
-        width: 595,
-        height: 842,
-        previewUrl: '',
-        aiPreviewDataUrl: '',
-        lineCount: lines.length,
-        mediaIds: mediaList.map((m) => m.id),
-      },
-    ],
+    pageCount: paginatedPages.length,
+    pages: paginatedPages,
     lines,
     tables,
     mediaMap,

@@ -1,5 +1,8 @@
 import React from 'react';
-import {OrderTools} from './OrderTools.jsx';
+import { Check } from 'lucide-react';
+import { BlockSelect } from './ReviewBlocks.jsx';
+import { useCardDrag } from './DragSupport.jsx';
+import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 
 export function StudioMeta({doc,change,folders}) {
   const edit=(field,value)=>change({...doc,[field]:value});
@@ -37,39 +40,160 @@ export function ExitDialog({stay,save,discard}) {
   </div>;
 }
 
-export function PromptTools({q,patch,change,media}) {
-  const format=(e,tag)=>{
-    const input=e.currentTarget.closest('[data-question]').querySelector('[data-prompt]');
-    const {selectionStart:a,selectionEnd:b,value:s}=input;
-    if(!tag) patch({prompt:s.replace(/<\/?(?:u|b|i)>/gi,'')});
-    else if(b>a) patch({prompt:s.slice(0,a)+'<'+tag+'>'+s.slice(a,b)+'</'+tag+'>'+s.slice(b)});
-    input.focus();
-  };
-  return <div className="text-xs space-y-2">
-    <div className="flex items-center flex-wrap gap-2 text-blue-700">
-      {[['b','Đậm'],['i','Nghiêng'],['u','Gạch chân'],['','Xóa định dạng']].map(([tag,label])=>
-        <button type="button" key={label} onMouseDown={e=>e.preventDefault()} onClick={e=>format(e,tag)}>{label}</button>)}
+function DraggableStatementRow({ q, st, index, patch, change }) {
+  const { props, dragClass } = useCardDrag({
+    kind: 'statements',
+    parent: q.id,
+    id: st.id,
+    change,
+  });
+  const edit = (data) => patch({ statements: q.statements.map((s) => (s.id === st.id ? { ...s, ...data } : s)) });
+
+  return (
+    <div {...props} className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 ${dragClass}`}>
+      <div className="studio-drag-header flex items-center gap-2">
+        <span className="text-[11px] font-bold text-slate-500 select-none">⋮⋮ Ý {index + 1}</span>
+        <input
+          className="flex-1 border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+          placeholder={`Nội dung nhận định ${index + 1}...`}
+          value={st.text || ''}
+          onKeyDown={(e) => handleFormatKeyDown(e, st.text || '', (val) => edit({ text: val }))}
+          onChange={(e) => edit({ text: e.target.value })}
+        />
+        <button
+          type="button"
+          onClick={() => patch({ statements: q.statements.filter((s) => s.id !== st.id) })}
+          className="text-xs font-semibold text-red-600 hover:underline shrink-0"
+        >
+          Xóa ý
+        </button>
+      </div>
+      {st.imageUrl && (
+        <img className="max-h-28 w-auto object-contain rounded-lg border bg-white p-1" src={st.imageUrl} alt={`Nhận định ${index + 1}`} />
+      )}
+      <div className="studio-tf-choices" role="group" aria-label={`Đáp án nhận định ${index + 1}`}>
+        {['T', 'F'].map((val) => {
+          const active = String(st.answer || '').toUpperCase() === val;
+          return (
+            <button
+              key={val}
+              type="button"
+              data-part={st.id}
+              data-choice={val}
+              aria-pressed={active}
+              onClick={() => edit({ answer: val })}
+              className="studio-tf-btn"
+            >
+              {active && <Check className="w-4 h-4" aria-hidden="true" />}
+              <span>{val === 'T' ? 'True' : 'False'}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
-    {q.mediaIds?.map((id,index)=><OrderTools key={id} kind="mediaIds" parent={q.id} items={q.mediaIds} index={index} change={change}>
-      <img src={media[id]?.dataUrl} alt={'Hình '+(index+1)} className="h-9"/>
-      <button type="button" onClick={()=>patch({mediaIds:q.mediaIds.filter(x=>x!==id)})}>Gỡ ảnh</button>
-    </OrderTools>)}
-    {!q.mediaIds?.length && <OrderTools kind="mediaIds" parent={q.id} items={[]} change={change}>Ảnh</OrderTools>}
-    {q.type==='true_false' && q.statements?.map((st,index)=>{
-      const edit=data=>patch({statements:q.statements.map(s=>s.id===st.id?{...s,...data}:s)});
-      return <OrderTools key={st.id} kind="statements" parent={q.id} items={q.statements} index={index} change={change}>
-        <input className="flex-1 border rounded p-1" value={st.text} onChange={e=>edit({text:e.target.value})}/>
-        {st.imageUrl && <img className="h-12" src={st.imageUrl} alt="Nhận định"/>}
-        <select data-part={st.id} value={st.answer || ''} onChange={e=>edit({answer:e.target.value})}><option value="">Đáp án</option><option>T</option><option>F</option></select>
-        <button type="button" onClick={()=>patch({statements:q.statements.filter(s=>s!==st)})}>Xóa ý</button>
-      </OrderTools>;
-    })}
-    {q.type==='true_false' && <button type="button" onClick={()=>patch({statements:[...(q.statements?.length?q.statements:[{id:crypto.randomUUID(),text:q.prompt,answer:q.answer || ''}]),{id:crypto.randomUUID(),text:'',answer:''}],prompt:q.statements?.length?q.prompt:''})}>+ Nhận định</button>}
-    {q.type==='error_correction' && <input data-field="fix" placeholder="Sửa thành" value={q.correctionText || ''} onChange={e=>patch({correctionText:e.target.value})}/>}
-    <details><summary className="cursor-pointer">Lời giải và nội dung bổ sung</summary>
-      <textarea className="w-full p-2 border rounded" placeholder="Giải thích" value={q.explanation || ''} onChange={e=>patch({explanation:e.target.value})}/>
-      {q.explanationImageUrl && <img className="max-h-40" src={q.explanationImageUrl} alt="Lời giải"/>}
-      <textarea className="w-full p-2 border rounded" placeholder="Ngữ liệu riêng" value={q.passage || ''} onChange={e=>patch({passage:e.target.value})}/>
+  );
+}
+
+// Khối câu hỏi True/False nhiều nhận định & sửa lỗi sai (không còn thanh công cụ Đậm/Nghiêng/Gạch chân hay khung ảnh trùng lặp)
+export function QuestionTypeExtras({ q, patch, change }) {
+  return (
+    <div className="space-y-2">
+      {q.type === 'true_false' && (q.statements || []).length > 0 && (
+        <div className="space-y-2">
+          {q.statements.map((st, index) => (
+            <DraggableStatementRow key={st.id} q={q} st={st} index={index} patch={patch} change={change} />
+          ))}
+        </div>
+      )}
+      {q.type === 'true_false' && (
+        <button
+          type="button"
+          onClick={() =>
+            patch({
+              statements: [
+                ...(q.statements?.length ? q.statements : [{ id: crypto.randomUUID(), text: q.prompt || '', answer: q.answer || '' }]),
+                { id: crypto.randomUUID(), text: '', answer: '' },
+              ],
+              prompt: q.statements?.length ? q.prompt : '',
+            })
+          }
+          className="text-xs font-semibold text-blue-700 hover:underline"
+        >
+          + Thêm nhận định True/False
+        </button>
+      )}
+      {q.type === 'error_correction' && (
+        <input
+          data-field="fix"
+          placeholder="Sửa thành..."
+          value={q.correctionText || ''}
+          onChange={(e) => patch({ correctionText: e.target.value })}
+          className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+        />
+      )}
+    </div>
+  );
+}
+
+// Phần cuối khung câu hỏi (mặc định thu gọn): Lời giải, Audio Script, Ngữ liệu riêng
+export function QuestionSupplementary({ q, patch, onMoveBlock }) {
+  const hasExtra = Boolean(q.explanation || q.explanationImageUrl || q.audioScript || q.passage);
+  return (
+    <details className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
+      <summary className="cursor-pointer font-semibold text-slate-700 select-none flex items-center justify-between gap-2">
+        <span>
+          Lời giải và nội dung bổ sung
+          {hasExtra && <span className="ml-1.5 inline-block w-2 h-2 rounded-full bg-blue-500 align-middle" title="Đã có nội dung bổ sung" />}
+        </span>
+      </summary>
+      <div className="mt-2.5 space-y-2.5">
+        <label className="block space-y-1">
+          <span className="font-semibold text-slate-600">Lời giải / Giải thích (Ctrl+B / Ctrl+I / Ctrl+U)</span>
+          <textarea
+            rows={2}
+            className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"
+            placeholder="Nhập giải thích đáp án..."
+            value={q.explanation || ''}
+            onKeyDown={(e) => handleFormatKeyDown(e, q.explanation || '', (val) => patch({ explanation: val }))}
+            onChange={(e) => patch({ explanation: e.target.value })}
+          />
+          {hasInlineFormatting(q.explanation) && (
+            <div
+              className="px-2 py-1 rounded bg-white border border-slate-200 text-xs text-slate-700 whitespace-pre-wrap"
+              dangerouslySetInnerHTML={{ __html: sanitizeFormattedHtml(q.explanation) }}
+            />
+          )}
+        </label>
+        {q.explanationImageUrl && (
+          <img className="max-h-36 rounded border bg-white" src={q.explanationImageUrl} alt="Ảnh lời giải" />
+        )}
+        <label className="block space-y-1">
+          <span className="font-semibold text-slate-600">Audio Script (Kịch bản nghe)</span>
+          <textarea
+            rows={2}
+            className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"
+            placeholder="Nội dung bài nghe cho câu này (chỉ giáo viên thấy)..."
+            value={q.audioScript || ''}
+            onChange={(e) => patch({ audioScript: e.target.value })}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="font-semibold text-slate-600">Ngữ liệu riêng (nếu có)</span>
+          <textarea
+            rows={2}
+            className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"
+            placeholder="Đoạn văn / ngữ liệu riêng của câu..."
+            value={q.passage || ''}
+            onChange={(e) => patch({ passage: e.target.value })}
+          />
+        </label>
+        {onMoveBlock && (
+          <div className="flex items-center gap-2 pt-1 border-t border-slate-200/70">
+            <span className="text-[11px] text-slate-500">Chuyển loại khối:</span>
+            <BlockSelect kind="question" change={onMoveBlock} />
+          </div>
+        )}
+      </div>
     </details>
-  </div>;
+  );
 }

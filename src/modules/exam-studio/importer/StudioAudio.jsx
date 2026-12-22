@@ -6,7 +6,7 @@ function exclusive(player) {
   playing=player;
 }
 
-export function AudioPanel({node,scope,patch,upload,onBusy}) {
+export function AudioPanel({node,scope,patch,upload,onBusy,expanded,compact=false}) {
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
   const last=useRef();
@@ -26,27 +26,40 @@ export function AudioPanel({node,scope,patch,upload,onBusy}) {
   }
   const url=node.audioUrl || '';
   const link=/^https?:\/\/|^\/api\/listening\/audio\?|^blob:/.test(url);
-  return <details className="rounded-lg bg-indigo-50 text-indigo-950 text-xs p-2">
-    <summary className="font-semibold cursor-pointer">{url?'♫ '+(node.audioName || 'Đã gắn âm thanh'):'+ Thêm âm thanh'} · {scope}</summary>
+
+  const body = <>
     <fieldset disabled={busy} className="flex flex-wrap gap-2 items-center mt-2 min-w-0">
-      <label className="cursor-pointer rounded-lg border border-dashed border-indigo-400 p-3 w-full text-center bg-white"
+      <label className="cursor-pointer rounded-lg border border-dashed border-indigo-400 p-2.5 w-full text-center bg-white hover:bg-indigo-50/40"
         onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();e.stopPropagation();send(e.dataTransfer.files[0]);}}>
-        {url?'Thay file':'Chọn hoặc kéo thả file'} · MP3, WAV, M4A, OGG ≤ 50 MB
+        {url?'Thay file âm thanh':'Chọn hoặc kéo thả file'} · MP3, WAV, M4A, OGG ≤ 50 MB
         <input type="file" className="hidden" accept=".mp3,.m4a,.wav,.ogg" onChange={e=>{send(e.target.files[0]);e.target.value='';}}/>
       </label>
-      <input className="w-full border rounded p-2" placeholder="Dán đường dẫn âm thanh HTTPS" value={url}
+      <input className="w-full border rounded-lg p-1.5 bg-white" placeholder="Dán đường dẫn âm thanh HTTPS" value={url}
         onChange={e=>patch({audioUrl:e.target.value.trim(),audioName:'',audioBytes:0})}/>
       {url && <>{!!node.audioBytes && <span>{(node.audioBytes/1048576).toFixed(2)} MB</span>}
-        <button className="text-red-700" type="button" onClick={()=>{patch({audioUrl:'',audioName:'',audioBytes:0});setStatus('');}}>Gỡ liên kết</button>
-        {link ? <audio controls preload="none" className="w-full h-10" src={url} onPlay={e=>exclusive(e.currentTarget)}/> : 'Cần đường dẫn âm thanh hợp lệ.'}
+        <button className="text-red-700 font-semibold" type="button" onClick={()=>{patch({audioUrl:'',audioName:'',audioBytes:0});setStatus('');}}>Gỡ liên kết</button>
+        {link ? <audio controls preload="none" className="w-full h-9" src={url} onPlay={e=>exclusive(e.currentTarget)}/> : 'Cần đường dẫn âm thanh hợp lệ.'}
       </>}
-      <select className="p-1 rounded" aria-label="Số lượt nghe" value={node.maxPlays ?? 0} onChange={e=>patch({maxPlays:Number(e.target.value)})}>
+      <select className="p-1 rounded border border-indigo-200 bg-white" aria-label="Số lượt nghe" value={node.maxPlays ?? 0} onChange={e=>patch({maxPlays:Number(e.target.value)})}>
         {[0,1,2,3].map(n=><option key={n} value={n}>{n?n+' lượt':'Không giới hạn'}</option>)}
       </select>
-      <label><input type="checkbox" checked={node.allowSeek!==false} onChange={e=>patch({allowSeek:e.target.checked})}/> Cho tua</label>
+      <label className="inline-flex items-center gap-1"><input type="checkbox" checked={node.allowSeek!==false} onChange={e=>patch({allowSeek:e.target.checked})}/> Cho tua</label>
     </fieldset>
-    <span role="status">{status}</span>
-    {!busy && last.current && <button type="button" className="ml-2 font-bold" onClick={()=>send(last.current)}>Thử lại</button>}
+    {status && <span role="status" className="block mt-1 text-[11px] font-medium">{status}</span>}
+    {!busy && last.current && <button type="button" className="ml-2 font-bold underline" onClick={()=>send(last.current)}>Thử lại</button>}
+  </>;
+
+  // Chế độ điều khiển từ nút "Âm thanh" trên thanh tiêu đề câu hỏi (mặc định thu gọn, ẩn hoàn toàn cho đến khi bấm mở)
+  if (typeof expanded === 'boolean') {
+    return <div hidden={!expanded} className={expanded ? 'rounded-lg bg-indigo-50/80 border border-indigo-200 text-indigo-950 text-xs p-2.5' : 'hidden'}>
+      <div className="font-semibold text-indigo-900">{url ? '♫ ' + (node.audioName || 'Đã gắn âm thanh') : 'Cấu hình âm thanh'} · {scope}</div>
+      {body}
+    </div>;
+  }
+
+  return <details className={`rounded-lg ${compact ? 'bg-indigo-50/70 border border-indigo-200/80 px-2.5 py-1.5' : 'bg-indigo-50 p-2'} text-indigo-950 text-xs`}>
+    <summary className="font-semibold cursor-pointer select-none">{url?'♫ '+(node.audioName || 'Đã gắn âm thanh'):'+ Thêm âm thanh'} · {scope}</summary>
+    {body}
   </details>;
 }
 

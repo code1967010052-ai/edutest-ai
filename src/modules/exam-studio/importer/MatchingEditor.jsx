@@ -4,7 +4,7 @@ import {ScoreInput} from './Scores.jsx';
 import {connect,newPair,projectMatch,solution} from './matching.js';
 import {updateNode} from './studioModel.js';
 import {AudioPanel} from './StudioAudio.jsx';
-import {OrderTools} from './OrderTools.jsx';
+import {useCardDrag} from './DragSupport.jsx';
 import {MatchingBoard} from './MatchingBoard.jsx';
 
 function editGroup(doc,qid,update){
@@ -26,6 +26,32 @@ export function editSide(doc,qid,id,patch,asset){
     return next;
   });
   return {...updateNode(doc,qid,{pairs,links}),mediaMap:asset?{...doc.mediaMap,[patch.mediaId]:asset}:doc.mediaMap};
+}
+
+function DraggablePairRow({q,p,i,mode,media,change,patch,side,upload,onBusy}){
+  const {props,dragClass}=useCardDrag({kind:'pairs',parent:q.id,id:p.id,change});
+  return <section {...props} className={`studio-draggable-card border-t py-2.5 space-y-2 ${dragClass}`} data-part={p.id}>
+    <div className="studio-drag-header flex flex-wrap items-center justify-between gap-2">
+      <span className="text-xs font-bold text-slate-700 select-none">⋮⋮ Cặp {i+1}</span>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label>Đáp án <select data-field="link" value={q.links[p.left.id]||''} onChange={e=>patch({links:connect(q.links,p.left.id,e.target.value)})}>
+          <option value="">Chưa ghép</option>
+          {q.pairs.map((r,j)=><option key={r.id} value={r.right.id}>Phải {j+1} · {r.right.text||'Hình'}</option>)}
+        </select></label>
+        <label>Điểm <ScoreInput field="pairPoints" label={'Điểm cặp '+(i+1)} value={p.points} onChange={points=>patch({pairs:q.pairs.map(x=>x===p?{...x,points}:x)})}/></label>
+        {q.pairs.length>1&&<button type="button" className="text-red-600 font-semibold hover:underline" onClick={()=>patch({pairs:q.pairs.filter(x=>x!==p),links:Object.fromEntries(Object.entries(q.links).filter(([l,r])=>l!==p.left.id&&r!==p.right.id))})}>Xóa cặp</button>}
+      </div>
+    </div>
+    <div className={mode==='caption'?'match-edit grid-cols-1':'match-edit'} style={mode==='caption'?{gridTemplateColumns:'1fr'}:{}}>
+      {side(p.left,'Vế trái '+(i+1),!['text','number'].includes(mode)||!!p.left.mediaId,!['images','caption'].includes(mode))}
+      {side(p.right,'Vế phải '+(i+1),!['caption','text'].includes(mode)||!!p.right.mediaId,!['images','number'].includes(mode))}
+    </div>
+    {p.pairAudio&&<AudioPanel compact node={p.pairAudio} scope={'Cặp '+(i+1)} upload={upload} onBusy={onBusy}
+      patch={data=>change(doc=>editGroup(doc,q.id,current=>({
+        pairs:current.pairs.map(y=>y.id!==p.id?y:{...y,pairAudio:{...y.pairAudio,...data}})
+      })))}/>}
+    <MaterialFields node={p} patch={data=>patch({pairs:q.pairs.map(x=>x===p?{...x,...data}:x)})}/>
+  </section>;
 }
 
 export function MatchingEditor({q,media,change,patch,crop,remove,upload,onBusy}){
@@ -58,39 +84,24 @@ export function MatchingEditor({q,media,change,patch,crop,remove,upload,onBusy})
     </div>;
   }
 
-  return <div className="match-author text-sm">
+  return <div className="match-author text-sm space-y-2">
     <input className="w-full" aria-label="Hướng dẫn nối" value={q.prompt} onChange={e=>patch({prompt:e.target.value})}/>
-    <select aria-label="Bố cục nối" value={mode} onChange={e=>patch({matchMode:e.target.value})}>
-      <option value="mixed">Hai vế · Hình, chữ, số hoặc nghe</option>
-      <option value="caption">Hình → chữ bên dưới</option>
-      <option value="images">Hình → hình</option>
-      <option value="text">Chữ → chữ</option>
-      <option value="number">Số → hình</option>
-    </select>
-
-    {['shuffleLeft','shuffleRight'].map((k,i)=><label key={k}><input type="checkbox" checked={!!q[k]} onChange={e=>patch({[k]:e.target.checked})}/> Xáo {i?'phải':'trái'} </label>)}
-    <p>Dán ảnh vào từng vế. Cặp mới tự ghép theo hàng. Với đề nhập, hãy chọn đáp án ở từng hàng.</p>
-    {q.pairs.map((p,i)=><section className="border-t py-2" key={p.id} data-part={p.id}>
-      <OrderTools kind="pairs" parent={q.id} items={q.pairs} index={i} change={change}>Cặp {i+1}</OrderTools>
-      <MaterialFields node={p} patch={data=>patch({pairs:q.pairs.map(x=>x===p?{...x,...data}:x)})}/>
-      {p.pairAudio&&<AudioPanel node={p.pairAudio} scope={'Cặp '+(i+1)} upload={upload} onBusy={onBusy}
-        patch={data=>change(doc=>editGroup(doc,q.id,current=>({
-          pairs:current.pairs.map(y=>y.id!==p.id?y:{...y,pairAudio:{...y.pairAudio,...data}})
-        })))}/>}
-      <div className={mode==='caption'?'match-edit grid-cols-1':'match-edit'} style={mode==='caption'?{gridTemplateColumns:'1fr'}:{}}>
-        {side(p.left,'Vế trái '+(i+1),!['text','number'].includes(mode)||!!p.left.mediaId,!['images','caption'].includes(mode))}
-        {side(p.right,'Vế phải '+(i+1),!['caption','text'].includes(mode)||!!p.right.mediaId,!['images','number'].includes(mode))}
-      </div>
-      <label>Đáp án <select data-field="link" value={q.links[p.left.id]||''} onChange={e=>patch({links:connect(q.links,p.left.id,e.target.value)})}>
-        <option value="">Chưa ghép</option>
-        {q.pairs.map((r,j)=><option key={r.id} value={r.right.id}>Phải {j+1} · {r.right.text||'Hình'}</option>)}
-      </select></label>
-      <label> Điểm <ScoreInput field="pairPoints" label={'Điểm cặp '+(i+1)} value={p.points} onChange={points=>patch({pairs:q.pairs.map(x=>x===p?{...x,points}:x)})}/></label>
-      {q.pairs.length>1&&<button type="button" onClick={()=>patch({pairs:q.pairs.filter(x=>x!==p),links:Object.fromEntries(Object.entries(q.links).filter(([l,r])=>l!==p.left.id&&r!==p.right.id))})}>Xóa cặp nối</button>}
-    </section>)}
-    <button type="button" onClick={()=>patch({pairs:[...q.pairs,newPair()]})}>+ Thêm cặp nối</button>
-    <button type="button" onClick={remove}>Xóa nhóm nối</button>
-    <details key={q.pairs.length}><summary>Thử ghép · {q.pairs.length} cặp</summary>
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <select aria-label="Bố cục nối" value={mode} onChange={e=>patch({matchMode:e.target.value})}>
+        <option value="mixed">Hai vế · Hình, chữ, số hoặc nghe</option>
+        <option value="caption">Hình → chữ bên dưới</option>
+        <option value="images">Hình → hình</option>
+        <option value="text">Chữ → chữ</option>
+        <option value="number">Số → hình</option>
+      </select>
+      {['shuffleLeft','shuffleRight'].map((k,i)=><label key={k} className="inline-flex items-center gap-1"><input type="checkbox" checked={!!q[k]} onChange={e=>patch({[k]:e.target.checked})}/> Xáo {i?'phải':'trái'}</label>)}
+    </div>
+    {q.pairs.map((p,i)=><DraggablePairRow key={p.id} q={q} p={p} i={i} mode={mode} media={media} change={change} patch={patch} side={side} upload={upload} onBusy={onBusy}/>)}
+    <div className="flex flex-wrap items-center gap-2 pt-1">
+      <button type="button" onClick={()=>patch({pairs:[...q.pairs,newPair()]})}>+ Thêm cặp nối</button>
+      <button type="button" className="text-red-600" onClick={remove}>Xóa nhóm nối</button>
+    </div>
+    <details key={q.pairs.length}><summary className="cursor-pointer">Thử ghép · {q.pairs.length} cặp</summary>
       <MatchingBoard key={JSON.stringify([q.pairs.map(p=>p.id),q.shuffleLeft,q.shuffleRight])} matching={projected.matching} feedback={solution(projected)} value={Object.fromEntries(Object.entries(trial).filter(([l,r])=>q.pairs.some(p=>p.left.id===l)&&q.pairs.some(p=>p.right.id===r)))} onChange={setTrial}/>
     </details>
   </div>;
