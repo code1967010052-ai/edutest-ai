@@ -48,7 +48,8 @@ export function BuilderEditor({q,patch}){
   const preview={...projectBuilder(q),answer:q.answer};
   function update(builder,answer=q.answer){
     setTrial([]);
-    patch({builder,answer,answerStatus:answer?.trim()?'matched':'missing',needsReview:false});
+    const hasAns=Boolean(answer?.trim());
+    patch({builder,answer,answerStatus:hasAns?'matched':'missing',needsReview:false});
   }
   function rebuild(answer,punctuation=b.punctuation){
     update(generate(q.type,answer,punctuation,b.extras),answer);
@@ -56,24 +57,38 @@ export function BuilderEditor({q,patch}){
   function replace(parts,extras=b.extras){
     const all=[...parts,...extras];
     const unchanged=all.length===b.order.length&&all.every(t=>b.order.includes(t.id));
-    const builder={...b,parts,extras,order:unchanged?b.order:shuffle(all).map(t=>t.id)};
+    const hasAns=Boolean(q.answer?.trim());
+    // Nếu chưa có đáp án đúng, giữ nguyên thứ tự thẻ theo đề gốc (không tự xáo trộn hoặc tự xác nhận đáp án)
+    const order=unchanged?b.order:(hasAns?shuffle(all).map(t=>t.id):all.map(t=>t.id));
+    const builder={...b,parts,extras,order};
     const next=projectBuilder({...q,builder});
-    const answer=word?q.answer:assembled(next,parts.map(t=>t.id));
+    const answer=word||!hasAns?q.answer:assembled(next,parts.map(t=>t.id));
     update(builder,answer);
   }
+  const hasAnswer=Boolean(q.answer?.trim());
+  const isAiSuggested=Boolean(q.aiSuggestedAnswer&&!hasAnswer);
   return <div className="tile-editor">
     <label>Đáp án đúng
       <input className="w-full" aria-label="Đáp án sắp xếp" value={q.answer||''} placeholder={word?'quả lê':'This is my book.'}
         onChange={e=>rebuild(e.target.value)}/>
     </label>
+    {isAiSuggested&&(
+      <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-xs text-amber-900">
+        <span>Đề xuất AI (chưa xác nhận): <strong>{q.aiSuggestedAnswer}</strong></span>
+        <button type="button" className="font-bold text-blue-700 underline" onClick={()=>rebuild(q.aiSuggestedAnswer)}>
+          Xác nhận đáp án này
+        </button>
+      </div>
+    )}
     <div className="tile-row">
       {!word&&<label>Dấu câu <select value={b.punctuation} onChange={e=>update(repunctuate(b,e.target.value))}>
         <option value="attached">Gắn với từ</option><option value="separate">Thẻ riêng</option>
       </select></label>}
-      <button type="button" disabled={!q.answer?.trim()} onClick={()=>rebuild(q.answer)}>Tạo lại thẻ</button>
+      <button type="button" disabled={!hasAnswer} onClick={()=>rebuild(q.answer)}>Tạo lại thẻ</button>
       <button type="button" onClick={()=>update({...b,order:shuffle(preview.builder.cards).map(t=>t.id)})}>Xáo trộn thẻ</button>
+      {!word&&<button type="button" onClick={()=>replace([...b.parts,tile('')])}>+ Thêm thẻ</button>}
     </div>
-    <p>{!q.answer?.trim()?'Chưa có đáp án. Nhập đáp án để tạo thẻ.':word?'Thẻ theo thứ tự hiển thị':'Thẻ theo thứ tự đáp án'}</p>
+    <p>{!hasAnswer?'Chưa có đáp án. Các thẻ đang giữ đúng thứ tự đề gốc — nhập đáp án đúng khi cần.':word?'Thẻ theo thứ tự hiển thị':'Thẻ theo thứ tự đáp án'}</p>
     <div className="tile-row">{(word?preview.builder.cards:b.parts).map((t,i)=><div key={t.id}>
       <input aria-label={'Thẻ '+(i+1)} size={Math.min(22,Math.max(2,t.text.length+1))} value={t.text}
         onChange={e=>replace(b.parts.map(x=>x===t?{...x,text:e.target.value}:x))}/>
@@ -84,6 +99,7 @@ export function BuilderEditor({q,patch}){
       {!word&&t.text.includes(' ')&&<button type="button" onClick={()=>{
         const parts=[...b.parts];parts.splice(i,1,...t.text.trim().split(/\s+/).map(tile));replace(parts);
       }}>Tách</button>}
+      {!word&&b.parts.length>1&&<button type="button" title="Xóa thẻ này" onClick={()=>replace(b.parts.filter(x=>x!==t))}>×</button>}
     </div>)}</div>
     {word&&q.answer&& !correctBuilder(preview,builderKey(q))&&<p role="alert">Các thẻ chưa khớp đáp án. Hãy sửa thẻ hoặc tạo lại.</p>}
     {!word&&<div className="tile-row">

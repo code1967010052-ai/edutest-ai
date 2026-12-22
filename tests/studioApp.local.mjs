@@ -112,7 +112,7 @@ try{
   }
   assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,1);
   const audioInputs=()=>tree.root.findAllByType('input').filter(n=>n.props.placeholder?.includes('Dán đường dẫn âm thanh'));
-  assert.equal(audioInputs().length,4);
+  assert.equal(audioInputs().length,3);
   for (let i=0;i<3;i++)act(()=>audioInputs()[i].props.onChange({target:{value:'https://example.invalid/'+i+'.mp3'}}));
   await click('Nối cặp');
   await click('Thêm cặp nối');

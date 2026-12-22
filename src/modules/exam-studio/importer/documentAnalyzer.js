@@ -8,15 +8,19 @@
 //    - Đánh dấu Missing Audio cho bài nghe chưa có file âm thanh và Needs Review cho câu chưa rõ loại.
 
 import { PRIMARY_TASK_TYPES, makeStableId } from './primaryTaskTypes.js';
+import { detectSlashBuilderKind, SENTENCE, WORD } from './builder.js';
 
 const SECTION_HEADER_RE =
-  /^\s*(?:(?:PART|PHẦN)\s*(?:[IVX]+|\d+|[A-D])\s*[.:\-–]?\s*)?(?:(LISTENING|READING\s*(?:AND|&)\s*WRITING|READING|WRITING|SPEAKING|PHONICS|LANGUAGE\s*FOCUS|VOCABULARY\s*(?:AND|&)\s*GRAMMAR|NGHE|ĐỌC\s*(?:VÀ|&)\s*VIẾT|ĐỌC\s*HIỂU|VIẾT|NÓI))\b/i;
+  /^\s*(?:(?:PART|SECTION|PHẦN)\s*(?:[IVX]+|\d+|[A-D])\s*[.:\-–]?\s*)?(?:(LISTENING|READING\s*(?:AND|&)\s*WRITING|READING|WRITING|SPEAKING|PHONICS|LANGUAGE\s*FOCUS|VOCABULARY\s*(?:AND|&)\s*GRAMMAR|NGHE|ĐỌC\s*(?:VÀ|&)\s*VIẾT|ĐỌC\s*HIỂU|VIẾT|NÓI))\b/i;
+
+const SECTION_PREFIX_ONLY_RE =
+  /^\s*(?:PART|SECTION|PHẦN)\s*(?:[IVX]+|[A-D])(?:\s*[.:\-–]\s*.*)?$/i;
 
 const TASK_HEADER_EXPLICIT_RE =
-  /^\s*(?:Task|Exercise|Part|Section|Bài|Question)\s*(\d+|[IVX]+)\s*[.:\-–)]?\s*(.*)$/i;
+  /^\s*(?:Task|Exercise|Part|Section|Bài|Question|Câu)\s*(\d+|[IVX]+)\s*[.:\-–)]?\s*(.*)$/i;
 
 const TASK_VERB_RE =
-  /\b(listen\s+and|read\s+and|look\s+and|unscramble|reorder\s+the\s+letters|put\s+the\s+letters|arrange\s+the\s+letters|order\s+the\s+letters|circle\s+the|tick\s+(?:true|the|a|or)|match\s+the|complete\s+the|write\s+(?:a\s+paragraph|about|true|t\s+or\s+f|the\s+missing|one\s+word)|choose\s+the|answer\s+the|ask\s+and\s+answer|point\s+and\s+say|look\s+at\s+the\s+pictures?|nghe\s+và|đọc\s+và|nhìn\s+tranh|sắp\s+xếp\s+chữ)\b/i;
+  /\b(listen\s+and|read\s+and|look\s+and|unscramble|reorder\s+the\s+(?:letters|words)|put\s+the\s+(?:letters|words)|rearrange\s+the\s+(?:letters|words)|arrange\s+the\s+(?:letters|words)|order\s+the\s+(?:letters|words)|make\s+(?:a\s+)?sentences?|circle\s+the|tick\s+(?:true|the|a|or)|match\s+the|complete\s+the|fill\s+in\s+(?:the\s+)?blanks?|write\s+(?:a\s+paragraph|about|true|t\s+or\s+f|the\s+missing|one\s+word|suitable)|choose\s+the|answer\s+the|ask\s+and\s+answer|point\s+and\s+say|look\s+at\s+the\s+pictures?|nghe\s+(?:và|từ)|đọc\s+và|nhìn\s+tranh|sắp\s+xếp\s*(?:các\s+)?(?:chữ|từ)|khoanh\s*tròn|nối\s+(?:cột|tranh|câu)|điền\s+(?:từ|vào))\b/i;
 
 const TEACHER_KEY_START_RE =
   /^\s*(?:[-–—=*#•]+\s*)?(?:(?:PART|PHẦN)\s+[IVX\dA-Z]+\s*[.:\-–]?\s*)?(?:ANSWER\s*KEYS?|ĐÁP\s*ÁN(?:\s*(?:VÀ|&)\s*(?:HƯỚNG\s*DẪN\s*CHẤM|THANG\s*ĐIỂM))?|HƯỚNG\s*DẪN\s*CHẤM|KEY\s*[:\-])(?:\b|$)/i;
@@ -37,6 +41,53 @@ function cleanText(s) {
   return String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function parseDecimal(raw) {
+  const n = Number(String(raw || '').replace(',', '.'));
+  return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : null;
+}
+
+// Nhận diện thông số điểm từ tiêu đề Section / hướng dẫn Task (hỗ trợ cả dấu phẩy và dấu chấm)
+export function parseScoreSpec(text) {
+  const src = String(text || '').replace(/\u00a0/g, ' ');
+  let declaredCount = null;
+  let perItemPoints = null;
+  let declaredTotal = null;
+
+  // 1. Dạng tường minh: "5 câu x 0,5 điểm = 2,5 điểm" hoặc "3 câu x 0,5 điểm"
+  const mulMatch = src.match(
+    /(\d{1,3})\s*(?:câu|cặp|ý|questions?|items?|pairs?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)(?:\s*=\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)?)?/i
+  );
+  if (mulMatch) {
+    declaredCount = Number(mulMatch[1]);
+    perItemPoints = parseDecimal(mulMatch[2]);
+    const explicitEq = mulMatch[3] ? parseDecimal(mulMatch[3]) : null;
+    if (explicitEq != null) declaredTotal = explicitEq;
+    else if (declaredCount > 0 && perItemPoints != null) {
+      declaredTotal = Number((declaredCount * perItemPoints).toFixed(2));
+    }
+  }
+
+  // 2. Dạng đơn giá mỗi câu: "0,5 điểm/câu", "0.5 điểm mỗi câu", "0.5 pt each"
+  if (perItemPoints == null) {
+    const eachMatch =
+      src.match(/(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)\s*(?:\/|mỗi|per)\s*(?:câu|cặp|ý|question|item|pair)/i) ||
+      src.match(/(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)\s*each\b/i);
+    if (eachMatch) perItemPoints = parseDecimal(eachMatch[1]);
+  }
+
+  // 3. Tổng điểm khai báo trong ngoặc hoặc sau dấu gạch ngang: "(1,5 điểm)", "(2.5 points)"
+  const strippedMul = mulMatch ? src.replace(mulMatch[0], ' ') : src;
+  const totalMatch =
+    strippedMul.match(/\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)\s*\)/i) ||
+    strippedMul.match(/(?:[-–:]|tổng)\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|đ|pts?|points?)\b/i);
+  if (totalMatch) {
+    const tVal = parseDecimal(totalMatch[1]);
+    if (tVal != null && tVal > 0) declaredTotal = tVal;
+  }
+
+  return { declaredCount, perItemPoints, declaredTotal };
+}
+
 export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'general', hasTaskMedia = false) {
   const txt = cleanText(titleAndInstruction).toLowerCase();
   const isListening = sectionSkill === 'listening' || /\blisten\b|nghe\b/i.test(txt);
@@ -44,7 +95,15 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
   if (/\bspeaking\b|\bask\s+and\s+answer\b|\bpoint\s+and\s+say\b|\blook\s+and\s+say\b|\binterview\b/i.test(txt)) {
     return { taskType: 'speaking', questionType: 'speaking', isListening: false };
   }
-  if (/\bunscramble\b|\breorder\s+(?:the\s+)?letters?\b|\bput\s+(?:the\s+)?letters?\s+in\s+order\b|\barrange\s+(?:the\s+)?letters?\b|\border\s+(?:the\s+)?letters?\b|sắp\s*xếp\s*chữ/i.test(txt)) {
+  // Phân biệt rõ Sentence Builder (sắp xếp TỪ thành câu) trước Word Builder (sắp xếp CHỮ CÁI thành từ)
+  if (
+    /\b(?:put|rearrange|reorder|arrange|order)\s+(?:the\s+)?words?\b|\bunscramble\s+(?:the\s+)?(?:words?|sentences?)\b|\bmake\s+(?:a\s+)?sentences?\b|sắp\s*xếp\s*(?:các\s+)?từ/i.test(txt)
+  ) {
+    return { taskType: 'sentence_builder', questionType: 'sentence_builder', isListening: false };
+  }
+  if (
+    /\bunscramble\s+(?:the\s+)?letters?\b|\breorder\s+(?:the\s+)?letters?\b|\bput\s+(?:the\s+)?letters?\s+in\s+order\b|\barrange\s+(?:the\s+)?letters?\b|\border\s+(?:the\s+)?letters?\b|\bunscramble\b|sắp\s*xếp\s*chữ/i.test(txt)
+  ) {
     return { taskType: 'unscramble_letters', questionType: 'unscramble_letters', isListening: false };
   }
   if (/\bwrite\s+a\s+paragraph\b|\bwrite\s+about\b|\bwrite\s+\d+\s*[-–]\s*\d+\s*sentences\b|viết\s+đoạn/i.test(txt)) {
@@ -84,14 +143,21 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
       isListening: true,
     };
   }
-  if (/\bmatch\b|nối/i.test(txt)) {
+  if (/\bmatch\b|\bdraw\s+lines?\b|nối/i.test(txt)) {
     return { taskType: 'read_and_match', questionType: 'matching_pair', isListening: false };
   }
   if (/\bread\s+and\s+tick\b/i.test(txt)) {
     return { taskType: 'read_and_tick', questionType: 'true_false', isListening: false };
   }
+  if (/\blook\s+(?:at\s+the\s+pictures?\s+)?and\s+(?:choose|circle|tick)\b|nhìn\s+tranh\s+và\s+(?:chọn|khoanh)/i.test(txt)) {
+    const picHint = /\bpicture|image|tranh|hình\b/i.test(txt) || hasTaskMedia;
+    return { taskType: 'listen_and_choose', questionType: picHint ? 'image_choice' : 'single_choice', isListening: false };
+  }
   if (/\blook\s+(?:at\s+the\s+pictures?\s+)?and\s+write\b|nhìn\s+tranh\s+và\s+viết/i.test(txt)) {
     return { taskType: 'look_and_write', questionType: 'look_and_write', isListening: false };
+  }
+  if (/\bfill\s+in\s+(?:the\s+)?blanks?\b|\bcomplete\s+the\s+(?:sentences?|words?)\b|điền\s+(?:vào\s+chỗ\s+trống|từ)/i.test(txt)) {
+    return { taskType: 'listen_and_complete', questionType: 'fill_in_blanks', isListening: false };
   }
   if (/\bread\s+(?:the\s+)?(?:passage|text|story|letter|email|dialogue)\b|\bread\s+and\s+(?:answer|circle|choose|complete)\b/i.test(txt)) {
     return { taskType: 'reading_passage', questionType: 'single_choice', isListening: false };
@@ -236,12 +302,14 @@ function parseAnswerKeyEntries(answerKeyRaw) {
   return entries;
 }
 
-// Tìm các media thuộc vùng (pageNumber, yMin..yMax) của 1 Task
+// Tìm các media có tọa độ (chủ yếu PDF) thuộc vùng (pageNumber, yMin..yMax) của 1 Task
+// Ảnh DOCX (bbox === null) được gắn trực tiếp qua line.mediaIds & rowCells để không bị dồn nhầm Task
 function findMediaInRange(mediaList, startPage, startY, endPage, endY) {
   return (mediaList || []).filter((m) => {
+    if (!m.bbox) return false;
     const p = m.pageNumber || 1;
     if (p < startPage || p > endPage) return false;
-    const midY = m.bbox ? m.bbox.y + m.bbox.h * 0.5 : 0.5;
+    const midY = m.bbox.y + m.bbox.h * 0.5;
     if (p === startPage && startPage === endPage) {
       return midY >= startY - 0.025 && midY <= endY + 0.025;
     }
@@ -249,6 +317,49 @@ function findMediaInRange(mediaList, startPage, startY, endPage, endY) {
     if (p === endPage) return midY <= endY + 0.025;
     return true;
   });
+}
+
+// Trích xuất phương án A/B/C/D kèm ảnh từ các ô của 1 hàng bảng DOCX (rowCells)
+function extractOptionsFromRowCells(rowCells, qType, startCellIdx = 0) {
+  if (!Array.isArray(rowCells) || rowCells.length < 2) return null;
+  const cells = rowCells.slice(startCellIdx).filter((c) => c && (cleanText(c.text) || (c.mediaIds || []).length > 0));
+  if (cells.length < 2 || cells.length > 5) return null;
+
+  // 1. Các ô có nhãn chữ A/B/C/D rõ ràng (VD: "A." + ảnh, "B" + ảnh, "C. book")
+  const labeled = cells.map((c) => {
+    const txt = cleanText(c.text);
+    const m = txt.match(/^([A-Da-d])(?:[.)\s]+(.*))?$/);
+    if (!m) return null;
+    return {
+      label: m[1].toUpperCase(),
+      text: cleanText(m[2] || ''),
+      mediaId: c.mediaIds?.[0] || '',
+    };
+  });
+  if (labeled.every(Boolean)) {
+    const expected = ['A', 'B', 'C', 'D'].slice(0, labeled.length);
+    if (labeled.every((o, i) => o.label === expected[i])) {
+      return {
+        isPureLetterLabels: labeled.every((o) => !o.text),
+        hasMedia: labeled.some((o) => Boolean(o.mediaId)),
+        options: labeled,
+      };
+    }
+  }
+
+  // 2. Các ô chỉ chứa ảnh (VD: hàng tranh trên cùng trước hàng A B C) trong dạng chọn hình
+  if (qType === 'image_choice' && cells.every((c) => (c.mediaIds || []).length >= 1 && !cleanText(c.text))) {
+    return {
+      isPureLetterLabels: true,
+      hasMedia: true,
+      options: cells.slice(0, 4).map((c, idx) => ({
+        label: String.fromCharCode(65 + idx),
+        text: '',
+        mediaId: c.mediaIds[0],
+      })),
+    };
+  }
+  return null;
 }
 
 // Trích xuất các câu hỏi / cặp nối con bên trong 1 Task đã khoanh vùng
@@ -322,6 +433,42 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
           mediaIds: ln.mediaIds || [],
         };
         continue;
+      }
+
+      // 1a-docx. Hàng bảng 2+ ô từ DOCX có ảnh riêng theo từng vế (VD: vế trái chữ + vế phải ảnh, hoặc 2 bên đều là ảnh)
+      if (Array.isArray(ln.rowCells) && ln.rowCells.length >= 2) {
+        const nonEmptyCells = ln.rowCells.filter((c) => cleanText(c.text) || (c.mediaIds || []).length > 0);
+        if (nonEmptyCells.length >= 2) {
+          const leftCell = nonEmptyCells[0];
+          const rightCell = nonEmptyCells[nonEmptyCells.length - 1];
+          const leftCol = cleanText(leftCell.text);
+          const rightCol = cleanText(rightCell.text);
+          const leftNum = leftCol.match(/^(\d{1,2})\s*[.):\-]?\s*(.*)$/);
+          const rightLet = rightCol.match(/^([A-Fa-f])\s*[.):\-]?\s*(.*)$/);
+          if (leftNum && Number(leftNum[1]) >= 1 && Number(leftNum[1]) <= 20) {
+            const n = Number(leftNum[1]);
+            if (!seenNums.has(n)) {
+              seenNums.add(n);
+              const lMed = leftCell.mediaIds?.[0] || '';
+              const rMed = rightCell.mediaIds?.[0] || '';
+              leftItems.push({
+                num: n,
+                text: cleanText(leftNum[2]),
+                pageNumber: ln.pageNumber,
+                bbox: ln.bbox,
+                mediaIds: [lMed, rMed].filter(Boolean),
+                leftMediaId: lMed,
+                rightMediaId: rMed,
+              });
+            }
+            if (rightLet) {
+              rightPool.push({ label: rightLet[1].toUpperCase(), text: cleanText(rightLet[2]), mediaId: rightCell.mediaIds?.[0] || '' });
+            } else if (rightCol || rightCell.mediaIds?.[0]) {
+              rightPool.push({ label: String.fromCharCode(65 + rightPool.length), text: rightCol, mediaId: rightCell.mediaIds?.[0] || '' });
+            }
+            continue;
+          }
+        }
       }
 
       // 1a. Dòng bảng 2 cột từ PDF/DOCX: "1. What's your name? \t A. My name is Hoa."
@@ -419,9 +566,15 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
         : taskMedia[idx]
         ? [taskMedia[idx].id]
         : [];
+      const rightOpt = rightPool[idx];
       const rightSummary = rightPool.length
         ? rightPool.map((r) => `${r.label}. ${r.text}`).join(' | ')
         : '';
+      const hasExplicitSides = Boolean(li.leftMediaId || li.rightMediaId);
+      const leftMediaId = hasExplicitSides ? (li.leftMediaId || '') : (matchedMedia[0] || '');
+      const rightMediaId = hasExplicitSides
+        ? (li.rightMediaId || rightOpt?.mediaId || '')
+        : (rightOpt?.mediaId || '');
       questions.push(
         makeQuestion(li.num, {
           type: 'matching_pair',
@@ -430,8 +583,8 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
             leftText: li.text || `Mục ${li.num}`,
             rightOptions: rightPool.map((r) => ({ label: r.label, text: r.text })),
             rightSummary,
-            leftMediaId: matchedMedia[0] || '',
-            rightMediaId: '',
+            leftMediaId,
+            rightMediaId,
           },
           mediaIds: matchedMedia,
           pageNumber: li.pageNumber,
@@ -440,7 +593,8 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
       );
     });
   } else {
-    // --- ĐẶC THÙ 2: Các dạng còn lại (Image Choice, True/False, MCQ, Unscramble, Look & Write, Reading, Writing, Speaking) ---
+    // --- ĐẶC THÙ 2: Các dạng còn lại (Image Choice, True/False, MCQ, Unscramble, Sentence Builder, Look & Write, Reading, Writing, Speaking) ---
+    let pendingPreMedia = [];
     for (const ln of lines) {
       const plain = cleanText(ln.plainText || ln.text);
       if (!plain && !(ln.mediaIds?.length)) continue;
@@ -448,6 +602,33 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
 
       // Bỏ dòng tiêu đề cột bảng "True   False" / "T   F"
       if (/^(?:true\s+false|t\s+f|yes\s+no|tick\s+cross)$/i.test(plain)) continue;
+
+      // Dòng chỉ chứa hình ảnh (thường gặp trong DOCX: hàng tranh nằm ngay dưới câu hỏi hoặc ngay trên dòng A B C)
+      if (!plain && ln.mediaIds?.length) {
+        if (lastQ && lastQ.type === 'image_choice' && lastQ.options?.length >= 2 && lastQ.options.every((o) => !o.mediaId)) {
+          if (ln.mediaIds.length === lastQ.options.length) {
+            lastQ.options = lastQ.options.map((o, oi) => ({ ...o, mediaId: ln.mediaIds[oi] }));
+            lastQ.mediaIds = (lastQ.mediaIds || []).filter((id) => !ln.mediaIds.includes(id));
+          } else if (ln.mediaIds.length >= 2 && ln.mediaIds.length <= 4 && lastQ.options.every((o) => !o.text)) {
+            lastQ.options = ln.mediaIds.map((mid, oi) => ({
+              id: `opt_${oi}`,
+              label: String.fromCharCode(65 + oi),
+              text: '',
+              mediaId: mid,
+            }));
+          } else {
+            lastQ.needsReview = true;
+            lastQ.reviewReason = `Phát hiện ${ln.mediaIds.length} ảnh nhưng có ${lastQ.options.length} phương án — thầy/cô kiểm tra lại.`;
+          }
+          continue;
+        }
+        if (lastQ && lastQ.type !== 'image_choice' && !(lastQ.mediaIds?.length)) {
+          lastQ.mediaIds = [...ln.mediaIds];
+          continue;
+        }
+        pendingPreMedia = [...ln.mediaIds];
+        continue;
+      }
 
       // Dòng Example mẫu -> tách riêng, 0 điểm
       if (plain && EXAMPLE_LINE_RE.test(plain)) {
@@ -458,6 +639,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
           mediaIds: ln.mediaIds || [],
         };
         lastQ = null;
+        pendingPreMedia = [];
         skippingExampleOpts = true;
         continue;
       }
@@ -483,22 +665,42 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
         }
 
         const inlineOpts = parseInlineOptions(rest);
+        const rowCellOpts = !inlineOpts && Array.isArray(ln.rowCells)
+          ? extractOptionsFromRowCells(ln.rowCells, defaultQType, 1)
+          : null;
+        const slashKind = detectSlashBuilderKind(rest);
         const scrambled = taskType === 'unscramble_letters' || defaultQType === 'unscramble_letters'
-          ? (detectScrambledLetters(rest) || rest)
-          : detectScrambledLetters(rest);
+          ? (slashKind === SENTENCE ? '' : (detectScrambledLetters(rest) || rest))
+          : (slashKind === WORD ? detectScrambledLetters(rest) : '');
 
         let qType = defaultQType;
-        if (inlineOpts) {
+        if (rowCellOpts) {
+          qType = rowCellOpts.hasMedia || rowCellOpts.isPureLetterLabels || taskType === 'listen_and_tick'
+            ? 'image_choice'
+            : 'single_choice';
+        } else if (inlineOpts) {
           qType = inlineOpts.isPureLetterLabels || taskType === 'listen_and_tick' ? 'image_choice' : 'single_choice';
+        } else if (slashKind === SENTENCE && !['true_false', 'single_choice', 'image_choice'].includes(defaultQType)) {
+          qType = 'sentence_builder';
         } else if (scrambled && (taskType === 'unscramble_letters' || taskType === 'look_and_write')) {
           qType = 'unscramble_letters';
         }
 
-        const promptText = inlineOpts
+        const promptText = rowCellOpts
+          ? (cleanText(ln.rowCells[0]?.text || '').replace(/^(?:(?:Câu|Question)\s*)?\d{1,3}\s*[.):\-]\s*/i, '').trim()
+              || (qType === 'image_choice' ? `Nghe và chọn hình đúng (Câu ${qNum})` : `Câu ${qNum}`))
+          : inlineOpts
           ? (inlineOpts.prefix || (qType === 'image_choice' ? `Nghe và chọn hình đúng (Câu ${qNum})` : `Câu ${qNum}`))
           : (rest || (qType === 'image_choice' ? `Nghe và chọn hình đúng (Câu ${qNum})` : `Câu ${qNum}`));
 
-        const opts = inlineOpts
+        let opts = rowCellOpts
+          ? rowCellOpts.options.map((o, oi) => ({
+              id: `opt_${oi}`,
+              label: o.label,
+              text: o.text,
+              mediaId: o.mediaId || '',
+            }))
+          : inlineOpts
           ? inlineOpts.options.map((o, oi) => ({
               id: `opt_${oi}`,
               label: o.label,
@@ -513,12 +715,33 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
             ]
           : [];
 
+        let qMediaIds = rowCellOpts
+          ? (ln.rowCells[0]?.mediaIds || [])
+          : [...(ln.mediaIds || [])];
+
+        if (!qMediaIds.length && pendingPreMedia.length > 0) {
+          if (qType === 'image_choice' && opts.length >= 2 && opts.every((o) => !o.mediaId) && pendingPreMedia.length === opts.length) {
+            opts = opts.map((o, oi) => ({ ...o, mediaId: pendingPreMedia[oi] }));
+          } else {
+            qMediaIds = [...pendingPreMedia];
+          }
+          pendingPreMedia = [];
+        } else {
+          pendingPreMedia = [];
+        }
+
+        // Nếu 1 dòng bảng/đoạn của câu image_choice mang đúng N ảnh khớp N phương án -> gắn ngay vào từng phương án A/B/C/D
+        if (qType === 'image_choice' && opts.length >= 2 && opts.every((o) => !o.mediaId) && qMediaIds.length === opts.length) {
+          opts = opts.map((o, oi) => ({ ...o, mediaId: qMediaIds[oi] }));
+          qMediaIds = [];
+        }
+
         const q = makeQuestion(qNum, {
           type: qType,
           prompt: promptText,
           options: opts,
           scrambledLetters: qType === 'unscramble_letters' ? scrambled : '',
-          mediaIds: ln.mediaIds || [],
+          mediaIds: qMediaIds,
           pageNumber: ln.pageNumber,
           bbox: ln.bbox,
         });
@@ -529,6 +752,21 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
 
       // Dòng phương án A / B / C / (D) nằm dưới câu hỏi hiện hành
       if (lastQ) {
+        const cellOpts = Array.isArray(ln.rowCells) ? extractOptionsFromRowCells(ln.rowCells, lastQ.type, 0) : null;
+        if (cellOpts) {
+          const optType = cellOpts.hasMedia || cellOpts.isPureLetterLabels || taskType === 'listen_and_tick'
+            ? 'image_choice'
+            : 'single_choice';
+          lastQ.type = optType;
+          lastQ.options = cellOpts.options.map((o, oi) => ({
+            id: `opt_${oi}`,
+            label: o.label,
+            text: o.text || lastQ.options?.[oi]?.text || '',
+            mediaId: o.mediaId || lastQ.options?.[oi]?.mediaId || '',
+          }));
+          lastQ.needsReview = false;
+          continue;
+        }
         const nextInlineOpts = parseInlineOptions(plain);
         if (nextInlineOpts && !nextInlineOpts.prefix) {
           const optType = nextInlineOpts.isPureLetterLabels || taskType === 'listen_and_tick' ? 'image_choice' : 'single_choice';
@@ -544,6 +782,14 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
               if(hits.length===1)nextInlineOpts.options[i].mediaId=hits[0].id;
             }
           }
+          // Với DOCX: nếu dòng nhãn A B C mang theo ảnh (hoặc vừa có hàng ảnh trước đó) -> gắn theo thứ tự
+          const candidateMedia = ln.mediaIds?.length ? ln.mediaIds : pendingPreMedia;
+          if (candidateMedia.length === nextInlineOpts.options.length) {
+            nextInlineOpts.options.forEach((o, oi) => {
+              if (!o.mediaId) o.mediaId = candidateMedia[oi];
+            });
+            pendingPreMedia = [];
+          }
           lastQ.options = nextInlineOpts.options.map((o, oi) => ({
             id: `opt_${oi}`,
             label: o.label,
@@ -553,14 +799,14 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
           lastQ.needsReview = false;
           continue;
         }
-        const singleOpt = plain.match(/^([A-Da-d])[.)]\s+(.+)$/);
-        if (singleOpt) {
+        const singleOpt = plain.match(/^([A-Da-d])[.)]\s*(.*)$/);
+        if (singleOpt && (singleOpt[2] || ln.mediaIds?.[0])) {
           const optIdx = singleOpt[1].toUpperCase().charCodeAt(0) - 65;
           if (lastQ.type !== 'single_choice' && lastQ.type !== 'image_choice') {
-            lastQ.type = 'single_choice';
+            lastQ.type = ln.mediaIds?.[0] && !singleOpt[2] ? 'image_choice' : 'single_choice';
             lastQ.options = [];
           }
-          if (optIdx === 0 && lastQ.options.every((o) => !o.text)) {
+          if (optIdx === 0 && lastQ.options.every((o) => !o.text && !o.mediaId)) {
             lastQ.options = [];
           }
           while (lastQ.options.length <= optIdx) {
@@ -571,8 +817,11 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
               mediaId: '',
             });
           }
-          lastQ.options[optIdx].text = cleanText(singleOpt[2]);
-          if (ln.mediaIds?.[0]) lastQ.options[optIdx].mediaId = ln.mediaIds[0];
+          if (singleOpt[2]) lastQ.options[optIdx].text = cleanText(singleOpt[2]);
+          if (ln.mediaIds?.[0]) {
+            lastQ.options[optIdx].mediaId = ln.mediaIds[0];
+            if (!lastQ.options[optIdx].text) lastQ.type = 'image_choice';
+          }
           lastQ.needsReview = false;
           continue;
         }
@@ -581,11 +830,32 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
           lastQ.prompt = `${lastQ.prompt}\n${plain}`.trim();
         }
         if (ln.mediaIds?.length) {
-          lastQ.mediaIds = [...new Set([...(lastQ.mediaIds || []), ...ln.mediaIds])];
+          lastQ.mediaIds = [...(lastQ.mediaIds || []), ...ln.mediaIds];
         }
       } else {
         // Dòng nằm trước câu 1 của Task -> đoạn văn đọc hiểu (Reading Passage) hoặc hướng dẫn bổ sung
         if (plain) passageLines.push(plain);
+      }
+    }
+
+    // Hậu xử lý: nếu câu image_choice có N ảnh trong q.mediaIds khớp N phương án trống -> chuyển vào từng phương án A/B/C/D
+    for (const q of questions) {
+      if (q.type === 'image_choice' && q.options?.length >= 2 && q.options.every((o) => !o.mediaId) && q.mediaIds?.length) {
+        if (q.mediaIds.length === q.options.length) {
+          q.options = q.options.map((o, oi) => ({ ...o, mediaId: q.mediaIds[oi] }));
+          q.mediaIds = [];
+        } else if (q.mediaIds.length >= 2 && q.mediaIds.length <= 4 && q.options.every((o) => !o.text)) {
+          q.options = q.mediaIds.map((mid, oi) => ({
+            id: `opt_${oi}`,
+            label: String.fromCharCode(65 + oi),
+            text: '',
+            mediaId: mid,
+          }));
+          q.mediaIds = [];
+        } else if (q.mediaIds.length > q.options.length) {
+          q.needsReview = true;
+          q.reviewReason = `Phát hiện ${q.mediaIds.length} ảnh nhưng có ${q.options.length} phương án — thầy/cô kiểm tra lại.`;
+        }
       }
     }
   }
@@ -756,26 +1026,48 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
 
   const isSectionLine = (ln) => {
     const plain = cleanText(ln.plainText || ln.text);
-    if (!plain || plain.length > 90) return false;
+    if (!plain || plain.length > 105) return false;
     // Không nhầm câu hỏi có chữ "listening" hoặc "reading" thành Section header
     if (/^\d+\s*[.):]/.test(plain)) return false;
-    if (/^(?:task|question|exercise|bài)\s*\d/i.test(plain)) return false;
+    if (/^(?:task|question|exercise|bài|câu)\s*\d/i.test(plain)) return false;
     if (TASK_VERB_RE.test(plain)) return false;
-    return SECTION_HEADER_RE.test(plain);
+    if (SECTION_HEADER_RE.test(plain)) return true;
+    // "Part A.", "Section B:", "Phần I – ..."
+    if (SECTION_PREFIX_ONLY_RE.test(plain)) return true;
+    return false;
   };
 
-  const matchTaskHeader = (ln) => {
+  const matchTaskHeader = (ln, hasActiveQuestions) => {
     const plain = cleanText(ln.plainText || ln.text);
     if (!plain) return null;
     const explicit = plain.match(TASK_HEADER_EXPLICIT_RE);
     if (explicit) {
       const keyword = plain.split(/\s+/)[0].toLowerCase();
       const rest = cleanText(explicit[2] || '');
-      // "Task 1." / "Exercise 1." / "Bài 1." luôn là Task cha; "Question 1." chỉ là Task cha nếu có động từ hướng dẫn
-      if (keyword !== 'question' || TASK_VERB_RE.test(rest) || !rest) {
+      const hasScoreHint = /\d+(?:[.,]\d+)?\s*(?:điểm|đ|pts?|points?)/i.test(rest);
+      const label = plain.split(/[.:\-–)]/)[0].trim();
+      // "Task 1", "Exercise 1", "Bài 1" luôn là Task cha, giữ nguyên cách gọi trong tài liệu gốc
+      if (['task', 'exercise', 'bài'].includes(keyword)) {
         return {
-          title: `${plain.split(/[.:\-–)]/)[0].trim()}`,
+          title: label,
           instruction: rest || plain,
+        };
+      }
+      // "Question 1" / "Câu 1" chỉ là Task cha khi thực sự mang động từ đề bài hoặc cấu trúc điểm của nhóm câu, không mặc định mọi câu đơn lẻ là Task
+      if (['question', 'câu'].includes(keyword)) {
+        if ((TASK_VERB_RE.test(rest) || hasScoreHint) && (!hasActiveQuestions || TASK_VERB_RE.test(rest))) {
+          return {
+            title: label,
+            instruction: rest || plain,
+          };
+        }
+        return null;
+      }
+      // "Part 1" / "Section 1" có động từ hướng dẫn thì coi là Task
+      if (TASK_VERB_RE.test(rest)) {
+        return {
+          title: label,
+          instruction: rest,
         };
       }
     }
@@ -796,9 +1088,20 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     if (!plain && !(ln.mediaIds?.length)) continue;
     if (plain && IGNORE_HEADER_FOOTER_RE.test(plain)) continue;
 
-    if(currentTask && !currentTask.lines.length && /^(?:nghe|nhìn tranh|đọc|sắp xếp|viết)[,\s]+.{8,}/i.test(plain)
-      && !/^(?:nghe|đọc|viết)\s*[-–(]/i.test(plain)){
-      currentTask.instruction=[currentTask.instruction,plain].filter(Boolean).join('\n');
+    // Dòng hướng dẫn tiếng Việt hoặc chú thích điểm nối tiếp ngay dưới dòng tiêu đề Task
+    if (
+      currentTask &&
+      !currentTask.lines.length &&
+      plain &&
+      !isSectionLine(ln) &&
+      !matchTaskHeader(ln, false) &&
+      !/^\d+\s*[.):]/.test(plain) &&
+      (/^(?:nghe|nhìn\s*tranh|đọc|sắp\s*xếp|viết|khoanh|nối|điền|chọn)[,\s]+.{6,}/i.test(plain) ||
+        /^\(\s*\d+\s*(?:câu|cặp|questions?|pairs?)\s*[x×*]/i.test(plain) ||
+        /^\(\s*\d+(?:[.,]\d+)?\s*(?:điểm|đ|pts?|points?)\s*\)$/i.test(plain)) &&
+      !/^(?:nghe|đọc|viết)\s*[-–(]/i.test(plain)
+    ) {
+      currentTask.instruction = [currentTask.instruction, plain].filter(Boolean).join('\n');
       continue;
     }
     if (ln.studioSection || isSectionLine(ln)) {
@@ -806,7 +1109,8 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
       continue;
     }
 
-    const tMatch = matchTaskHeader(ln);
+    const hasActiveQs = Boolean(currentTask && currentTask.lines.some((l) => /^\d+\s*[.):\-]/.test(cleanText(l.plainText || l.text))));
+    const tMatch = matchTaskHeader(ln, hasActiveQs);
     if (tMatch) {
       if (!currentSection) {
         const inferredSkill = /\blisten\b|nghe/i.test(tMatch.instruction) ? 'LISTENING' : 'READING AND WRITING';
@@ -877,27 +1181,83 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     }
   }
 
-  // 3. Xây dựng cấu trúc Exam -> Sections -> Tasks -> Questions
+  // 3. Xây dựng cấu trúc Exam -> Sections -> Tasks -> Questions & nhận diện chính xác điểm số
   const mediaList = extractedDoc?.mediaList || [];
+  const scoreWarnings = [];
   const sections = rawSections
     .filter((s) => s.tasks.length > 0)
     .map((sec, sIdx) => {
+      const secScoreSpec = parseScoreSpec(sec.title);
       const builtTasks = sec.tasks.map((rt, tIdx) => {
         const taskMedia = findMediaInRange(mediaList, rt.startPage, rt.startY, rt.endPage, rt.endY);
-        const rubric=rt.instruction.match(/(\d+)\s*(?:câu|questions?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|points?)/i);
-        const task=buildQuestionsForTask(rt, sIdx, tIdx, taskMedia, defaultPoints);
-        const items=task.questions.filter(q=>!q.isExample);
-        if(rubric && items.length===Number(rubric[1]))items.forEach(q=>q.points=Number(rubric[2].replace(',','.')));
+        const task = buildQuestionsForTask(rt, sIdx, tIdx, taskMedia, defaultPoints);
+        const spec = parseScoreSpec(`${rt.title}\n${rt.instruction}`);
+        const units = task.questions
+          .filter((q) => !q.isExample)
+          .flatMap((q) => (Array.isArray(q.pairs) && q.pairs.length ? q.pairs : [q]));
+
+        // Ưu tiên 1: Điểm từng câu được ghi rõ trong tài liệu (VD: "5 câu x 0,5 điểm = 2,5 điểm")
+        if (spec.perItemPoints != null && spec.perItemPoints > 0) {
+          units.forEach((u) => {
+            u.points = spec.perItemPoints;
+          });
+        } else if (spec.declaredTotal != null && spec.declaredTotal > 0 && units.length > 0) {
+          // Ưu tiên 2: Tài liệu chỉ ghi tổng điểm Task -> chia đều theo số đơn vị tính điểm
+          const totalCents = Math.round(spec.declaredTotal * 100);
+          if (totalCents >= units.length) {
+            units.forEach((u, ui) => {
+              u.points = (Math.floor(totalCents / units.length) + (ui < totalCents % units.length ? 1 : 0)) / 100;
+            });
+          }
+        }
+
+        const actualTaskPoints = Number(units.reduce((sum, u) => sum + Number(u.points || 0), 0).toFixed(2));
+        if (spec.declaredTotal != null) {
+          task.declaredPoints = spec.declaredTotal;
+          if (Math.abs(actualTaskPoints - spec.declaredTotal) > 0.01) {
+            const msg = `${task.title}: tổng điểm nhận diện (${actualTaskPoints}đ) chưa khớp tài liệu (${spec.declaredTotal}đ).`;
+            task.scoreWarning = msg;
+            scoreWarnings.push(msg);
+          }
+        }
+        if (spec.declaredCount != null && spec.declaredCount !== units.length) {
+          const msg = `${task.title}: nhận diện ${units.length} câu/đơn vị, tài liệu ghi ${spec.declaredCount}.`;
+          task.scoreWarning = task.scoreWarning ? `${task.scoreWarning} ${msg}` : msg;
+          scoreWarnings.push(msg);
+        }
         return task;
       });
+
+      const actualSecPoints = Number(
+        builtTasks
+          .flatMap((t) => t.questions.filter((q) => !q.isExample).flatMap((q) => (Array.isArray(q.pairs) && q.pairs.length ? q.pairs : [q])))
+          .reduce((sum, u) => sum + Number(u.points || 0), 0)
+          .toFixed(2)
+      );
+
+      let secScoreWarning = '';
+      if (secScoreSpec.declaredTotal != null && Math.abs(actualSecPoints - secScoreSpec.declaredTotal) > 0.01) {
+        secScoreWarning = `${sec.title}: tổng điểm nhận diện (${actualSecPoints}đ) chưa khớp tài liệu (${secScoreSpec.declaredTotal}đ).`;
+        scoreWarnings.push(secScoreWarning);
+      }
+
       return {
         id: makeStableId('sec', sIdx + 1),
         title: sec.title,
         skill: sec.skill,
         pageNumber: sec.startPage,
+        ...(secScoreSpec.declaredTotal != null ? { declaredPoints: secScoreSpec.declaredTotal } : {}),
+        ...(secScoreWarning ? { scoreWarning: secScoreWarning } : {}),
         tasks: builtTasks,
       };
     });
+
+  // Nếu tất cả Section đều khai báo tổng điểm (VD: 2.5 + 2.5 + 2.5 = 7.5), lưu declaredTotalPoints để không tự ép lên 10
+  const declaredSections = sections.filter((s) => Number.isFinite(s.declaredPoints));
+  const declaredTotalPoints =
+    declaredSections.length > 0 && declaredSections.length === sections.length
+      ? Number(declaredSections.reduce((sum, s) => sum + s.declaredPoints, 0).toFixed(2))
+      : null;
 
   // 4. CHỈ ghép đáp án nếu tài liệu thực sự có Answer Key (KHÔNG tự suy đoán)
   const answerQueue = parseAnswerKeyEntries(answerKeyRaw);
@@ -949,6 +1309,8 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     pages: extractedDoc?.pages || [],
     mediaMap: extractedDoc?.mediaMap || {},
     sections,
+    ...(declaredTotalPoints != null ? { declaredTotalPoints } : {}),
+    ...(scoreWarnings.length ? { scoreWarnings } : {}),
     audioScriptRaw,
     answerKeyRaw,
     hasAnswerKey: hasRealAnswerKey,

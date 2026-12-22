@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Check, AlertTriangle, Volume2, Image as ImageIcon, Plus, Trash2,
-  ChevronDown, ChevronRight, Sparkles, FileText, Copy, Menu
+  ChevronDown, ChevronRight, Sparkles, FileText, Copy, Menu, Scissors, MoreHorizontal
 } from 'lucide-react';
 import {
   PRIMARY_TASK_TYPES,
@@ -9,7 +9,12 @@ import {
   makeStableId,
   summarizeImportDocument,
 } from './primaryTaskTypes.js';
-import { cropImageUrlRegion } from './pdfImporter.js';
+import {
+  cropPdfRegion,
+  cropDocxDomRegion,
+  finalizeCroppedImage,
+  getNormalizedPagePoint,
+} from './cropHelper.js';
 import { estimateImportDocFirestoreBytes, formatBytes } from './mediaBudget.js';
 
 import { FrontMatter, moveBlock, newTask } from './ReviewBlocks.jsx';
@@ -34,24 +39,36 @@ import { MaterialPanel, MaterialFields } from './MaterialPanel.jsx';
 import { QuestionScore, Scores } from './Scores.jsx';
 import { IssueBar } from './IssueBar.jsx';
 
-function SharedPassage({ task, patch }) {
+function SharedPassage({ task, patch, forceOpen = false, onClose }) {
   const [editing, setEditing] = useState(false);
-  return editing || task.passage ? (
-    <textarea
-      rows={2}
-      aria-label="Đoạn đọc chung"
-      autoFocus={editing}
-      className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm"
-      value={task.passage || ''}
-      placeholder="Đoạn đọc chung..."
-      onKeyDown={(e) => handleFormatKeyDown(e, task.passage || '', (val) => patch({ passage: val }))}
-      onBlur={() => setEditing(false)}
-      onChange={(e) => patch({ passage: e.target.value })}
-    />
-  ) : (
-    <button type="button" className="text-xs font-semibold text-blue-700 hover:underline" onClick={() => setEditing(true)}>
-      + Thêm đoạn đọc chung
-    </button>
+  const open = editing || forceOpen || Boolean(task.passage);
+  if (!open) return null;
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+        <span>Đoạn đọc chung</span>
+        {!task.passage && (
+          <button
+            type="button"
+            className="text-slate-500 hover:text-slate-800"
+            onClick={() => { setEditing(false); onClose?.(); }}
+          >
+            Ẩn
+          </button>
+        )}
+      </div>
+      <textarea
+        rows={2}
+        aria-label="Đoạn đọc chung"
+        autoFocus={editing || forceOpen}
+        className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm"
+        value={task.passage || ''}
+        placeholder="Nhập đoạn đọc chung cho Task..."
+        onKeyDown={(e) => handleFormatKeyDown(e, task.passage || '', (val) => patch({ passage: val }))}
+        onBlur={() => { setEditing(false); if (!task.passage) onClose?.(); }}
+        onChange={(e) => patch({ passage: e.target.value })}
+      />
+    </div>
   );
 }
 
@@ -60,7 +77,7 @@ function withOptionImage(options, target, mediaId) {
   return options.map((o, i) => ((target.id ? o.id === target.id : i === target.index) ? { ...o, mediaId } : o));
 }
 
-function OptionImage({ label, src, media, select, upload }) {
+function OptionImage({ label, src, media, select, upload, onCrop }) {
   const file = useRef(null);
   const dialog = useRef(null);
   const [mode, setMode] = useState('');
@@ -87,6 +104,12 @@ function OptionImage({ label, src, media, select, upload }) {
         {src && <span className="text-[11px] font-semibold text-slate-500">Đổi ảnh:</span>}
         <button type="button" className={action} onClick={() => open('library')}>+ Ảnh tài liệu</button>
         <button type="button" className={action} onClick={() => file.current.click()}>+ Tải ảnh lên</button>
+        {onCrop && (
+          <button type="button" className={action + ' inline-flex items-center gap-1'} onClick={onCrop}>
+            <Scissors className="w-3 h-3" />
+            <span>Cắt ảnh</span>
+          </button>
+        )}
         <input
           ref={file}
           type="file"
@@ -136,7 +159,7 @@ function OptionImage({ label, src, media, select, upload }) {
 }
 
 // Khu vực hình ảnh hợp nhất duy nhất trên mỗi câu hỏi (loại bỏ trùng lặp)
-function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, onSelectDocMedia, onRemove, onCropPdf }) {
+function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, onSelectDocMedia, onRemove, onCrop }) {
   const fileRef = useRef(null);
   const zoomRef = useRef(null);
   const [zoomSrc, setZoomSrc] = useState('');
@@ -212,13 +235,14 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
             ))}
           </select>
         )}
-        {onCropPdf && (
+        {onCrop && (
           <button
             type="button"
-            onClick={onCropPdf}
-            className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 font-semibold hover:bg-blue-100"
+            onClick={onCrop}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 font-semibold hover:bg-blue-100"
           >
-            Cắt ảnh PDF
+            <Scissors className="w-3.5 h-3.5" />
+            <span>Cắt ảnh</span>
           </button>
         )}
       </div>
@@ -304,16 +328,8 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
         media={mediaList}
         upload={(file) => attachImage(q.id, file, target)}
         select={(mediaId) => patch({ options: withOptionImage(q.options, target, mediaId) })}
+        onCrop={onCropOption}
       />
-      {onCropOption && (
-        <button
-          type="button"
-          onClick={onCropOption}
-          className="text-[11px] text-blue-700 font-semibold hover:underline"
-        >
-          Cắt ảnh cho {opt.label}
-        </button>
-      )}
     </div>
   );
 }
@@ -392,8 +408,8 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, change, patch, upload, 
 
 // Khung câu hỏi chuẩn 6 phần tinh giản + kéo thả trực tiếp giống PowerPoint
 function DraggableQuestionCard({
-  q, qIdx, sec, task, importDoc, mediaList, activePage,
-  change, patch, attachImage, upload, onBusy, onDelete, onDuplicate, onMoveBlock,
+  q, qIdx, sec, task, importDoc, mediaList, canCrop,
+  change, patch, attachImage, upload, onBusy, onDelete, onDuplicate,
   onStartCrop, audioOpen, onToggleAudio,
 }) {
   const { props, dragClass } = useCardDrag({
@@ -438,18 +454,21 @@ function DraggableQuestionCard({
             value={q.type}
             onChange={(e) => {
               const nt = e.target.value;
+              const isMcq = (t) => t === 'single_choice' || t === 'image_choice';
+              const isTextAns = (t) => ['short_answer', 'look_and_write', 'fill_in_blanks'].includes(t);
+              const keepAnswer = (isMcq(q.type) && isMcq(nt)) || (isTextAns(q.type) && isTextAns(nt));
               patch({
                 type: nt,
-                multiple: false,
+                multiple: isMcq(nt) ? Boolean(q.multiple) : false,
                 manualType: true,
                 builder: undefined,
                 scrambledLetters: '',
-                answer: '',
-                answerStatus: 'missing',
+                answer: keepAnswer ? q.answer : '',
+                answerStatus: keepAnswer && String(q.answer ?? '').trim() ? 'matched' : 'missing',
                 statements: nt === 'true_false' ? q.statements || [] : [],
                 needsReview: nt === 'needs_review',
                 options:
-                  (nt === 'single_choice' || nt === 'image_choice') && !(q.options?.length >= 2)
+                  isMcq(nt) && !(q.options?.length >= 2)
                     ? [
                         { id: crypto.randomUUID(), label: 'A', text: '', mediaId: '' },
                         { id: crypto.randomUUID(), label: 'B', text: '', mediaId: '' },
@@ -568,9 +587,9 @@ function DraggableQuestionCard({
             pair: q.pair && q.pair.leftMediaId === id ? { ...q.pair, leftMediaId: '' } : q.pair,
           })
         }
-        onCropPdf={
-          activePage?.previewUrl
-            ? () => onStartCrop({ sectionId: sec.id, taskId: task.id, questionId: q.id, label: `${task.title} - Câu ${q.questionRef || qIdx + 1}` })
+        onCrop={
+          canCrop
+            ? () => onStartCrop({ sectionId: sec.id, taskId: task.id, questionId: q.id, pageNumber: q.pageNumber || task.pageNumber || 1, label: `${task.title} - Câu ${q.questionRef || qIdx + 1}` })
             : null
         }
       />
@@ -591,13 +610,14 @@ function DraggableQuestionCard({
                 patch={patch}
                 attachImage={attachImage}
                 onCropOption={
-                  activePage?.previewUrl
+                  canCrop
                     ? () =>
                         onStartCrop({
                           sectionId: sec.id,
                           taskId: task.id,
                           questionId: q.id,
                           optionIdx: oIdx,
+                          pageNumber: q.pageNumber || task.pageNumber || 1,
                           label: `Câu ${q.questionRef || qIdx + 1} - Hình ${opt.label}`,
                         })
                     : null
@@ -703,17 +723,17 @@ function DraggableQuestionCard({
         </div>
       )}
 
-      {/* 6. LỜI GIẢI VÀ NỘI DUNG BỔ SUNG (CUỐI KHUNG, MẶC ĐỊNH THU GỌN, BAO GỒM AUDIO SCRIPT) */}
-      <QuestionSupplementary q={q} patch={patch} onMoveBlock={onMoveBlock} />
+      {/* 6. LỜI GIẢI VÀ NỘI DUNG BỔ SUNG (CUỐI KHUNG, MẶC ĐỊNH THU GỌN: CHỈ LỜI GIẢI & AUDIO SCRIPT) */}
+      <QuestionSupplementary q={q} patch={patch} />
     </div>
   );
 }
 
-// Khung Task kéo thả trực tiếp (không có OrderTools ⠿ Kéo / ↑ / ↓ / + Trước / + Sau)
+// Khung Task thiết kế lại đơn giản, rộng rãi: Tên Task | Đề bài song ngữ toàn chiều rộng + 1 nút âm thanh gọn
 function DraggableTaskCard({
-  sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, activePage,
+  sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, canCrop,
   change, patch, upload, onBusy, addQuestionToTask, deleteQuestion, duplicateQuestion,
-  move, updateTask, attachImage, onStartCrop, defaultPoints, openAudioIds, toggleAudioId,
+  updateTask, attachImage, onStartCrop, defaultPoints, openAudioIds, toggleAudioId,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'tasks',
@@ -721,94 +741,134 @@ function DraggableTaskCard({
     id: task.id,
     change,
   });
+  const [showPassageEditor, setShowPassageEditor] = useState(false);
+  const taskAudioOpen = Boolean(openAudioIds[task.id]);
+  const instructionRows = Math.max(2, Math.min(5, String(task.instruction || '').split('\n').length + (String(task.instruction || '').length > 75 ? 1 : 0)));
 
   return (
     <div
       {...props}
       id={'studio-task-' + task.id}
-      className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 ${dragClass}`}
+      className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 ${dragClass}`}
     >
-      <div className="studio-drag-header flex flex-wrap items-center gap-1.5">
-        <span className="text-xs text-slate-400 select-none" title="Giữ và kéo khung Task để thay đổi thứ tự">⋮⋮</span>
-        <button
-          type="button"
-          aria-expanded={!isCollapsed}
-          aria-label={'Mở hoặc thu gọn ' + task.title}
-          onClick={onToggleCollapse}
-          className="p-0.5 rounded hover:bg-slate-200 text-slate-600"
-        >
-          {isCollapsed ? <ChevronRight size={17} /> : <ChevronDown size={17} />}
-        </button>
-        <div className="flex flex-1 items-center rounded-lg bg-white border border-slate-200 px-2 text-sm min-w-[200px]">
-          <input
-            aria-label="Tên Task"
-            className="font-bold text-blue-900 bg-transparent outline-none"
-            style={{ width: Math.min(32, Math.max(6, (task.title || '').length + 1)) + 'ch', maxWidth: '45%' }}
-            value={task.title || ''}
-            onChange={(e) => patch(task.id)({ title: e.target.value })}
-          />
-          {task.title && !/[.:!?]$/.test(task.title) && <span className="mr-1">.</span>}
+      {/* HÀNG 1: TÊN TASK GỌN | ĐỀ BÀI SONG NGỮ CHIẾM TOÀN BỘ CHIỀU RỘNG CÒN LẠI */}
+      <div className="studio-drag-header flex items-start gap-2">
+        <div className="flex items-center gap-1 pt-1.5 shrink-0">
+          <span className="text-xs text-slate-400 select-none" title="Giữ và kéo khung Task để thay đổi thứ tự">⋮⋮</span>
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
+            aria-label={'Mở hoặc thu gọn ' + task.title}
+            onClick={onToggleCollapse}
+            className="p-0.5 rounded hover:bg-slate-200 text-slate-600"
+          >
+            {isCollapsed ? <ChevronRight size={17} /> : <ChevronDown size={17} />}
+          </button>
+        </div>
+
+        <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-start gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+            <input
+              aria-label="Tên Task"
+              className="font-extrabold text-sm text-blue-900 bg-transparent outline-none"
+              style={{ width: Math.min(20, Math.max(6, (task.title || '').length + 1)) + 'ch' }}
+              value={task.title || ''}
+              onChange={(e) => patch(task.id)({ title: e.target.value })}
+            />
+            <span className="text-slate-300 font-bold select-none hidden sm:inline" aria-hidden="true">|</span>
+          </div>
           <textarea
-            rows={1}
+            rows={instructionRows}
             aria-label="Hướng dẫn Task"
-            className="flex-1 p-1 text-slate-800 bg-transparent outline-none"
-            style={{ fieldSizing: 'content' }}
-            placeholder="Hướng dẫn Task"
+            className="flex-1 min-w-0 w-full text-sm leading-relaxed text-slate-800 bg-transparent outline-none resize-y"
+            placeholder="Nhập đề bài / hướng dẫn tiếng Anh và tiếng Việt..."
             value={task.instruction || ''}
             onKeyDown={(e) => handleFormatKeyDown(e, task.instruction || '', (val) => patch(task.id)({ instruction: val }))}
             onChange={(e) => patch(task.id)({ instruction: e.target.value })}
           />
         </div>
-        <select
-          aria-label="Dạng Task"
-          value={task.taskType}
-          onChange={(e) => {
-            const nextType = e.target.value;
-            const meta = PRIMARY_TASK_TYPES[nextType];
-            updateTask(sec.id, task.id, (t) => ({
-              ...t,
-              taskType: nextType,
-              questions: meta?.defaultQuestionType === 'matching_pair' && !t.questions.length ? [newMatch(defaultPoints)] : t.questions,
-              isListening: Boolean(meta?.isListening),
-              missingAudio: Boolean(meta?.isListening && !t.audioUrl),
-            }));
-          }}
-          className="px-2 py-1 text-xs font-semibold border border-slate-200 rounded-lg bg-white max-w-[190px]"
-        >
-          {Object.values(PRIMARY_TASK_TYPES).map((tm) => (
-            <option key={tm.id} value={tm.id}>{tm.label}</option>
-          ))}
-        </select>
-        {task.isListening && !task.audioUrl && !sec.audioUrl && !task.questions.every((q) => q.audioUrl) && (
-          <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-bold">
-            Chưa có âm thanh
-          </span>
-        )}
       </div>
 
       {!isCollapsed && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <AudioPanel
-              compact
-              node={{ maxPlays: importDoc.maxPlays, ...task }}
-              scope="Task"
-              patch={patch(task.id)}
-              upload={upload}
-              onBusy={onBusy}
-            />
-            <MaterialFields node={task} patch={patch(task.id)} />
-            <SharedPassage task={task} patch={patch(task.id)} />
-            {!task.questions.some((q) => q.type === 'matching') && (
+        <div className="space-y-2.5">
+          {/* HÀNG 2: NÚT ÂM THANH GỌN + CẢNH BÁO + MENU BỔ SUNG THU GỌN */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => change((doc) => insertAt(doc, 'questions', task.id, task.questions.length, newMatch(defaultPoints)))}
-                className="text-xs font-semibold text-blue-700 hover:underline"
+                aria-expanded={taskAudioOpen}
+                onClick={() => toggleAudioId(task.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition ${
+                  task.audioUrl
+                    ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                    : taskAudioOpen
+                    ? 'bg-blue-50 border-blue-300 text-blue-800'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-indigo-50/60 hover:border-indigo-200'
+                }`}
               >
-                + Nối cặp
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>{task.audioUrl ? `♫ ${task.audioName || 'Đã gắn âm thanh'}` : '+ Thêm âm thanh'}</span>
               </button>
-            )}
+              {task.isListening && !task.audioUrl && !sec.audioUrl && !task.questions.every((q) => q.audioUrl) && (
+                <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                  Chưa có âm thanh
+                </span>
+              )}
+              {task.scoreWarning && (
+                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-semibold" title={task.scoreWarning}>
+                  ⚠ {task.scoreWarning}
+                </span>
+              )}
+            </div>
+
+            <details className="relative">
+              <summary className="list-none cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-semibold select-none">
+                <MoreHorizontal className="w-3.5 h-3.5" />
+                <span>Bổ sung</span>
+              </summary>
+              <div className="mt-1.5 p-2.5 rounded-xl border border-slate-200 bg-white shadow-sm space-y-2 min-w-[240px]">
+                <MaterialFields node={task} patch={patch(task.id)} />
+                <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-100">
+                  {!task.passage && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPassageEditor(true)}
+                      className="text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      + Thêm đoạn đọc chung
+                    </button>
+                  )}
+                  {!task.questions.some((q) => q.type === 'matching') && (
+                    <button
+                      type="button"
+                      onClick={() => change((doc) => insertAt(doc, 'questions', task.id, task.questions.length, newMatch(defaultPoints)))}
+                      className="text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      + Nối cặp
+                    </button>
+                  )}
+                </div>
+              </div>
+            </details>
           </div>
+
+          {/* KHU VỰC CẤU HÌNH ÂM THANH TASK (MẶC ĐỊNH THU GỌN) */}
+          <AudioPanel
+            node={{ maxPlays: importDoc.maxPlays, ...task }}
+            scope="Task"
+            patch={patch(task.id)}
+            upload={upload}
+            onBusy={onBusy}
+            expanded={taskAudioOpen}
+          />
+
+          {/* ĐOẠN ĐỌC CHUNG (LUÔN HIỆN KHI TASK ĐÃ CÓ NGỮ LIỆU ĐỌC HIỂU HOẶC ĐANG THÊM) */}
+          <SharedPassage
+            task={task}
+            patch={patch(task.id)}
+            forceOpen={showPassageEditor}
+            onClose={() => setShowPassageEditor(false)}
+          />
 
           {/* Example mẫu (0 điểm) */}
           {task.example && (
@@ -862,8 +922,8 @@ function DraggableTaskCard({
                         onDelete={() => deleteQuestion(sec.id, task.id, q.id)}
                         onDuplicate={() => duplicateQuestion(sec.id, task.id, q, qIdx)}
                         crop={
-                          importDoc.pages?.some((p) => p.previewUrl)
-                            ? (side) => onStartCrop({ questionId: q.id, side, label: 'Cặp nối · Câu ' + q.questionRef })
+                          canCrop
+                            ? (side) => onStartCrop({ questionId: q.id, side, pageNumber: q.pageNumber || task.pageNumber || 1, label: 'Cặp nối · Câu ' + q.questionRef })
                             : null
                         }
                         audioOpen={Boolean(openAudioIds[q.id])}
@@ -877,7 +937,7 @@ function DraggableTaskCard({
                         task={task}
                         importDoc={importDoc}
                         mediaList={mediaList}
-                        activePage={activePage}
+                        canCrop={canCrop}
                         change={change}
                         patch={patch(q.id)}
                         attachImage={attachImage}
@@ -885,7 +945,6 @@ function DraggableTaskCard({
                         onBusy={onBusy}
                         onDelete={() => deleteQuestion(sec.id, task.id, q.id)}
                         onDuplicate={() => duplicateQuestion(sec.id, task.id, q, qIdx)}
-                        onMoveBlock={(to) => move(q, 'question', to, task.id)}
                         onStartCrop={onStartCrop}
                         audioOpen={Boolean(openAudioIds[q.id])}
                         onToggleAudio={() => toggleAudioId(q.id)}
@@ -903,11 +962,11 @@ function DraggableTaskCard({
   );
 }
 
-// Khung Section kéo thả trực tiếp
+// Khung Section tinh giản: bỏ thanh "+ Thêm âm thanh · Section" khỏi giao diện chính (vẫn bảo toàn âm thanh Section của đề cũ nếu đã có)
 function DraggableSectionCard({
-  sec, si, importDoc, mediaList, activePage, collapsedTasks, setCollapsedTasks,
+  sec, si, importDoc, mediaList, canCrop, collapsedTasks, setCollapsedTasks,
   change, patch, upload, onBusy, updateSections, addQuestionToTask, deleteQuestion,
-  duplicateQuestion, move, updateTask, attachImage, onStartCrop, defaultPoints,
+  duplicateQuestion, updateTask, attachImage, onStartCrop, defaultPoints,
   openAudioIds, toggleAudioId,
 }) {
   const { props, dragClass } = useCardDrag({
@@ -954,9 +1013,20 @@ function DraggableSectionCard({
         </div>
       </div>
 
-      <div className="px-3 pt-2">
-        <AudioPanel compact node={sec} scope="Section" patch={patch(sec.id)} upload={upload} onBusy={onBusy} />
-      </div>
+      {sec.scoreWarning && (
+        <div className="px-3 pt-2">
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-semibold text-amber-900">
+            ⚠ {sec.scoreWarning}
+          </div>
+        </div>
+      )}
+
+      {/* Bảo toàn dữ liệu âm thanh Section của đề cũ nếu đã tồn tại */}
+      {sec.audioUrl && (
+        <div className="px-3 pt-2">
+          <AudioPanel compact node={sec} scope="Section (đề cũ)" patch={patch(sec.id)} upload={upload} onBusy={onBusy} />
+        </div>
+      )}
 
       <div className="p-3 space-y-3">
         {!sec.tasks.length && <EmptyDropZone kind="tasks" parent={sec.id} label="Kéo thả Task vào Section này" change={change} />}
@@ -969,7 +1039,7 @@ function DraggableSectionCard({
             onToggleCollapse={() => setCollapsedTasks((prev) => ({ ...prev, [task.id]: !prev[task.id] }))}
             importDoc={importDoc}
             mediaList={mediaList}
-            activePage={activePage}
+            canCrop={canCrop}
             change={change}
             patch={patch}
             upload={upload}
@@ -977,7 +1047,6 @@ function DraggableSectionCard({
             addQuestionToTask={addQuestionToTask}
             deleteQuestion={deleteQuestion}
             duplicateQuestion={duplicateQuestion}
-            move={move}
             updateTask={updateTask}
             attachImage={attachImage}
             onStartCrop={onStartCrop}
@@ -1022,6 +1091,8 @@ export default function ImportReviewWorkspace({
   );
   const [cropTarget, setCropTarget] = useState(null);
   const [dragBox, setDragBox] = useState(null);
+  const [pendingCrop, setPendingCrop] = useState(null);
+  const [croppingBusy, setCroppingBusy] = useState(false);
   const [collapsedTasks, setCollapsedTasks] = useState({});
   const [openAudioIds, setOpenAudioIds] = useState({});
   const [busyConfirm, setBusyConfirm] = useState(false);
@@ -1069,6 +1140,7 @@ export default function ImportReviewWorkspace({
 
   const pages = importDoc.pages || [];
   const activePage = pages.find((p) => p.pageNumber === activePageNum) || pages[0] || null;
+  const canCrop = pages.some((p) => Boolean(p.previewUrl || p.docxBlocks?.length));
   const mediaList = Object.values(importDoc.mediaMap || {});
 
   const move = (block, from, to, taskId) => onChangeDoc(moveBlock(importDoc, block, from, to, taskId, defaultPoints));
@@ -1231,40 +1303,55 @@ export default function ImportReviewWorkspace({
   };
 
   const startCrop = (target) => {
-    if (target.pageNumber) setActivePageNum(target.pageNumber);
+    if (target.pageNumber && pages.some((p) => p.pageNumber === target.pageNumber)) {
+      setActivePageNum(target.pageNumber);
+    }
     setHidden(false);
+    setDragBox(null);
+    setPendingCrop(null);
     setCropTarget(target);
   };
 
-  // --- Cắt vùng ảnh tương tác trực tiếp trên trang PDF bên trái ---
-  const getRelativePoint = (e) => {
-    const rect = pageContainerRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    return { x, y };
+  const cancelCrop = () => {
+    setCropTarget(null);
+    setDragBox(null);
+    setPendingCrop(null);
+    setCroppingBusy(false);
   };
 
+  const switchCropPage = (pageNum) => {
+    setActivePageNum(pageNum);
+    setDragBox(null);
+    setPendingCrop(null);
+  };
+
+  // --- Cắt vùng ảnh tương tác trực tiếp trên trang PDF & DOCX bên trái (có xem trước + xác nhận) ---
+  const activePageCroppable = Boolean(activePage?.previewUrl || activePage?.docxBlocks?.length);
+
   const handleCropMouseDown = (e) => {
-    if (!cropTarget || !activePage?.previewUrl) return;
+    if (!cropTarget || !activePageCroppable || croppingBusy) return;
     e.preventDefault();
-    const pt = getRelativePoint(e);
+    e.stopPropagation();
+    const pt = getNormalizedPagePoint(pageContainerRef.current, e.clientX, e.clientY);
     if (!pt) return;
+    setPendingCrop(null);
     setDragBox({ startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y });
   };
 
   const handleCropMouseMove = (e) => {
     if (!dragBox) return;
-    const pt = getRelativePoint(e);
+    e.stopPropagation();
+    const pt = getNormalizedPagePoint(pageContainerRef.current, e.clientX, e.clientY);
     if (!pt) return;
     setDragBox((prev) => (prev ? { ...prev, curX: pt.x, curY: pt.y } : null));
   };
 
-  const handleCropMouseUp = async () => {
-    if (!dragBox || !cropTarget || !activePage?.previewUrl) {
+  const handleCropMouseUp = async (e) => {
+    if (!dragBox || !cropTarget || !activePageCroppable) {
       setDragBox(null);
       return;
     }
+    e?.stopPropagation?.();
     const x = Math.min(dragBox.startX, dragBox.curX);
     const y = Math.min(dragBox.startY, dragBox.curY);
     const w = Math.abs(dragBox.curX - dragBox.startX);
@@ -1272,25 +1359,46 @@ export default function ImportReviewWorkspace({
     setDragBox(null);
 
     if (w < 0.02 || h < 0.02) return;
-    const croppedDataUrl = await cropImageUrlRegion(activePage.previewUrl, { x, y, w, h }, 820, 0.82);
-    if (!croppedDataUrl) return;
+    setCroppingBusy(true);
+    try {
+      const rawUrl = activePage.previewUrl
+        ? await cropPdfRegion(activePage.previewUrl, { x, y, w, h }, 820, 0.82)
+        : await cropDocxDomRegion(pageContainerRef.current, { x, y, w, h }, 820, 0.82);
+      const dataUrl = await finalizeCroppedImage(rawUrl);
+      if (!dataUrl) {
+        setError('Không thể cắt vùng đã chọn. Hãy kéo chọn lại vùng chứa hình ảnh.');
+        return;
+      }
+      setPendingCrop({
+        bbox: { x, y, w, h },
+        dataUrl,
+        pageNumber: activePage.pageNumber,
+        sourceKind: activePage.previewUrl ? 'pdf_manual_crop' : 'docx_manual_crop',
+      });
+    } finally {
+      setCroppingBusy(false);
+    }
+  };
 
-    const newMediaId = makeStableId('med_crop', activePage.pageNumber, Date.now());
+  const confirmCrop = () => {
+    if (!cropTarget || !pendingCrop?.dataUrl) return;
+    const { bbox, dataUrl, pageNumber, sourceKind } = pendingCrop;
+    const newMediaId = makeStableId('med_crop', pageNumber, Date.now());
     const newAsset = {
       id: newMediaId,
-      name: `Cắt trang ${activePage.pageNumber} (${cropTarget.label})`,
-      source: 'pdf_manual_crop',
-      pageNumber: activePage.pageNumber,
-      bbox: { x, y, w, h },
-      dataUrl: croppedDataUrl,
+      name: `Cắt trang ${pageNumber} (${cropTarget.label})`,
+      source: sourceKind,
+      pageNumber,
+      bbox,
+      dataUrl,
     };
 
     if (cropTarget.side) {
       onChangeDoc((doc) => editSide(doc, cropTarget.questionId, cropTarget.side, { mediaId: newMediaId }, newAsset));
-      setCropTarget(null);
-      setDragBox(null);
+      cancelCrop();
       return;
     }
+
     const nextMediaMap = { ...(importDoc.mediaMap || {}), [newMediaId]: newAsset };
     const nextSections = (importDoc.sections || []).map((sec) => {
       if (sec.id !== cropTarget.sectionId) return sec;
@@ -1311,7 +1419,7 @@ export default function ImportReviewWorkspace({
               return {
                 ...q,
                 mediaIds: [newMediaId, ...(q.mediaIds || []).filter((id) => id !== newMediaId)],
-                pageNumber: activePage.pageNumber,
+                pageNumber,
               };
             }),
           };
@@ -1320,15 +1428,26 @@ export default function ImportReviewWorkspace({
     });
 
     onChangeDoc({ ...importDoc, mediaMap: nextMediaMap, sections: nextSections });
-    setCropTarget(null);
+    cancelCrop();
   };
 
-  const dragPreviewStyle = dragBox
+  const activeBox = dragBox
     ? {
-        left: `${Math.min(dragBox.startX, dragBox.curX) * 100}%`,
-        top: `${Math.min(dragBox.startY, dragBox.curY) * 100}%`,
-        width: `${Math.abs(dragBox.curX - dragBox.startX) * 100}%`,
-        height: `${Math.abs(dragBox.curY - dragBox.startY) * 100}%`,
+        x: Math.min(dragBox.startX, dragBox.curX),
+        y: Math.min(dragBox.startY, dragBox.curY),
+        w: Math.abs(dragBox.curX - dragBox.startX),
+        h: Math.abs(dragBox.curY - dragBox.startY),
+      }
+    : pendingCrop && pendingCrop.pageNumber === activePage?.pageNumber
+    ? pendingCrop.bbox
+    : null;
+
+  const dragPreviewStyle = activeBox
+    ? {
+        left: `${activeBox.x * 100}%`,
+        top: `${activeBox.y * 100}%`,
+        width: `${activeBox.w * 100}%`,
+        height: `${activeBox.h * 100}%`,
       }
     : null;
 
@@ -1485,7 +1604,7 @@ export default function ImportReviewWorkspace({
                   <button
                     key={pg.pageNumber}
                     type="button"
-                    onClick={() => setActivePageNum(pg.pageNumber)}
+                    onClick={() => switchCropPage(pg.pageNumber)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
                       activePageNum === pg.pageNumber
                         ? 'bg-slate-900 text-white border-slate-900'
@@ -1502,46 +1621,83 @@ export default function ImportReviewWorkspace({
             </div>
 
             {cropTarget && (
-              <div className="bg-blue-600 text-white px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 shrink-0">
-                <span>
-                  Cắt ảnh PDF cho: <u>{cropTarget.label}</u> — Kéo chuột khoanh vùng ảnh bên dưới.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => { setCropTarget(null); setDragBox(null); }}
-                  className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white text-xs"
-                >
-                  Hủy cắt
-                </button>
+              <div role="region" aria-label="Chế độ cắt ảnh" className="bg-blue-700 text-white px-3 py-2.5 text-xs space-y-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                  <span>
+                    ✂ Cắt ảnh cho: <u>{cropTarget.label}</u>
+                    {!pendingCrop && ' — Chọn trang và kéo chuột khoanh vùng ảnh bên dưới.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancelCrop}
+                    className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-bold"
+                  >
+                    Hủy
+                  </button>
+                </div>
+                {croppingBusy && (
+                  <div className="text-[11px] text-blue-100">Đang xử lý vùng ảnh đã chọn...</div>
+                )}
+                {pendingCrop?.dataUrl && (
+                  <div className="rounded-xl bg-white text-slate-900 p-2 flex flex-wrap items-center gap-3 shadow-sm">
+                    <img
+                      src={pendingCrop.dataUrl}
+                      alt="Xem trước ảnh đã cắt"
+                      className="h-16 max-w-[140px] object-contain rounded border border-slate-200 bg-slate-50 p-0.5"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 flex-1">
+                      <button
+                        type="button"
+                        onClick={confirmCrop}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                      >
+                        Cắt và gắn ảnh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingCrop(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold"
+                      >
+                        Kéo chọn lại
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 space-y-4">
-              {activePage?.previewUrl ? (
+              {activePage?.previewUrl || activePage?.docxBlocks?.length ? (
                 <div
                   ref={pageContainerRef}
+                  data-crop-surface="true"
                   onMouseDown={handleCropMouseDown}
                   onMouseMove={handleCropMouseMove}
                   onMouseUp={handleCropMouseUp}
-                  className={`relative mx-auto w-full bg-white rounded-xl shadow-md border border-slate-300 select-none overflow-hidden ${
-                    cropTarget ? 'cursor-crosshair ring-4 ring-blue-400/50' : ''
-                  }`}
+                  className={`relative mx-auto w-full rounded-xl overflow-hidden ${
+                    activePage?.previewUrl ? 'bg-white shadow-md border border-slate-300' : ''
+                  } ${cropTarget ? 'cursor-crosshair select-none ring-4 ring-blue-500/50' : ''}`}
                 >
-                  <img
-                    src={activePage.previewUrl}
-                    alt={`Trang gốc ${activePage.pageNumber}`}
-                    draggable={false}
-                    className="w-full h-auto block"
-                  />
+                  {activePage?.previewUrl ? (
+                    <img
+                      src={activePage.previewUrl}
+                      alt={`Trang gốc ${activePage.pageNumber}`}
+                      draggable={false}
+                      className="w-full h-auto block"
+                    />
+                  ) : (
+                    <div className={cropTarget ? 'pointer-events-none select-none' : ''}>
+                      <DocxPageSheet page={activePage} mediaMap={importDoc.mediaMap || {}} />
+                    </div>
+                  )}
                   {dragPreviewStyle && (
                     <div
                       style={dragPreviewStyle}
-                      className="absolute border-2 border-blue-600 bg-blue-500/20 pointer-events-none"
+                      data-crop-selection="true"
+                      className="absolute border-2 border-blue-600 bg-blue-500/20 shadow-[0_0_0_9999px_rgba(15,23,42,0.18)] pointer-events-none z-10"
                     />
                   )}
                 </div>
-              ) : activePage?.docxBlocks?.length ? (
-                <DocxPageSheet page={activePage} mediaMap={importDoc.mediaMap || {}} />
               ) : (
                 <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
                   <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -1644,7 +1800,7 @@ export default function ImportReviewWorkspace({
                 si={si}
                 importDoc={importDoc}
                 mediaList={mediaList}
-                activePage={activePage}
+                canCrop={canCrop}
                 collapsedTasks={collapsedTasks}
                 setCollapsedTasks={setCollapsedTasks}
                 change={onChangeDoc}
@@ -1655,7 +1811,6 @@ export default function ImportReviewWorkspace({
                 addQuestionToTask={addQuestionToTask}
                 deleteQuestion={deleteQuestion}
                 duplicateQuestion={duplicateQuestion}
-                move={move}
                 updateTask={updateTask}
                 attachImage={attachImage}
                 onStartCrop={startCrop}

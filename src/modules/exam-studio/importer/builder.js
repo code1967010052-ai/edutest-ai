@@ -46,23 +46,78 @@ export function repunctuate(builder,punctuation){
   return {...builder,parts,punctuation,order:shuffle([...parts,...builder.extras]).map(t=>t.id)};
 }
 
+// Phân biệt chuỗi sắp xếp chữ cái ("a / c / t") với chuỗi sắp xếp từ thành câu ("kite / a / It's")
+export function parseSlashPieces(rawText) {
+  const cleaned = String(rawText || '')
+    .normalize('NFC')
+    .replace(/\n\s*[_.…\-–—]{3,}\s*$/u, '')
+    .replace(/\s*(?:→|->|=>)\s*[_.…\-–—]*\s*$/u, '')
+    .replace(/\s+[_.…]{3,}\s*$/u, '')
+    .trim();
+  if (!cleaned.includes('/')) return [];
+  return cleaned
+    .split(/\s*\/\s*/u)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+export function detectSlashBuilderKind(rawText) {
+  const pieces = parseSlashPieces(rawText);
+  if (pieces.length < 2) return null;
+  if (pieces.length >= 3 && pieces.every((x) => /^\p{L}\p{M}*$/u.test(x))) {
+    return WORD;
+  }
+  // Chuỗi sắp xếp từ: có ít nhất 1 từ dài >= 2 ký tự (kể cả viết tắt It's, I'm, Don't, Let's) và không chứa câu quá dài
+  const allWordLike = pieces.every(
+    (x) => x.length <= 45 && /[\p{L}\p{N}]/u.test(x) && !/^(?:true|false|yes|no|t|f)$/i.test(x)
+  );
+  const hasMultiCharWord = pieces.some((x) => /[\p{L}\p{N}]{2,}/u.test(x));
+  if (allWordLike && hasMultiCharWord) {
+    return SENTENCE;
+  }
+  return null;
+}
+
 export function prepareBuilder(q){
   if(q.builder||((q.isExample||q.manualType)&&!isBuilder(q)))return q;
   const raw=String(q.scrambledLetters||q.prompt||'').trim().normalize('NFC');
-  const pieces=raw.split(/\s*\/\s*/u);
-  const detected=pieces.length>=3&&pieces.every(x=>/^\p{L}\p{M}*$/u.test(x));
-  if(detected&&['needs_review','look_and_write','short_answer'].includes(q.type))
-    q={...q,type:WORD,needsReview:false};
+  const pieces=parseSlashPieces(raw);
+  const detectedKind=detectSlashBuilderKind(raw);
+  const detectedLetters=detectedKind===WORD;
+  const detectedSentence=detectedKind===SENTENCE;
+
+  // Sửa lỗi: nếu có chuỗi từ phân tách bằng "/" (VD: "kite / a / It's") mà đang bị gán nhầm WORD hoặc needs_review -> chuyển sang SENTENCE
+  if(detectedSentence&&!q.manualType&&(q.type===WORD||(pieces.length>=3&&['needs_review','look_and_write','short_answer'].includes(q.type)))){
+    q={...q,type:SENTENCE,scrambledLetters:'',needsReview:false,reviewReason:''};
+  } else if(detectedLetters&&['needs_review','look_and_write','short_answer'].includes(q.type)){
+    q={...q,type:WORD,needsReview:false,reviewReason:''};
+  }
   if(!isBuilder(q))return q;
-  const source=q.type===WORD&&(detected||q.scrambledLetters)
-    ? (detected?pieces:letters(raw.replace(/[\s/-]/gu,''))):[];
+
   const answer=String(q.answer??'');
   const builder=generate(q.type,answer);
-  if(q.type===SENTENCE&&!answer&&pieces.length>=2&&pieces.every(Boolean)){
-    builder.parts=pieces.map((text,i)=>({id:q.id+'-tile-'+i,text}));
-    builder.order=builder.parts.map(t=>t.id);
-    return {...q,answer,builder,prompt:'Sắp xếp từ thành câu.'};
+
+  if(q.type===SENTENCE&&pieces.length>=2){
+    if(!answer){
+      // Giữ nguyên từng từ/cụm viết tắt (It's, I'm, Don't, Let's) và đúng thứ tự trong đề gốc, KHÔNG tự tạo đáp án
+      builder.parts=pieces.map((text,i)=>({id:q.id+'-tile-'+i,text}));
+      builder.order=builder.parts.map(t=>t.id);
+      const isRawPrompt=raw===String(q.prompt||'').trim().normalize('NFC')||parseSlashPieces(q.prompt).length>=2;
+      return {...q,answer,builder,scrambledLetters:'',prompt:isRawPrompt?'Sắp xếp từ thành câu.':q.prompt};
+    }
+    // Khi đã có đáp án: giữ thứ tự thẻ ban đầu theo tài liệu gốc nếu khớp bộ từ
+    const pool=[...builder.parts];
+    const order=pieces.map(text=>{
+      const index=pool.findIndex(t=>key(t.text)===key(text));
+      return index<0?null:pool.splice(index,1)[0].id;
+    });
+    if(!pool.length&&order.every(Boolean))builder.order=order;
+    const isRawPrompt=raw===String(q.prompt||'').trim().normalize('NFC')||parseSlashPieces(q.prompt).length>=2;
+    return {...q,answer,builder,scrambledLetters:'',prompt:isRawPrompt?'Sắp xếp từ thành câu.':q.prompt};
   }
+
+  const source=q.type===WORD&&(detectedLetters||q.scrambledLetters)
+    ? (detectedLetters?pieces:letters(raw.replace(/[\s/-]/gu,''))):[];
   if(source.length&&answer){
     const pool=[...builder.parts];
     const order=source.map(text=>{

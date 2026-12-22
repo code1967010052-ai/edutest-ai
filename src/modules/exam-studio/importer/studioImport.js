@@ -58,12 +58,12 @@ export function importStudio(raw,defaultPoints=.25){
       if(/choose (?:two|all|multiple)|select all|chọn (?:nhiều|hai|tất cả)/i.test(hint)&&q.options?.length>1)q.multiple=true;
       if(q.type==='needs_review'||q.type==='unscramble_letters'){
         let type;
-        if(/(?:reorder|arrange|unscramble|order|put).*?\bwords\b|sắp xếp (?:các )?từ/i.test(task.instruction))type='sentence_builder';
+        if(/(?:reorder|rearrange|arrange|unscramble|order|put).*?\bwords?\b|\bmake\s+(?:a\s+)?sentences?\b|sắp xếp (?:các )?từ/i.test(task.instruction))type='sentence_builder';
         else if(/fill in|điền/i.test(task.instruction)&&/_{2,}/.test(q.prompt))type='fill_in_blanks';
         else if(/short answers?|trả lời ngắn/i.test(task.instruction))type='short_answer';
         if(type)Object.assign(q,{type,needsReview:false,reviewReason:''});
       }
-      if(raw.sourceType==='pdf' && ['sentence_builder','unscramble_letters'].includes(q.type)){
+      if(['sentence_builder','unscramble_letters'].includes(q.type)){
         q.prompt=q.prompt.replace(/\n\s*_{4,}\s*$/,'');
       }
     }

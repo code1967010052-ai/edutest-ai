@@ -417,7 +417,7 @@ function extractParagraphContent(pNode, rIdToMediaId) {
       const rId = node.getAttribute('r:embed') || node.getAttribute('embed') || node.getAttribute('r:link');
       if (rId && rIdToMediaId.has(rId)) {
         const mid = rIdToMediaId.get(rId);
-        if (!mediaIds.includes(mid)) mediaIds.push(mid);
+        mediaIds.push(mid);
       }
       return;
     }
@@ -425,7 +425,7 @@ function extractParagraphContent(pNode, rIdToMediaId) {
       const rId = node.getAttribute('r:id') || node.getAttribute('id');
       if (rId && rIdToMediaId.has(rId)) {
         const mid = rIdToMediaId.get(rId);
-        if (!mediaIds.includes(mid)) mediaIds.push(mid);
+        mediaIds.push(mid);
       }
       return;
     }
@@ -504,15 +504,19 @@ export async function extractDocxDocument(file, options = {}) {
   let lineSeq = 0;
 
   const pushLine = (text, extra = {}) => {
+    const emittedIds = [];
     const splitSubs = String(text || '').split('\n');
     splitSubs.forEach((sub, sIdx) => {
       const cleanPlain = sub.replace(/\t+/g, ' ').replace(/\s+/g, ' ').trim();
       const attachedMedia = sIdx === 0 ? (extra.mediaIds || []) : [];
       if (!cleanPlain && attachedMedia.length === 0) return;
       lineSeq += 1;
+      const id = `ln_docx_${lineSeq}`;
+      emittedIds.push(id);
       const colTexts = sub.split('\t').map((c) => c.replace(/\s+/g, ' ').trim()).filter(Boolean);
       lines.push({
-        id: `ln_docx_${lineSeq}`,
+        id,
+        lineIndex: lineSeq - 1,
         pageNumber: 1,
         text: colTexts.length > 1 ? colTexts.join('\t') : cleanPlain,
         plainText: cleanPlain,
@@ -522,8 +526,8 @@ export async function extractDocxDocument(file, options = {}) {
           right: Number(((ci + 1) / Math.max(1, colTexts.length)).toFixed(3)),
           isBold: Boolean(extra.isBold),
         })),
-        bbox: { x: 0.05, y: Number(Math.min(0.98, lineSeq * 0.015).toFixed(4)), w: 0.9, h: 0.014 },
-        y: Number(Math.min(0.98, lineSeq * 0.015).toFixed(4)),
+        bbox: { x: 0.05, y: 0.01, w: 0.9, h: 0.014 },
+        y: 0.01,
         x: 0.05,
         fontSize: 12,
         isBold: Boolean(extra.isBold),
@@ -532,6 +536,7 @@ export async function extractDocxDocument(file, options = {}) {
         rowCells: extra.rowCells || null,
       });
     });
+    return emittedIds;
   };
 
   let tblSeq = 0;
@@ -540,13 +545,16 @@ export async function extractDocxDocument(file, options = {}) {
     const local = (child.localName || child.nodeName || '').replace(/^.*:/, '');
     if (local === 'p') {
       const pInfo = extractParagraphContent(child, rIdToMediaId);
-      pushLine(pInfo.text, { mediaIds: pInfo.mediaIds, isBold: pInfo.isBold });
-      visualBlocks.push(extractVisualParagraph(child, rIdToMediaId));
+      const emittedIds = pushLine(pInfo.text, { mediaIds: pInfo.mediaIds, isBold: pInfo.isBold });
+      const vp = extractVisualParagraph(child, rIdToMediaId);
+      vp._lineIds = emittedIds;
+      visualBlocks.push(vp);
     } else if (local === 'tbl') {
-      visualBlocks.push(extractVisualTable(child, rIdToMediaId));
+      const vt = extractVisualTable(child, rIdToMediaId);
       tblSeq += 1;
       const tableId = `tbl_docx_${tblSeq}`;
       const rows = [];
+      let trVisIdx = 0;
       for (const tr of child.childNodes || []) {
         if (tr.nodeType !== 1) continue;
         const trLocal = (tr.localName || tr.nodeName || '').replace(/^.*:/, '');
@@ -561,30 +569,36 @@ export async function extractDocxDocument(file, options = {}) {
           for (const pNode of tc.getElementsByTagNameNS('*', 'p')) {
             const pInfo = extractParagraphContent(pNode, rIdToMediaId);
             if (pInfo.text) cellTexts.push(pInfo.text);
-            pInfo.mediaIds.forEach((mid) => {
-              if (!cellMedia.includes(mid)) cellMedia.push(mid);
-            });
+            pInfo.mediaIds.forEach((mid) => cellMedia.push(mid));
           }
           cells.push({
             text: cellTexts.join(' ').replace(/\s+/g, ' ').trim(),
             mediaIds: cellMedia,
           });
         }
+        const visRow = vt.rows[trVisIdx];
+        if (cells.length > 0) trVisIdx += 1;
         if (cells.some((c) => c.text || c.mediaIds.length > 0)) {
           rows.push(cells);
           const rowText = cells.map((c) => c.text).filter(Boolean).join('\t');
           const rowMedia = cells.flatMap((c) => c.mediaIds);
-          pushLine(rowText, { mediaIds: rowMedia, tableId, rowCells: cells });
+          const emittedIds = pushLine(rowText, { mediaIds: rowMedia, tableId, rowCells: cells });
+          if (visRow) visRow._lineIds = emittedIds;
         }
       }
+      visualBlocks.push(vt);
       tables.push({ id: tableId, rows });
     }
   }
 
+  const linePageMap = new Map();
   const paginatedPages = paginateDocxBlocks(visualBlocks).map((pg) => {
     const pageMediaIds = [];
     const collect = (blocks) => {
       for (const b of blocks || []) {
+        if (b._lineIds) {
+          for (const lid of b._lineIds) linePageMap.set(lid, pg.pageNumber);
+        }
         if (b.kind === 'paragraph') {
           for (const r of b.runs || []) {
             if (r.kind === 'image' && r.mediaId && !pageMediaIds.includes(r.mediaId)) {
@@ -593,6 +607,9 @@ export async function extractDocxDocument(file, options = {}) {
           }
         } else if (b.kind === 'table') {
           for (const row of b.rows || []) {
+            if (row._lineIds) {
+              for (const lid of row._lineIds) linePageMap.set(lid, pg.pageNumber);
+            }
             for (const cell of row) collect(cell.paragraphs);
           }
         }
@@ -606,10 +623,32 @@ export async function extractDocxDocument(file, options = {}) {
       previewUrl: '',
       aiPreviewDataUrl: '',
       docxBlocks: pg.docxBlocks,
-      lineCount: lines.length,
+      lineCount: 0,
       mediaIds: pageMediaIds,
     };
   });
+
+  // Gán pageNumber thật và tọa độ y chuẩn hóa theo từng trang (không bị kẹt 0.98 ở trang dài)
+  const pageLineCounts = new Map();
+  for (const ln of lines) {
+    const pg = linePageMap.get(ln.id) || 1;
+    ln.pageNumber = pg;
+    pageLineCounts.set(pg, (pageLineCounts.get(pg) || 0) + 1);
+  }
+  const pageLineCursor = new Map();
+  for (const ln of lines) {
+    const pg = ln.pageNumber || 1;
+    const pos = (pageLineCursor.get(pg) || 0) + 1;
+    pageLineCursor.set(pg, pos);
+    const total = pageLineCounts.get(pg) || 1;
+    const normY = Number(((pos / (total + 1)) * 0.94 + 0.02).toFixed(4));
+    const normH = Number(Math.max(0.01, Math.min(0.05, 0.9 / (total + 1))).toFixed(4));
+    ln.y = normY;
+    ln.bbox = { x: 0.05, y: normY, w: 0.9, h: normH };
+  }
+  for (const pg of paginatedPages) {
+    pg.lineCount = pageLineCounts.get(pg.pageNumber) || 0;
+  }
 
   // Cập nhật pageNumber cho từng ảnh dựa trên trang đầu tiên nó xuất hiện
   for (const pg of paginatedPages) {

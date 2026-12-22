@@ -1,6 +1,5 @@
 import React from 'react';
 import { Check } from 'lucide-react';
-import { BlockSelect } from './ReviewBlocks.jsx';
 import { useCardDrag } from './DragSupport.jsx';
 import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 
@@ -135,9 +134,10 @@ export function QuestionTypeExtras({ q, patch, change }) {
   );
 }
 
-// Phần cuối khung câu hỏi (mặc định thu gọn): Lời giải, Audio Script, Ngữ liệu riêng
-export function QuestionSupplementary({ q, patch, onMoveBlock }) {
-  const hasExtra = Boolean(q.explanation || q.explanationImageUrl || q.audioScript || q.passage);
+// Phần cuối khung câu hỏi (mặc định thu gọn): CHỈ giữ Lời giải/Giải thích và Audio Script
+// Dữ liệu ngữ liệu (q.passage) của các đề cũ vẫn được bảo toàn trong dữ liệu, không hiển thị thừa trên giao diện chính
+export function QuestionSupplementary({ q, patch }) {
+  const hasExtra = Boolean(q.explanation || q.explanationImageUrl || q.audioScript);
   return (
     <details className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
       <summary className="cursor-pointer font-semibold text-slate-700 select-none flex items-center justify-between gap-2">
@@ -177,22 +177,6 @@ export function QuestionSupplementary({ q, patch, onMoveBlock }) {
             onChange={(e) => patch({ audioScript: e.target.value })}
           />
         </label>
-        <label className="block space-y-1">
-          <span className="font-semibold text-slate-600">Ngữ liệu riêng (nếu có)</span>
-          <textarea
-            rows={2}
-            className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"
-            placeholder="Đoạn văn / ngữ liệu riêng của câu..."
-            value={q.passage || ''}
-            onChange={(e) => patch({ passage: e.target.value })}
-          />
-        </label>
-        {onMoveBlock && (
-          <div className="flex items-center gap-2 pt-1 border-t border-slate-200/70">
-            <span className="text-[11px] text-slate-500">Chuyển loại khối:</span>
-            <BlockSelect kind="question" change={onMoveBlock} />
-          </div>
-        )}
       </div>
     </details>
   );

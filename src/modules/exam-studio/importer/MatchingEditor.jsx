@@ -74,7 +74,7 @@ export function MatchingEditor({q,media,change,patch,crop,remove,upload,onBusy})
       {withImage&&<>
         {media[x.mediaId]&&<img src={media[x.mediaId].dataUrl} alt={label}/>}
         <label>{x.mediaId?'Thay ảnh':'Tải ảnh'}<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{attach(x.id,e.target.files[0]);e.target.value='';}}/></label>
-        {crop&&<button type="button" onClick={()=>crop(x.id)}>Cắt PDF</button>}
+        {crop&&<button type="button" onClick={()=>crop(x.id)}>Cắt ảnh</button>}
         <select aria-label={'Kho ảnh '+label} value={x.mediaId||''} onChange={e=>update({mediaId:e.target.value})}>
           <option value="">Không ảnh</option>
           {Object.keys(media).map((id,i)=><option key={id} value={id}>Ảnh {i+1} · {media[id].name}</option>)}
