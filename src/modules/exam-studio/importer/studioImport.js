@@ -63,6 +63,9 @@ export function importStudio(raw,defaultPoints=.25){
         else if(/short answers?|trả lời ngắn/i.test(task.instruction))type='short_answer';
         if(type)Object.assign(q,{type,needsReview:false,reviewReason:''});
       }
+      if(raw.sourceType==='pdf' && ['sentence_builder','unscramble_letters'].includes(q.type)){
+        q.prompt=q.prompt.replace(/\n\s*_{4,}\s*$/,'');
+      }
     }
   }
   return mergeMaterial({...doc,sourceText,teacherOriginal:teacher},teacher);

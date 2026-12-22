@@ -31,6 +31,28 @@ try {
 const doc=numbered({...importStudio(raw),subject:'Tiếng Anh',grade:'Lớp 2',duration:35});
 const info=summarizeImportDocument(doc);
 console.log(info);
+if(process.env.STUDIO_LAYOUT_TEST){
+  assert.deepEqual([doc.pages.length,info.sectionCount,info.taskCount,info.cardCount,info.questionCount,info.totalPoints],[4,3,5,14,15,7.5]);
+  assert.equal(info.mediaCount,19);
+  assert.equal(info.referencedMediaCount,19);
+  assert.equal(info.missingAnswerQuestions,15);
+  const [pictures,words,tf,match,writing]=doc.sections.flatMap(s=>s.tasks.map(t=>t.questions));
+  assert.deepEqual(pictures.map(q=>q.options.length),[3,3,3]);
+  assert.deepEqual(words.map(q=>q.options.map(o=>o.text)),[['doing a quiz','riding a bike','colouring a square'],['juice','jam','jelly']]);
+  assert.deepEqual(tf.map(q=>q.prompt),['jam','answer a question','pasta']);
+  assert(tf.every(q=>q.type==='true_false'));
+  assert.deepEqual(match[0].pairs.map(p=>p.left.text),['I am at the seaside.','Let’s look at the sail!']);
+  assert.deepEqual(writing.map(q=>q.builder.parts.map(p=>p.text).join('/')),['popcorn/I/like','kite/a/It’s','orange/It/is','jelly/the/Pass/me','a/van/It’s']);
+  const ids=[...pictures.flatMap(q=>q.options.map(o=>o.mediaId)),...tf.flatMap(q=>q.mediaIds),
+    ...match[0].pairs.map(p=>p.right.mediaId),...writing.flatMap(q=>q.mediaIds)];
+  assert.deepEqual(ids,raw.mediaList.map(m=>m.id));
+  const exam=await projectStudio(doc);
+  assert.equal(exam.totalScore,7.5);
+  const restored=unpackStudio(packStudio(doc,exam));
+  assert.deepEqual((await projectStudio(restored)).questions.map(q=>q.optionImages),exam.questions.map(q=>q.optionImages));
+  console.log('PASS real PDF: all 19 images assigned in source order and options restored');
+  process.exit(0);
+}
 assert.deepEqual([doc.pages.length,info.sectionCount,info.taskCount,info.questionCount],[4,2,7,25]);
 assert.equal(info.cardCount,20);
 assert.equal(info.mediaCount,26);

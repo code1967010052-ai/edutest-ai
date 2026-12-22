@@ -58,7 +58,7 @@ export function reconstructPdfLines(textItems, pageWidth, pageHeight, pageNumber
     const x = Number(tx) || 0;
     // PDF gốc có tọa độ y tính từ đáy trang lên -> đổi sang top-down
     const topY = safeH - (Number(ty) || 0) - fontSize * 0.85;
-    const width = Math.max(fontSize * 0.4, Math.abs(Number(item.width) || rawStr.length * fontSize * 0.48));
+    const width = Math.abs(Number(item.width) || rawStr.length * fontSize * 0.48);
     const height = Math.max(fontSize, Math.abs(Number(item.height) || fontSize));
     const fontName = String(item.fontName || '');
     const isBold = /bold|black|heavy|demi|semibold/i.test(fontName);
@@ -207,9 +207,13 @@ export function extractPdfImageBoxesFromOperators(operatorList, OPS, viewportWid
 
   for (let i = 0; i < fnArray.length; i++) {
     const fn = fnArray[i];
-    if (fn === OPS.save) {
+    if (fn === OPS.paintFormXObjectBegin) {
       stack.push([...ctm]);
-    } else if (fn === OPS.restore) {
+      const matrix=argsArray[i]?.[0];
+      if(matrix?.length===6)ctm=multiplyMatrix(ctm,matrix);
+    } else if (fn === OPS.save) {
+      stack.push([...ctm]);
+    } else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) {
       if (stack.length > 0) ctm = stack.pop();
     } else if (fn === OPS.transform) {
       const m = argsArray[i];
@@ -452,6 +456,24 @@ export async function extractPdfDocument(file, options = {}) {
       embeddedBoxes = [];
     }
 
+    // A row of labels may have vector drawings instead of image operators.
+    // Probe each column separately, excluding labels and the following text.
+    const drawn=new Set();
+    pageLines.forEach((line,i)=>{
+      const cols=line.columns;
+      if(cols.length<2 || !cols.every((col,j)=>col.text.trim().replace(/[.)]$/,'').toUpperCase()===String.fromCharCode(65+j)))return;
+      const y=line.bbox.y+line.bbox.h+.004;
+      const h=Math.min(.24,(pageLines[i+1]?.bbox.y??.96)-y-.005);
+      if(h<.035)return;
+      const centers=cols.map(c=>(c.x+c.right)/2);
+      centers.forEach((cx,j)=>{
+        const x=j?(centers[j-1]+cx)/2:Math.max(.02,cx-(centers[1]-cx)/2);
+        const right=j+1<cols.length?(centers[j+1]+cx)/2:Math.min(.98,cx+(cx-centers[j-1])/2);
+        if(embeddedBoxes.some(b=>b.x+b.w/2>=x&&b.x+b.w/2<right&&b.y+b.h/2>=y&&b.y+b.h/2<y+h))return;
+        const box=measureCanvasRegionInk(canvas,{x,y,w:right-x,h}).tightBbox;
+        if(box&&box.w>.035&&box.h>.025){embeddedBoxes.push(box);drawn.add(box);}
+      });
+    });
     embeddedBoxes.forEach((box, idx) => {
       const cropped = cropCanvasRegion(canvas, box, 760, 0.8);
       if (!cropped) return;
@@ -459,7 +481,7 @@ export async function extractPdfDocument(file, options = {}) {
       const asset = {
         id,
         name: `Trang ${p} - Hình ${idx + 1}`,
-        source: 'pdf_embedded',
+        source: drawn.has(box)?'pdf_visual_region':'pdf_embedded',
         pageNumber: p,
         bbox: box,
         dataUrl: cropped,

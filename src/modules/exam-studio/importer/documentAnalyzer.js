@@ -56,7 +56,7 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
   if (isListening && /\bnumber\b|đánh\s*số/i.test(txt)) {
     return { taskType: 'listen_and_number', questionType: 'listen_and_number', isListening: true };
   }
-  if (/\btrue\s*(?:\(t\))?\s*(?:or|\/)\s*false\b|\bt\s*(?:or|\/)\s*f\b|\byes\s*(?:or|\/)\s*no\b|\btick\s*(?:✓|v)?\s*or\s*cross\b|đúng\s*(?:hay|\/)\s*sai/i.test(txt)) {
+  if (/[✓✔].*[✗✘×]|\btrue\s*(?:\(t\))?\s*(?:or|\/)\s*false\b|\bt\s*(?:or|\/)\s*f\b|\byes\s*(?:or|\/)\s*no\b|\btick\s*(?:✓|v)?\s*or\s*cross\b|đúng\s*(?:hay|\/)\s*sai/i.test(txt)) {
     return { taskType: 'true_false', questionType: 'true_false', isListening };
   }
   if (isListening && /\b(?:complete|fill|write)\b|điền/i.test(txt)) {
@@ -165,7 +165,7 @@ function parseInlineOptions(text) {
     }
   }
 
-  const re = /(?:^|\s)([A-Da-d])[.)]\s+/g;
+  const re = /(?:^|\s)([A-Da-d])[.)]\s*/g;
   const hits = [];
   let m;
   while ((m = re.exec(str)) !== null) {
@@ -479,7 +479,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
 
         // Với True/False, bỏ chữ "True False" / "T F" ở cuối dòng (cột tích của bảng PDF)
         if (defaultQType === 'true_false') {
-          rest = rest.replace(/\s+(?:true\s+false|t\s+f|☐\s*☐|\[\s*\]\s*\[\s*\])$/i, '').trim();
+          rest = rest.replace(/\s+(?:[✓✔]\s*[✗✘×]|true\s+false|t\s+f|☐\s*☐|\[\s*\]\s*\[\s*\])$/i, '').trim();
         }
 
         const inlineOpts = parseInlineOptions(rest);
@@ -533,11 +533,22 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
         if (nextInlineOpts && !nextInlineOpts.prefix) {
           const optType = nextInlineOpts.isPureLetterLabels || taskType === 'listen_and_tick' ? 'image_choice' : 'single_choice';
           lastQ.type = optType;
+          if(nextInlineOpts.isPureLetterLabels && ln.columns?.length===nextInlineOpts.options.length){
+            // Match the row below the labels, even if its centre is nearer the next number.
+            const next=lines.find(row=>row.pageNumber===ln.pageNumber && row.bbox?.y>ln.bbox.y);
+            const row=taskMedia.filter(m=>m.pageNumber===ln.pageNumber && m.bbox &&
+              m.bbox.y>=ln.bbox.y && m.bbox.y<(next?.bbox.y??1));
+            for(const [i,col] of ln.columns.entries()){
+              const center=(col.x+col.right)/2;
+              const hits=row.filter(m=>center>=m.bbox.x-.015 && center<=m.bbox.x+m.bbox.w+.015);
+              if(hits.length===1)nextInlineOpts.options[i].mediaId=hits[0].id;
+            }
+          }
           lastQ.options = nextInlineOpts.options.map((o, oi) => ({
             id: `opt_${oi}`,
             label: o.label,
             text: o.text,
-            mediaId: lastQ.options?.[oi]?.mediaId || '',
+            mediaId: o.mediaId || lastQ.options?.[oi]?.mediaId || '',
           }));
           lastQ.needsReview = false;
           continue;
@@ -581,7 +592,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
 
   // Gắn các ảnh trích xuất từ PDF vào đúng câu hỏi gần nhất theo tọa độ (pageNumber, y)
   if (taskMedia.length > 0 && questions.length > 0) {
-    const usedMedia = new Set(questions.flatMap((q) => q.mediaIds || []));
+    const usedMedia = new Set(questions.flatMap(q=>[...q.mediaIds,...q.options.map(o=>o.mediaId)]));
     const remaining = taskMedia.filter((m) => !usedMedia.has(m.id));
     for (const m of remaining) {
       const mY = m.bbox ? m.bbox.y + m.bbox.h * 0.5 : 0.5;
@@ -708,6 +719,8 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
   for (let i = 0; i < examLines.length; i++) {
     const ln = examLines[i];
     const plain = cleanText(ln.plainText || ln.text);
+    if(ln.bbox?.y>.93 && examLines.some(other=>other.pageNumber!==ln.pageNumber &&
+      other.bbox?.y>.93 && cleanText(other.plainText||other.text)===plain))continue;
     // Keep front matter separate, without swallowing unknown or numbered questions.
     if (!bodyLines.length && plain && !TASK_HEADER_EXPLICIT_RE.test(plain) &&
         !SECTION_HEADER_RE.test(plain) && !/^\d+\s*[.):]/.test(plain) &&
@@ -783,6 +796,11 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     if (!plain && !(ln.mediaIds?.length)) continue;
     if (plain && IGNORE_HEADER_FOOTER_RE.test(plain)) continue;
 
+    if(currentTask && !currentTask.lines.length && /^(?:nghe|nhìn tranh|đọc|sắp xếp|viết)[,\s]+.{8,}/i.test(plain)
+      && !/^(?:nghe|đọc|viết)\s*[-–(]/i.test(plain)){
+      currentTask.instruction=[currentTask.instruction,plain].filter(Boolean).join('\n');
+      continue;
+    }
     if (ln.studioSection || isSectionLine(ln)) {
       ensureSection(plain, ln.pageNumber);
       continue;
@@ -866,7 +884,11 @@ export function analyzeExtractedDocument(extractedDoc, options = {}) {
     .map((sec, sIdx) => {
       const builtTasks = sec.tasks.map((rt, tIdx) => {
         const taskMedia = findMediaInRange(mediaList, rt.startPage, rt.startY, rt.endPage, rt.endY);
-        return buildQuestionsForTask(rt, sIdx, tIdx, taskMedia, defaultPoints);
+        const rubric=rt.instruction.match(/(\d+)\s*(?:câu|questions?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|points?)/i);
+        const task=buildQuestionsForTask(rt, sIdx, tIdx, taskMedia, defaultPoints);
+        const items=task.questions.filter(q=>!q.isExample);
+        if(rubric && items.length===Number(rubric[1]))items.forEach(q=>q.points=Number(rubric[2].replace(',','.')));
+        return task;
       });
       return {
         id: makeStableId('sec', sIdx + 1),

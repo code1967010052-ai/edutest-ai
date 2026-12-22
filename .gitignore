@@ -1,1 +1,5 @@
 node_modules
+/test-files/
+.env
+.env.*
+!.env.example
