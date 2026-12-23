@@ -1,6 +1,8 @@
 // DOCX Import Engine V2 — giải nén file .docx thuần JS (không cần cài thêm thư viện ngoài),
 // trích xuất toàn bộ media gốc (word/media/*), giữ nguyên quan hệ ảnh <-> đoạn văn <-> bảng biểu và thứ tự đọc.
 
+import { compareNaturalText, extractDocxMediaPositions, sortStudioMediaList } from './mediaOrder.js';
+
 // Đọc ZIP Central Directory + giải nén Deflate (method 8) bằng DecompressionStream chuẩn web
 async function inflateRawBytes(compressedUint8) {
   if (typeof DecompressionStream !== 'undefined') {
@@ -454,14 +456,17 @@ export async function extractDocxDocument(file, options = {}) {
   const relsBytes = entries.get('word/_rels/document.xml.rels');
   const relsMap = parseDocxRels(relsBytes ? decoder.decode(relsBytes) : '');
 
-  // 1. Trích xuất toàn bộ ảnh gốc trong word/media/*
+  // 1. Trích xuất toàn bộ ảnh gốc trong word/media/* (sắp xếp tên tự nhiên image1.png, image2.png... image19.png thay vì thứ tự chuỗi ASCII)
   const mediaMap = {};
-  const mediaList = [];
+  let mediaList = [];
   const pathToMediaId = new Map();
   let mediaSeq = 0;
 
-  for (const [entryPath, bytes] of entries.entries()) {
-    if (!entryPath.startsWith('word/media/')) continue;
+  const mediaEntries = [...entries.entries()]
+    .filter(([entryPath]) => entryPath.startsWith('word/media/'))
+    .sort(([pathA], [pathB]) => compareNaturalText(pathA, pathB));
+
+  for (const [entryPath, bytes] of mediaEntries) {
     const mime = guessImageMime(entryPath);
     if (!mime) continue; // bỏ qua định dạng không hiển thị trực tiếp (EMF/WMF sẽ được cảnh báo)
     mediaSeq += 1;
@@ -650,14 +655,16 @@ export async function extractDocxDocument(file, options = {}) {
     pg.lineCount = pageLineCounts.get(pg.pageNumber) || 0;
   }
 
-  // Cập nhật pageNumber cho từng ảnh dựa trên trang đầu tiên nó xuất hiện
-  for (const pg of paginatedPages) {
-    for (const mid of pg.mediaIds) {
-      if (mediaMap[mid] && mediaMap[mid].pageNumber === 1 && pg.pageNumber > 1) {
-        mediaMap[mid].pageNumber = pg.pageNumber;
-      }
+  // Cập nhật pageNumber, thứ tự đọc thực tế (trang -> hàng trên xuống dưới -> ô/cột trái sang phải) và sắp xếp lại mediaList
+  const docxPosMap = extractDocxMediaPositions(paginatedPages);
+  for (const [mid, pos] of docxPosMap.entries()) {
+    if (mediaMap[mid]) {
+      mediaMap[mid].pageNumber = pos.pageNumber;
+      mediaMap[mid].docOrder = pos.order;
+      mediaMap[mid].docPos = pos;
     }
   }
+  mediaList = sortStudioMediaList(mediaMap, { pages: paginatedPages });
 
   return {
     sourceType: 'docx',

@@ -15,6 +15,11 @@ import {
   finalizeCroppedImage,
   getNormalizedPagePoint,
 } from './cropHelper.js';
+import {
+  sortStudioMediaList,
+  formatStudioMediaOptionLabel,
+  isManualCropMedia,
+} from './mediaOrder.js';
 import { estimateImportDocFirestoreBytes, formatBytes } from './mediaBudget.js';
 
 import { FrontMatter, moveBlock, newTask } from './ReviewBlocks.jsx';
@@ -137,18 +142,28 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
         {mode === 'zoom' && <img src={src} alt={'Phương án ' + label} className="w-full max-h-[75dvh] object-contain" />}
         {mode === 'library' && (images.length ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[70dvh] overflow-auto">
-            {images.map((m, i) => (
-              <button
-                type="button"
-                key={m.id}
-                aria-pressed={m.dataUrl === src}
-                className="min-w-0 rounded-lg border p-1 hover:border-blue-600 aria-pressed:border-blue-600"
-                onClick={() => { select(m.id); dialog.current.close(); }}
-              >
-                <img src={m.dataUrl} loading="lazy" alt={'Ảnh ' + (i + 1)} className="w-full h-24 object-contain" />
-                <span className="block truncate text-xs">{m.name || 'Ảnh ' + (i + 1)}</span>
-              </button>
-            ))}
+            {images.map((m, i) => {
+              const cropped = isManualCropMedia(m);
+              return (
+                <button
+                  type="button"
+                  key={m.id}
+                  aria-pressed={m.dataUrl === src}
+                  className="relative min-w-0 rounded-lg border p-1 hover:border-blue-600 aria-pressed:border-blue-600"
+                  onClick={() => { select(m.id); dialog.current.close(); }}
+                >
+                  {cropped && (
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900">
+                      ✂ Ảnh cắt
+                    </span>
+                  )}
+                  <img src={m.dataUrl} loading="lazy" alt={'Ảnh ' + (i + 1)} className="w-full h-24 object-contain" />
+                  <span className="block truncate text-xs" title={m.name}>
+                    {cropped ? `[Ảnh cắt] ${m.name}` : `${i + 1}. ${m.name || 'Ảnh ' + (i + 1)}`}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ) : (
           <p>Chưa có ảnh trích xuất từ Word/PDF. Hãy dùng “+ Tải ảnh lên” để chọn ảnh trên máy.</p>
@@ -227,11 +242,11 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
             aria-label="Chọn ảnh từ tài liệu gốc"
             value={primaryId}
             onChange={(e) => onSelectDocMedia(e.target.value)}
-            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 max-w-[220px]"
+            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 max-w-[240px]"
           >
             <option value="">Ảnh từ tài liệu gốc…</option>
-            {mediaList.map((m) => (
-              <option key={m.id} value={m.id}>{m.name}</option>
+            {mediaList.map((m, idx) => (
+              <option key={m.id} value={m.id}>{formatStudioMediaOptionLabel(m, idx)}</option>
             ))}
           </select>
         )}
@@ -335,7 +350,7 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
 }
 
 // Khung câu hỏi Matching kéo thả trực tiếp
-function DraggableMatchingCard({ q, sec, task, mediaMap, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
+function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
     parent: task.id,
@@ -397,6 +412,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, change, patch, upload, 
         change={change}
         patch={patch}
         media={mediaMap || {}}
+        mediaList={mediaList}
         remove={onDelete}
         crop={crop}
       />
@@ -915,6 +931,7 @@ function DraggableTaskCard({
                         sec={sec}
                         task={task}
                         mediaMap={importDoc.mediaMap || {}}
+                        mediaList={mediaList}
                         change={change}
                         patch={patch(q.id)}
                         upload={upload}
@@ -1141,7 +1158,10 @@ export default function ImportReviewWorkspace({
   const pages = importDoc.pages || [];
   const activePage = pages.find((p) => p.pageNumber === activePageNum) || pages[0] || null;
   const canCrop = pages.some((p) => Boolean(p.previewUrl || p.docxBlocks?.length));
-  const mediaList = Object.values(importDoc.mediaMap || {});
+  const mediaList = useMemo(
+    () => sortStudioMediaList(importDoc.mediaMap, importDoc),
+    [importDoc.mediaMap, importDoc.pages, importDoc.sections]
+  );
 
   const move = (block, from, to, taskId) => onChangeDoc(moveBlock(importDoc, block, from, to, taskId, defaultPoints));
   const [exit, setExit] = useState(false);
@@ -1383,11 +1403,14 @@ export default function ImportReviewWorkspace({
   const confirmCrop = () => {
     if (!cropTarget || !pendingCrop?.dataUrl) return;
     const { bbox, dataUrl, pageNumber, sourceKind } = pendingCrop;
-    const newMediaId = makeStableId('med_crop', pageNumber, Date.now());
+    const createdAt = Date.now();
+    const newMediaId = makeStableId('med_crop', pageNumber, createdAt);
     const newAsset = {
       id: newMediaId,
       name: `Cắt trang ${pageNumber} (${cropTarget.label})`,
       source: sourceKind,
+      isManualCrop: true,
+      createdAt,
       pageNumber,
       bbox,
       dataUrl,
@@ -1710,24 +1733,34 @@ export default function ImportReviewWorkspace({
                 </div>
               )}
 
-              {/* KHO HÌNH ẢNH TRÍCH XUẤT TỪ TÀI LIỆU */}
+              {/* KHO HÌNH ẢNH TRÍCH XUẤT TỪ TÀI LIỆU (ĐÃ SẮP XẾP ĐÚNG THỨ TỰ XUẤT HIỆN TRONG ĐỀ GỐC, ẢNH CẮT THỦ CÔNG XẾP CUỐI) */}
               {mediaList.length > 0 && (
                 <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
                   <div className="text-xs font-bold text-slate-700">
                     Hình ảnh trích xuất từ đề gốc ({mediaList.length} hình)
                   </div>
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                    {mediaList.map((m) => (
-                      <div
-                        key={m.id}
-                        className="border border-slate-200 rounded-lg p-1.5 bg-slate-50 space-y-1 text-center"
-                      >
-                        <img src={m.dataUrl} alt={m.name} className="h-16 w-full object-contain bg-white rounded" />
-                        <div className="text-[10px] font-semibold text-slate-600 truncate" title={m.name}>
-                          {m.name}
+                    {mediaList.map((m, idx) => {
+                      const cropped = isManualCropMedia(m);
+                      return (
+                        <div
+                          key={m.id}
+                          className={`relative border rounded-lg p-1.5 space-y-1 text-center ${
+                            cropped ? 'border-amber-300 bg-amber-50/50' : 'border-slate-200 bg-slate-50'
+                          }`}
+                        >
+                          {cropped && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[9px] font-bold text-amber-900">
+                              ✂ Ảnh cắt
+                            </span>
+                          )}
+                          <img src={m.dataUrl} alt={m.name} className="h-16 w-full object-contain bg-white rounded" />
+                          <div className="text-[10px] font-semibold text-slate-600 truncate" title={m.name}>
+                            {cropped ? m.name : `${idx + 1}. ${m.name}`}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

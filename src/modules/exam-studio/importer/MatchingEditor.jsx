@@ -6,6 +6,7 @@ import {updateNode} from './studioModel.js';
 import {AudioPanel} from './StudioAudio.jsx';
 import {useCardDrag} from './DragSupport.jsx';
 import {MatchingBoard} from './MatchingBoard.jsx';
+import {sortStudioMediaList,formatStudioMediaOptionLabel} from './mediaOrder.js';
 
 function editGroup(doc,qid,update){
   const q=doc?.sections.flatMap(s=>s.tasks.flatMap(t=>t.questions)).find(q=>q.id===qid);
@@ -54,10 +55,16 @@ function DraggablePairRow({q,p,i,mode,media,change,patch,side,upload,onBusy}){
   </section>;
 }
 
-export function MatchingEditor({q,media,change,patch,crop,remove,upload,onBusy}){
+export function MatchingEditor({q,media,mediaList,change,patch,crop,remove,upload,onBusy}){
   const [trial,setTrial]=useState({});
   const mode=q.matchMode||'mixed';
   const projected=projectMatch(q,media);
+  const orderedOptions=[
+    ...(Array.isArray(mediaList)&&mediaList.length
+      ? mediaList
+      : sortStudioMediaList(media,null,{includeUploads:false})),
+    ...Object.values(media||{}).filter(m=>m?.dataUrl&&m.source==='upload'),
+  ];
   function attach(id,file){
     if(!/^image\/(png|jpeg|webp)$/i.test(file?.type))return window.alert('Hãy chọn ảnh PNG, JPEG hoặc WebP.');
     const reader=new FileReader(),mediaId=crypto.randomUUID();
@@ -77,7 +84,7 @@ export function MatchingEditor({q,media,change,patch,crop,remove,upload,onBusy})
         {crop&&<button type="button" onClick={()=>crop(x.id)}>Cắt ảnh</button>}
         <select aria-label={'Kho ảnh '+label} value={x.mediaId||''} onChange={e=>update({mediaId:e.target.value})}>
           <option value="">Không ảnh</option>
-          {Object.keys(media).map((id,i)=><option key={id} value={id}>Ảnh {i+1} · {media[id].name}</option>)}
+          {orderedOptions.map((m,i)=><option key={m.id} value={m.id}>{formatStudioMediaOptionLabel(m,i)}</option>)}
         </select>
       </>}
       {(withText||x.text)&&<textarea aria-label={label} placeholder={label} value={x.text||''} onChange={e=>update({text:e.target.value})}/>}
