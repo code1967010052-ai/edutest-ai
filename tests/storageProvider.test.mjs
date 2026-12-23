@@ -50,7 +50,8 @@ function createMockDriveEnv(t, { quotaResponse = null, artificialCreateDelayMs =
   process.env.GOOGLE_CLIENT_SECRET = 'mock-client-secret-never-leak';
   process.env.GOOGLE_REFRESH_TOKEN = 'mock-refresh-token-never-leak';
   process.env.GOOGLE_DRIVE_FOLDER_ID = 'legacy_mp3_folder_id_12345';
-  process.env.LISTENING_ADMIN_KEY = 'super-secret-admin-key-at-least-32-chars';
+  process.env.LISTENING_ADMIN_KEY = 'legacy-listening-admin-key-at-least-32-chars';
+  process.env.STORAGE_ADMIN_KEY = 'dedicated-storage-admin-key-at-least-32-chars';
   delete process.env.GOOGLE_DRIVE_STORAGE_ROOT_ID;
 
   resetAccessTokenCache();
@@ -441,11 +442,11 @@ test('GoogleDriveProvider.getQuotaInfo does NOT assume 5 TB when API omits stora
   assert.ok(!JSON.stringify(report).includes('5 TB'));
 });
 
-test('Admin endpoint: LISTENING_ADMIN_KEY-only auth, brute-force lockout (429), URL key rejection, Preview env check & no-storage HTML', async (t) => {
+test('Admin endpoint: dedicated STORAGE_ADMIN_KEY, distinct missing/short/wrong errors, brute-force lockout (429), URL key rejection & Preview env check', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
   createMockDriveEnv(t);
 
-  // 1. GET /api/storage/admin trả trang HTML quản trị an toàn (không chứa localStorage/sessionStorage, từ chối ?key= trên URL)
+  // 1. GET /api/storage/admin trả trang HTML quản trị hiển thị rõ STORAGE_ADMIN_KEY (không chứa localStorage/sessionStorage, từ chối ?key= trên URL)
   assert.equal(
     (await callHandler(adminHandler, { method: 'GET', url: '/api/storage/admin?key=leak', query: { key: 'leak' }, headers: {} })).code,
     400
@@ -454,6 +455,8 @@ test('Admin endpoint: LISTENING_ADMIN_KEY-only auth, brute-force lockout (429), 
   assert.equal(htmlRes.code, 200);
   assert.equal(htmlRes.headers['X-Frame-Options'], 'DENY');
   assert.match(htmlRes.headers['Content-Security-Policy'], /script-src 'nonce-/);
+  assert.ok(String(htmlRes.body).includes('STORAGE_ADMIN_KEY'));
+  assert.ok(!String(htmlRes.body).includes('LISTENING_ADMIN_KEY'));
   assert.ok(!String(htmlRes.body).includes('localStorage'));
   assert.ok(!String(htmlRes.body).includes('sessionStorage'));
 
@@ -466,61 +469,91 @@ test('Admin endpoint: LISTENING_ADMIN_KEY-only auth, brute-force lockout (429), 
       await callHandler(adminHandler, {
         method: 'POST',
         url: '/api/storage/admin?adminKey=abc',
-        headers: { 'x-edutest-admin-key': process.env.LISTENING_ADMIN_KEY },
+        headers: { 'x-edutest-admin-key': process.env.STORAGE_ADMIN_KEY },
         body: { action: 'status' },
       })
     ).code,
     400
   );
 
-  // 4. Không có x-edutest-admin-key (kể cả gửi kèm Bearer token / cookie giáo viên / role: 'admin') -> 401
-  assert.equal(
-    (
-      await callHandler(adminHandler, {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer ' + 'a'.repeat(200),
-          cookie: '__Host-edutest-staff=fake',
-          'x-edutest-account': 'admin-root',
-        },
-        body: { action: 'status', role: 'admin', manager: true },
-      })
-    ).code,
-    401
-  );
+  // 4. Phân biệt rõ 3 lỗi: (a) thiếu biến STORAGE_ADMIN_KEY -> 503 MISSING_STORAGE_ADMIN_KEY, (b) biến quá ngắn -> 503 SHORT_STORAGE_ADMIN_KEY, (c) thiếu header -> 401
+  const savedStorageKey = process.env.STORAGE_ADMIN_KEY;
+  delete process.env.STORAGE_ADMIN_KEY;
+  const missingVarRes = await callHandler(adminHandler, {
+    method: 'POST',
+    headers: { 'x-edutest-admin-key': 'any-input-key-with-more-than-24-characters' },
+    body: { action: 'status' },
+  });
+  assert.equal(missingVarRes.code, 503);
+  assert.equal(missingVarRes.body.code, 'MISSING_STORAGE_ADMIN_KEY');
 
-  // 5. Giới hạn thử sai mã quản trị: sai 5 lần -> 403; lần thứ 6 bị khóa 429 + Retry-After (kể cả khi gửi mã đúng trong thời gian khóa!)
+  process.env.STORAGE_ADMIN_KEY = 'too-short-12345';
+  const shortVarRes = await callHandler(adminHandler, {
+    method: 'POST',
+    headers: { 'x-edutest-admin-key': 'too-short-12345' },
+    body: { action: 'status' },
+  });
+  assert.equal(shortVarRes.code, 503);
+  assert.equal(shortVarRes.body.code, 'SHORT_STORAGE_ADMIN_KEY');
+
+  process.env.STORAGE_ADMIN_KEY = savedStorageKey;
+
+  // Không gửi header x-edutest-admin-key -> 401 MISSING_ADMIN_HEADER
+  const noHeaderRes = await callHandler(adminHandler, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + 'a'.repeat(200),
+      cookie: '__Host-edutest-staff=fake',
+      'x-edutest-account': 'admin-root',
+    },
+    body: { action: 'status', role: 'admin', manager: true },
+  });
+  assert.equal(noHeaderRes.code, 401);
+  assert.equal(noHeaderRes.body.code, 'MISSING_ADMIN_HEADER');
+
+  // 5. Tách biệt hoàn toàn khỏi LISTENING_ADMIN_KEY & giới hạn 5 lần thử sai (403 INVALID_STORAGE_ADMIN_KEY -> lần 6 bị 429)
   const clientHeaders = { 'x-forwarded-for': '203.0.113.10' };
-  for (let i = 0; i < 5; i++) {
+  const wrongWithListeningKey = await callHandler(adminHandler, {
+    method: 'POST',
+    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.LISTENING_ADMIN_KEY },
+    body: { action: 'status' },
+  });
+  assert.equal(wrongWithListeningKey.code, 403);
+  assert.equal(wrongWithListeningKey.body.code, 'INVALID_STORAGE_ADMIN_KEY');
+
+  for (let i = 1; i < 5; i++) {
     const bad = await callHandler(adminHandler, {
       method: 'POST',
       headers: { ...clientHeaders, 'x-edutest-admin-key': `wrong-admin-key-attempt-${i}-0000000` },
       body: { action: 'status' },
     });
     assert.equal(bad.code, 403);
+    assert.equal(bad.body.code, 'INVALID_STORAGE_ADMIN_KEY');
   }
   const locked = await callHandler(adminHandler, {
     method: 'POST',
-    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.LISTENING_ADMIN_KEY },
+    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.STORAGE_ADMIN_KEY },
     body: { action: 'status' },
   });
   assert.equal(locked.code, 429);
   assert.ok(Number(locked.headers['Retry-After']) > 0);
 
-  // Hết thời gian khóa 10 phút -> mã đúng hoạt động trở lại bình thường
+  // Hết thời gian khóa 10 phút -> STORAGE_ADMIN_KEY đúng hoạt động trở lại bình thường
   t.mock.timers.tick(10 * 60 * 1000 + 1000);
   const okStatus = await callHandler(adminHandler, {
     method: 'POST',
-    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.LISTENING_ADMIN_KEY },
+    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.STORAGE_ADMIN_KEY },
     body: { action: 'status' },
   });
   assert.equal(okStatus.code, 200);
-  assert.equal(okStatus.body.verifiedBy, 'admin-key');
+  assert.equal(okStatus.body.verifiedBy, 'storage-admin-key');
   assert.equal(okStatus.body.environment.readyForDrive, true);
+  assert.equal(okStatus.body.environment.presence.STORAGE_ADMIN_KEY, true);
   const serialized = JSON.stringify(okStatus.body);
   assert.ok(!serialized.includes('mock-client-secret'));
   assert.ok(!serialized.includes('mock-refresh-token'));
   assert.ok(!serialized.includes('mock-access-token'));
+  assert.ok(!serialized.includes(process.env.STORAGE_ADMIN_KEY));
   assert.ok(!serialized.includes(process.env.LISTENING_ADMIN_KEY));
 
   // 6. Kiểm tra chẩn đoán thiếu biến môi trường trên Vercel Preview (chỉ báo tên biến thiếu, không lộ giá trị)
@@ -528,10 +561,11 @@ test('Admin endpoint: LISTENING_ADMIN_KEY-only auth, brute-force lockout (429), 
   process.env.VERCEL_ENV = 'preview';
   const missingEnvRes = await callHandler(adminHandler, {
     method: 'POST',
-    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.LISTENING_ADMIN_KEY },
+    headers: { ...clientHeaders, 'x-edutest-admin-key': process.env.STORAGE_ADMIN_KEY },
     body: { action: 'status' },
   });
   assert.equal(missingEnvRes.code, 503);
+  assert.equal(missingEnvRes.body.code, 'MISSING_DRIVE_ENV');
   assert.deepEqual(missingEnvRes.body.environment.missingRequired, ['GOOGLE_REFRESH_TOKEN']);
   assert.equal(missingEnvRes.body.environment.presence.GOOGLE_REFRESH_TOKEN, false);
   delete process.env.VERCEL_ENV;
