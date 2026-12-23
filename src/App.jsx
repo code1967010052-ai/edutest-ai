@@ -5525,6 +5525,15 @@ useEffect(() => {
                 </form>
               </>
             )}
+            <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              <a href="/privacy" className="font-semibold text-slate-600 hover:text-[#0D6EFD] hover:underline transition">
+                Chính sách bảo mật
+              </a>
+              <span aria-hidden="true">•</span>
+              <a href="/terms" className="font-semibold text-slate-600 hover:text-[#0D6EFD] hover:underline transition">
+                Điều khoản sử dụng
+              </a>
+            </div>
           </div>
           <LoginCardBottomWave />
         </div>
