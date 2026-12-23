@@ -4,6 +4,29 @@ const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const MAX_BYTES = 50 * 1024 * 1024;
 const CHUNK_SIZE = 1024 * 1024;
+const TOKEN_REFRESH_BUFFER_MS = 120 * 1000; // Làm mới sớm 2 phút trước khi Access Token hết hạn
+const DEFAULT_TOKEN_TTL_SEC = 3000;
+
+let tokenCache = null; // { keyHash, token, expiresAt }
+let inFlightToken = null; // { keyHash, promise }
+
+function tokenCredentialFingerprint() {
+  const cid = process.env.GOOGLE_CLIENT_ID || '';
+  const ref = process.env.GOOGLE_REFRESH_TOKEN || '';
+  return crypto.createHash('sha256').update(`${cid}|${ref}`).digest('hex');
+}
+
+function resetAccessTokenCache() {
+  tokenCache = null;
+  inFlightToken = null;
+}
+
+function invalidateAccessToken(failedToken = null) {
+  if (!tokenCache) return;
+  if (!failedToken || tokenCache.token === failedToken) {
+    tokenCache = null;
+  }
+}
 
 function problem(status, message) { const err = new Error(message); err.status = status; return err; }
 function must(name) { const value = process.env[name]; if (!value) throw problem(503, `Chưa cấu hình ${name} trên Vercel.`); return value; }
@@ -44,17 +67,86 @@ async function exchangeGoogleToken(params) {
   if (!res.ok) throw problem(502, `Google OAuth lỗi: ${json.error || res.status}. ${json.error_description || ''}`);
   return json;
 }
-async function accessToken() {
-  const token = await exchangeGoogleToken({ grant_type: 'refresh_token', refresh_token: must('GOOGLE_REFRESH_TOKEN') });
-  return token.access_token;
+async function accessToken(options = {}) {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const keyHash = tokenCredentialFingerprint();
+  const now = Date.now();
+
+  if (!forceRefresh && tokenCache && tokenCache.keyHash === keyHash && tokenCache.expiresAt > now) {
+    return tokenCache.token;
+  }
+
+  // Single-flight: nhiều request đồng thời chỉ gọi refresh token duy nhất 1 lần
+  if (inFlightToken && inFlightToken.keyHash === keyHash) {
+    return inFlightToken.promise;
+  }
+
+  const refreshPromise = (async () => {
+    const tokenRes = await exchangeGoogleToken({
+      grant_type: 'refresh_token',
+      refresh_token: must('GOOGLE_REFRESH_TOKEN'),
+    });
+    const value = tokenRes?.access_token;
+    if (typeof value !== 'string' || !value) {
+      throw problem(502, 'Google OAuth không trả về access token hợp lệ.');
+    }
+    const rawExpiresIn = Number(tokenRes.expires_in);
+    const ttlSec = Number.isFinite(rawExpiresIn) && rawExpiresIn > 0 ? rawExpiresIn : DEFAULT_TOKEN_TTL_SEC;
+    const ttlMs = ttlSec * 1000;
+    const usableMs = ttlMs > TOKEN_REFRESH_BUFFER_MS
+      ? ttlMs - TOKEN_REFRESH_BUFFER_MS
+      : Math.max(5000, Math.floor(ttlMs * 0.75));
+    tokenCache = {
+      keyHash,
+      token: value,
+      expiresAt: Date.now() + usableMs,
+    };
+    return value;
+  })();
+
+  inFlightToken = { keyHash, promise: refreshPromise };
+  try {
+    return await refreshPromise;
+  } finally {
+    if (inFlightToken?.promise === refreshPromise) {
+      inFlightToken = null;
+    }
+  }
 }
+
 async function googleApi(url, access, opts = {}) {
-  const response = await fetch(url, { ...opts, headers: { authorization: `Bearer ${access}`, ...opts.headers } });
+  const { _retried401 = false, ...fetchOpts } = opts;
+  const response = await fetch(url, { ...fetchOpts, headers: { authorization: `Bearer ${access}`, ...fetchOpts.headers } });
+  if (response.status === 401 && !_retried401 && tokenCache && tokenCache.token === access) {
+    // Nếu Access Token trong cache vừa hết hạn hoặc bị thu hồi sớm, tự làm mới đúng 1 lần cho cả Listening & Storage API
+    invalidateAccessToken(access);
+    const freshToken = await accessToken({ forceRefresh: true });
+    return googleApi(url, freshToken, { ...fetchOpts, _retried401: true });
+  }
   if (!response.ok) {
     let detail = ''; try { detail = (await response.text()).slice(0, 250); } catch {}
-    throw problem(response.status === 403 ? 403 : 502, `Google Drive từ chối (${response.status}): ${detail}`);
+    // Giữ nguyên mã lỗi 403 / 502 tương thích 100% với các API Listening hiện hành, đồng thời gắn upstreamStatus cho nội bộ
+    const err = problem(response.status === 403 ? 403 : 502, `Google Drive từ chối (${response.status}): ${detail}`);
+    err.upstreamStatus = response.status;
+    err.retried401 = _retried401;
+    throw err;
   }
   return response;
+}
+
+// Chạy thao tác Google Drive với Access Token đã cache; tự làm mới và thử lại tối đa 1 lần khi gặp 401
+async function withDriveToken(operation) {
+  let token = await accessToken();
+  try {
+    return await operation(token);
+  } catch (err) {
+    if ((err?.upstreamStatus === 401 || err?.status === 401) && !err?.retried401) {
+      invalidateAccessToken(token);
+      token = await accessToken({ forceRefresh: true });
+      return await operation(token);
+    }
+    throw err;
+  }
 }
 function requestJson(req) {
   if (typeof req.body === 'object' && req.body !== null) return req.body;
@@ -81,4 +173,24 @@ function unseal(value) {
   } catch { throw problem(400, 'Phiên tải file không hợp lệ.'); }
 }
 
-export { DRIVE_SCOPE, MAX_BYTES, CHUNK_SIZE, problem, must, admin, getOrigin, signedState, verifyState, exchangeGoogleToken, accessToken, googleApi, requestJson, handlerError, seal, unseal };
+export {
+  DRIVE_SCOPE,
+  MAX_BYTES,
+  CHUNK_SIZE,
+  problem,
+  must,
+  admin,
+  getOrigin,
+  signedState,
+  verifyState,
+  exchangeGoogleToken,
+  accessToken,
+  invalidateAccessToken,
+  resetAccessTokenCache,
+  withDriveToken,
+  googleApi,
+  requestJson,
+  handlerError,
+  seal,
+  unseal,
+};
