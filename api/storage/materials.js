@@ -48,12 +48,16 @@ export default async function materials(req,res) {
       return res.status(200).json({done:result.done});
     }
     if (action === 'read') {
-      const meta = await store.getMetadata({remoteId});
-      if (Object.keys(scope).some(k=>meta[k]!==scope[k])) throw problem(403,'Không có quyền đọc tệp.');
-      if (offset>=meta.size || meta.size>MAX_BYTES) throw problem(400,'Kích thước không hợp lệ.');
-      const end = Math.min(meta.size,offset+CHUNK_SIZE)-1;
-      const {body} = await store.readFile({remoteId,range:'bytes='+offset+'-'+end});
-      if (body.length!==end-offset+1) throw problem(502,'Thiếu dữ liệu.');
+      let expected;
+      const {body} = await store.readFile({
+        remoteId, range:'bytes='+offset+'-'+(offset+CHUNK_SIZE-1),
+        authorize(meta) {
+          if (Object.keys(scope).some(k=>meta[k]!==scope[k])) throw problem(403,'Không có quyền đọc tệp.');
+          if (offset>=meta.size || meta.size>MAX_BYTES) throw problem(400,'Kích thước không hợp lệ.');
+          expected = Math.min(meta.size-offset,CHUNK_SIZE);
+        }
+      });
+      if (body.length!==expected) throw problem(502,'Thiếu dữ liệu.');
       return res.status(200).json({data:body.toString('base64')});
     }
     throw problem(400,'Thao tác không hợp lệ.');

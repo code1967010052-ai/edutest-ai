@@ -8,7 +8,7 @@ const store={
   async startResumableUpload(m){metadata=m; return {uploadUrl:'mock'};},
   async uploadResumableChunk({chunk,totalSize}){bytes=Buffer.concat([bytes,chunk]);return {done:bytes.length===totalSize};},
   async getMetadata(){return metadata;},
-  async readFile({range}){const [start,end]=range.slice(6).split('-').map(Number);return {body:bytes.subarray(start,end+1)};}
+  async readFile({range,authorize}){authorize(metadata);const [start,end]=range.slice(6).split('-').map(Number);return {body:bytes.subarray(start,end+1)};}
 };
 mock.module('../api/_lib/storage/index.js',{namedExports:{getStorageProvider:()=>store}});
 mock.module('../api/_lib/teacherSession.js',{namedExports:{verifiedTeacher:async()=>teacher}});

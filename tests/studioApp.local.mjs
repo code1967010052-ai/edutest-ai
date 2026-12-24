@@ -22,6 +22,8 @@ const storage=new Map();
 const ref=(...a)=>a.at(-1);
 let failSubmit=false;
 const firestore={
+  where:(field,op,value)=>({field,op,value}),
+  query:(ref)=>ref,
   runTransaction:async (db,fn)=>{
     if(failSubmit)throw Error('offline');
     await fn({get:async key=>({data:()=>key==='task'?assignment:user,exists:()=>false}),set:(key,data)=>submitted.push(data)});

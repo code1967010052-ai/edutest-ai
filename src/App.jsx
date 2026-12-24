@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import {
   collection, doc, writeBatch, runTransaction, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, addDoc
+  onSnapshot, addDoc, query, where, getDocs
 } from 'firebase/firestore';
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
@@ -2389,7 +2389,6 @@ export default function App() {
           onSnapshot(WORKSPACES_COL(), snap => setWorkspaces(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), snap => setResetRequests(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
         ];
       } catch (err) {
         console.error(err);
@@ -2401,6 +2400,18 @@ export default function App() {
 
   const signedIn = Boolean(currentUser?.id);
   const staff = ['admin','teacher'].includes(currentUser?.role);
+  const resetCollection = () => collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests');
+  const studentRequests = async id => {
+    const snap = await getDocs(query(resetCollection(), where('studentId', '==', id)));
+    return snap.docs.map(d => ({ ...d.data(), id: d.id }));
+  };
+  useEffect(() => {
+    setResetRequests([]);
+    if (!authReady || !staff || !viewingClassId) return;
+    return onSnapshot(query(resetCollection(), where('classId', '==', viewingClassId)), snap =>
+      setResetRequests(snap.docs.map(d => ({ ...d.data(), id: d.id }))));
+  }, [authReady, staff, viewingClassId]);
+
   const needAssignments = signedIn || Boolean(pendingExamCode);
   useEffect(() => {
     if (!authReady || !needAssignments) { setAssignments([]); return; }
@@ -3085,7 +3096,7 @@ export default function App() {
     const st = students.find(x => x.studentCode === code && !x.archived);
     if (!st) { setForgotMessage('Không tìm thấy mã học sinh. Vui lòng kiểm tra và liên hệ giáo viên.'); return; }
     try {
-      const pending = resetRequests.find(r => r.studentId === st.id && r.status === 'pending');
+      const pending = (await studentRequests(st.id)).find(r => r.studentId === st.id && r.status === 'pending');
       if (!pending) await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), {
         studentId: st.id, studentCode: st.studentCode, workspaceId: st.workspaceId, classId: st.classId,
         status: 'pending', createdAt: new Date().toISOString()
@@ -3115,9 +3126,9 @@ export default function App() {
       setForgotMessage('Mật khẩu cần ít nhất 8 ký tự và hai ô phải trùng nhau.'); return;
     }
     const codeHash = await sha256(`${st.id}:${forgotResetCode.trim()}`);
-    const r = resetRequests.find(x => x.studentId === st.id && x.status === 'approved' && x.codeHash === codeHash && Number(x.expiresAt) > Date.now());
-    if (!r) { setForgotMessage('Mã xác nhận không đúng hoặc đã hết hạn. Hãy xin giáo viên cấp lại.'); return; }
     try {
+      const r = (await studentRequests(st.id)).find(x => x.studentId === st.id && x.status === 'approved' && x.codeHash === codeHash && Number(x.expiresAt) > Date.now());
+      if (!r) { setForgotMessage('Mã xác nhận không đúng hoặc đã hết hạn. Hãy xin giáo viên cấp lại.'); return; }
       await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', st.id), {
         passwordHash: await sha256(forgotNewPassword), activated: true, passwordSelfChanged: true, passwordManagedByTeacher:false, activationCode:''
       });

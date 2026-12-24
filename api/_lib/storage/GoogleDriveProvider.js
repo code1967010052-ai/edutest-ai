@@ -709,8 +709,9 @@ export class GoogleDriveProvider extends StorageProvider {
    * - Đọc theo Range: tối đa 1 MiB mỗi chunk (206 Partial Content).
    * - Đọc trọn tệp: tối đa 3 MB (DIRECT_BINARY_UPLOAD_MAX_BYTES) để không vượt giới hạn response của Vercel.
    */
-  async readFile({ remoteId, range = '' }) {
+  async readFile({ remoteId, range = '', authorize }) {
     const meta = await this.getMetadata({ remoteId });
+    if (authorize) await authorize(meta);
     const totalSize = meta.size;
     if (!Number.isSafeInteger(totalSize) || totalSize < 1) {
       throw problem(404, 'Tệp lưu trữ trống hoặc không tồn tại.');
