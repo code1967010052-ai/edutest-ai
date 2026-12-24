@@ -19,7 +19,7 @@ async function probe(s) {
   }
   if(response.ok){
     const file=await response.json();
-    if(file.id && Number(file.size)===s.size) return {done:true,checksum:file.sha256Checksum || ''};
+    if(file.id && Number(file.size)===s.size) return {done:true,remoteId:file.id,checksum:file.sha256Checksum || ''};
   }
   if(response.status===404 || response.status===410) throw problem(410,'Phiên đã hết hạn. Làm mới kho để kiểm tra trước khi tải lại.');
   throw problem(502,'Chưa xác định được tiến độ trên Drive.');
@@ -39,12 +39,43 @@ export default async function materials(req,res) {
     if (!sid || !/^[\w-]{1,120}$/.test(uid)) throw problem(403,'Hãy đăng nhập lại.');
     const store = getStorageProvider();
     const scope = {ownerId:uid,workspaceId:'private_'+uid,category:'sources'};
-    const {action,name,size,page,session,data,offset,remoteId} = requestJson(req);
+    const {action,name,size,page,session,data,offset,remoteId,folderId} = requestJson(req);
+    const driveFiles='https://www.googleapis.com/drive/v3/files';
+    const matchesScope=meta=>Object.keys(scope).every(key=>meta[key]===scope[key]);
+    async function checkFolder(id) {
+      if (!id) return;
+      if (!/^[\w-]{1,128}$/.test(id)) throw problem(400,'Thư mục không hợp lệ.');
+      const result=await withDriveToken(token=>googleApi(driveFiles+'/'+id+'?fields=trashed,appProperties',token));
+      const folder=await result.json();
+      if(folder.trashed || folder.appProperties?.edutestStorage!=='material-folder-v1' || !matchesScope(folder.appProperties))
+        throw problem(403,'Không có quyền dùng thư mục.');
+    }
+    if(action==='folder') {
+      const title=String(name || '').trim();
+      if(!title || title.length>80 || /[\x00-\x1f/\\]/.test(title)) throw problem(400,'Tên thư mục cần từ 1 đến 80 ký tự.');
+      const parent=await store.ensureWorkspaceFolder(scope);
+      const result=await withDriveToken(token=>googleApi(driveFiles+'?fields=id,name',token,{
+        method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({name:title,mimeType:'application/vnd.google-apps.folder',parents:[parent.id],
+          appProperties:{...scope,edutestStorage:'material-folder-v1'}})
+      }));
+      return res.status(200).json(await result.json());
+    }
+    if(action==='move'){
+      const meta=await store.getMetadata({remoteId});
+      if(!matchesScope(meta)) throw problem(403,'Không có quyền sửa tệp.');
+      await checkFolder(folderId);
+      await withDriveToken(token=>googleApi(driveFiles+'/'+encodeURIComponent(meta.remoteId)+'?fields=id',token,{
+        method:'PATCH',headers:{'content-type':'application/json'},
+        body:JSON.stringify({appProperties:{materialFolder:folderId || null}})
+      }));
+      return res.status(200).json({ok:true});
+    }
     if (action === 'list') {
-      const props = {...scope,edutestStorage:'asset-v1'};
-      const q = ['trashed=false', ...Object.entries(props).map(([k,v]) =>
+      const props = scope;
+      const q = ['trashed=false', "(appProperties has { key='edutestStorage' and value='asset-v1' } or appProperties has { key='edutestStorage' and value='material-folder-v1' })", ...Object.entries(props).map(([k,v]) =>
         "appProperties has { key='"+k+"' and value='"+v+"' }")].join(' and ');
-      const params = new URLSearchParams({q,fields:'nextPageToken,files(id,name,size,sha256Checksum)',orderBy:'createdTime desc',pageSize:'100'});
+      const params = new URLSearchParams({q,fields:'nextPageToken,files(id,name,size,mimeType,sha256Checksum,appProperties)',orderBy:'createdTime desc',pageSize:'100'});
       if (page) params.set('pageToken',page);
       const result = await withDriveToken(token => googleApi('https://www.googleapis.com/drive/v3/files?'+params,token));
       return res.status(200).json(await result.json());
@@ -68,7 +99,7 @@ export default async function materials(req,res) {
       if (!chunk.length || chunk.length!==Math.min(STEP,s.size-offset)) throw problem(400,'Thiếu dữ liệu.');
       const result = await store.uploadResumableChunk({material:true,uploadUrl:s.url,chunk,start:offset,totalSize:s.size,mimeType:s.mimeType});
       if (result.done !== (offset+chunk.length===s.size)) throw problem(502,'Drive chưa xác nhận đủ dữ liệu.');
-      return res.status(200).json({done:result.done,checksum:result.checksum || ''});
+      return res.status(200).json({done:result.done,remoteId:result.remoteId,checksum:result.checksum || ''});
     }
     if (action === 'read') {
       let expected;

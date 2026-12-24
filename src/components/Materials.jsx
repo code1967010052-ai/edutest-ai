@@ -10,7 +10,7 @@ async function verifyFile(blob,checksum) {
   return true;
 }
 
-export default function Materials({account}) {
+export default function Materials({account,onUse}) {
   const [open,show]=useState(false), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
   const [search,setSearch]=useState(''), [kind,setKind]=useState(''), [order,setOrder]=useState('new');
@@ -18,7 +18,10 @@ export default function Materials({account}) {
   const [moving,setMoving]=useState(false);
   const stopped=useRef(false);
   useEffect(()=>{stopped.current=false;return ()=>{stopped.current=true;};},[]);
-  const visible=files.filter(f=>(!kind || category(f.name)===kind) && fold(f.name).includes(fold(search)));
+  const [folder,setFolder]=useState(''), [folderName,setFolderName]=useState(''), [preview,setPreview]=useState(null);
+  const folders=files.filter(f=>f.mimeType==='application/vnd.google-apps.folder');
+  useEffect(()=>()=>{if(preview?.url) URL.revokeObjectURL(preview.url);},[preview]);
+  const visible=files.filter(f=>f.size && (!folder || (f.appProperties?.materialFolder || 'root')===folder) && (!kind || category(f.name)===kind) && fold(f.name).includes(fold(search)));
   if(order==='name') visible.sort((a,b)=>a.name.localeCompare(b.name,'vi'));
   if(order==='size') visible.sort((a,b)=>Number(b.size)-Number(a.size));
   async function ready(){
@@ -81,11 +84,11 @@ export default function Materials({account}) {
     const verified=await verifyFile(file,result.checksum);
     setMoving(false);pause.current=false;setPaused(false);
     setKind('');setSearch('');setOrder('new');
-    try { await list(); }
+    try { if(folder && folder!=='root' && result.remoteId) await call({action:'move',remoteId:result.remoteId,folderId:folder}); await list(); }
     catch { return 'Đã lưu lên Drive. Hãy làm mới danh sách, không cần tải lên lần nữa.'; }
     return verified ? 'Đã lưu và đối chiếu nội dung với Drive.' : 'Đã lưu. Drive chưa cung cấp mã đối chiếu.';
   }
-  async function download(file){
+  async function download(file,action){
     setMoving(true);
     const parts=[];
     for(let offset=0;offset<Number(file.size);){
@@ -99,16 +102,30 @@ export default function Materials({account}) {
       if(!part.length || offset+part.length>Number(file.size)) throw Error('Tệp đã thay đổi. Hãy làm mới danh sách.');
       parts.push(part); offset+=part.length;
     }
-    const blob=new Blob(parts,{type:'application/octet-stream'});
+    const blob=new Blob(parts,{type:file.mimeType || 'application/octet-stream'});
     const verified=await verifyFile(blob,file.sha256Checksum);
+    if(action==='use') {
+      await onUse(new File([blob],file.name,{type:blob.type}));
+      return 'Đã chuyển học liệu sang trình soạn đề.';
+    }
+    if(action==='preview') {
+      if(category(file.name)==='Word') {
+        const mammoth=await import('mammoth');
+        const text=await mammoth.extractRawText({arrayBuffer:await blob.arrayBuffer()});
+        setPreview({name:file.name,text:text.value});
+      } else {
+        setPreview({name:file.name,url:URL.createObjectURL(blob),image:category(file.name)==='Ảnh'});
+      }
+      return '';
+    }
     const a=document.createElement('a');
     a.download=file.name; a.href=URL.createObjectURL(blob);
     a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     return verified ? 'Đã đối chiếu nội dung và gửi tệp cho trình duyệt.' : 'Đã gửi tệp cho trình duyệt. Drive chưa cung cấp mã đối chiếu.';
   }
-  return <section className="border-b p-4 text-sm text-slate-700">
+  return <section className="m-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700">
     <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
-      onClick={()=>{show(!open);if(!open)run(()=>list())}}>Kho học liệu Google Drive {open?'▴':'▾'}</button>
+      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>
     {open && <div className="mt-3 space-y-3">
       <p>Kho cá nhân trên Drive của hệ thống · PDF, DOCX, PNG, JPG, MP3 · Tối đa 50 MiB/tệp</p>
       <input type="file" aria-label="Tải học liệu lên" disabled={busy} accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
@@ -128,11 +145,41 @@ export default function Materials({account}) {
           <option value="new">Mới nhất</option><option value="name">Tên A–Z</option><option value="size">Lớn nhất</option>
         </select>
       </div>
-      <p>{visible.length} / {files.length} tệp · {(visible.reduce((n,f)=>n+Number(f.size),0)/1048576).toFixed(2)} MiB</p>
+      <div className="flex flex-wrap gap-2">
+        <select aria-label="Thư mục" className="rounded-lg border bg-white p-2" value={folder} onChange={e=>setFolder(e.target.value)}>
+          <option value="">Tất cả thư mục</option><option value="root">Chưa phân thư mục</option>
+          {folders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+        <form className="flex gap-2" onSubmit={e=>{e.preventDefault();if(!folderName.trim() || busy)return;run(async()=>{
+          const created=await call({action:'folder',name:folderName});
+          setFolderName('');await list();setFolder(created.id);
+        });}}>
+          <input aria-label="Tên thư mục mới" className="rounded-lg border bg-white p-2" placeholder="Tên thư mục mới" maxLength={80} value={folderName} onChange={e=>setFolderName(e.target.value)}/>
+          <button disabled={busy || !folderName.trim()} className="rounded-lg bg-indigo-700 px-3 text-white disabled:opacity-50">Tạo thư mục</button>
+        </form>
+      </div>
+      {preview && <section aria-label="Xem trước học liệu" className="rounded-xl border bg-white p-3">
+        <div className="flex flex-wrap justify-between gap-2"><strong>{preview.name}</strong><button type="button" onClick={()=>setPreview(null)}>Đóng xem trước</button></div>
+        {preview.text!==undefined ? <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap">{preview.text || 'Tệp Word không có văn bản.'}</pre> :
+         preview.image ? <img src={preview.url} alt={preview.name} className="mx-auto max-h-96 max-w-full object-contain"/> :
+         <iframe title={preview.name} src={preview.url} className="h-96 w-full" />}
+      </section>}
+      <p>{visible.length} / {files.length-folders.length} tệp · {(visible.reduce((n,f)=>n+Number(f.size),0)/1048576).toFixed(2)} MiB</p>
       <p role="status">{message || (!visible.length && (files.length?'Không tìm thấy học liệu phù hợp.':'Chưa có học liệu.'))}</p>
-      {visible.map(f=><div key={f.id} className="flex justify-between gap-3 border-t pt-2">
+      {visible.map(f=><div key={f.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <span className="break-all">{f.name} · {category(f.name)} · {f.size>=1048576?(f.size/1048576).toFixed(1)+" MiB":Math.ceil(f.size/1024)+" KiB"}</span>
-        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button>
+        <div className="flex flex-wrap items-center gap-3">
+        {category(f.name)!=='Âm thanh' && <>
+          <button type="button" disabled={busy} onClick={()=>run(()=>download(f,'preview'))}>Xem trước</button>
+          {onUse && <button type="button" disabled={busy} className="font-bold text-indigo-700" onClick={()=>run(()=>download(f,'use'))}>Dùng khi soạn đề</button>}
+        </>}
+        <select disabled={busy} aria-label={'Thư mục của '+f.name} value={f.appProperties?.materialFolder || ''} onChange={e=>{
+          const folderId=e.target.value;
+          run(async()=>{await call({action:'move',remoteId:f.id,folderId});await list();return 'Đã chuyển tệp.';});
+        }}>
+          <option value="">Chưa phân thư mục</option>{folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}
+        </select>
+        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button></div>
       </div>)}
 
     </div>}

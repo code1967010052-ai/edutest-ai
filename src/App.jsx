@@ -8088,6 +8088,7 @@ useEffect(() => {
               close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
             <div className="w-full max-w-none space-y-6">
+              {staff && <Materials account={currentUser.id} onUse={file=>handlePrimaryImportFiles([file])} />}
               {createStep === 'input' ? (
                 <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
                   {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
