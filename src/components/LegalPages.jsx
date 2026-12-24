@@ -67,7 +67,7 @@ export function PrivacyContent() {
           </li>
           <li>
             <strong>Phạm vi quyền truy cập tối thiểu (OAuth Scope):</strong> Hệ thống chỉ yêu cầu phạm vi{' '}
-            <code>https://www.googleapis.com/auth/drive.file</code>. Với phạm vi này, EduTest AI <strong>chỉ truy cập và thao tác trên
+            <code style={{ overflowWrap: "anywhere" }}>https://www.googleapis.com/auth/drive.file</code>. Với phạm vi này, EduTest AI <strong>chỉ truy cập và thao tác trên
             các thư mục, tệp tin do chính ứng dụng EduTest AI tạo ra</strong>; ứng dụng không yêu cầu quyền xem, đọc, sửa đổi hay xóa
             các tệp tin cá nhân khác có sẵn trên Google Drive.
           </li>
