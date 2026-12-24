@@ -1,12 +1,14 @@
 // Endpoint quản trị lưu trữ Google Drive hợp nhất (1 Serverless Function duy nhất để tiết kiệm hạn mức 12 Functions của gói Vercel Hobby):
-// - GET  /api/storage/admin : Trang HTML kiểm tra kết nối, dung lượng Drive và khởi tạo thư mục (CSP nonce, không lưu khóa vào URL/localStorage/log).
-// - POST /api/storage/admin : API quản trị CHỈ chấp nhận LISTENING_ADMIN_KEY xác minh phía server (tạm bỏ nhánh manager === true do Firestore Rules chưa khóa).
+// - GET  /api/storage/admin : Trang HTML kiểm tra kết nối, dung lượng Drive và khởi tạo thư mục (CSP nonce, không lưu khóa trên trình duyệt/URL/log).
+// - POST /api/storage/admin : API quản trị CHỈ chấp nhận STORAGE_ADMIN_KEY xác minh phía server (tách rời hoàn toàn khỏi LISTENING_ADMIN_KEY).
 //   + action = "status": Kiểm tra biến môi trường (chỉ boolean), tài khoản, dung lượng Drive (about.get) & trạng thái cây thư mục (chỉ đọc).
 //   + action = "init" (confirm: true): Khởi tạo idempotent EDUTEST-AI-STORAGE/ và 6 thư mục con.
 
 import crypto from 'node:crypto';
-import { admin, handlerError, problem, requestJson } from '../_lib/drive.js';
+import { problem, requestJson } from '../_lib/drive.js';
 import { getStorageProvider } from '../_lib/storage/index.js';
+
+const MIN_STORAGE_ADMIN_KEY_LENGTH = 24;
 
 const MAX_FAILED_ATTEMPTS_PER_IP = 5;
 const FAILED_WINDOW_MS = 10 * 60 * 1000; // Khóa 10 phút sau 5 lần nhập sai mã quản trị trên cùng IP
@@ -91,24 +93,54 @@ function rejectKeyInUrl(req) {
   }
 }
 
-function verifyStrictOwnerAdminKey(req) {
+function adminProblem(status, errorCode, message) {
+  const err = problem(status, message);
+  err.errorCode = errorCode;
+  return err;
+}
+
+function constantTimeEquals(a, b) {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  const hashA = crypto.createHash('sha256').update(bufA).digest();
+  const hashB = crypto.createHash('sha256').update(bufB).digest();
+  const sameHash = crypto.timingSafeEqual(hashA, hashB);
+  if (!sameHash || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyStrictStorageAdminKey(req) {
   rejectKeyInUrl(req);
   const ipHash = getClientIpHash(req);
   assertNotRateLimited(ipHash);
 
-  const supplied = req.headers?.['x-edutest-admin-key'];
-  if (typeof supplied !== 'string' || supplied.trim().length === 0) {
-    throw problem(401, 'Yêu cầu mã quản trị hệ thống (LISTENING_ADMIN_KEY).');
+  // 1. Phân biệt rõ lỗi thiếu biến môi trường hoặc biến quá ngắn trên máy chủ (503 — không tính vào số lần nhập sai)
+  const expected = process.env.STORAGE_ADMIN_KEY;
+  if (typeof expected !== 'string' || expected.length === 0) {
+    throw adminProblem(
+      503,
+      'MISSING_STORAGE_ADMIN_KEY',
+      'Chưa cấu hình biến môi trường STORAGE_ADMIN_KEY trên Vercel (hãy thêm biến cho môi trường Preview rồi Redeploy).'
+    );
+  }
+  if (expected.length < MIN_STORAGE_ADMIN_KEY_LENGTH) {
+    throw adminProblem(
+      503,
+      'SHORT_STORAGE_ADMIN_KEY',
+      `Biến môi trường STORAGE_ADMIN_KEY trên máy chủ quá ngắn (bắt buộc ít nhất ${MIN_STORAGE_ADMIN_KEY_LENGTH} ký tự ngẫu nhiên).`
+    );
   }
 
-  try {
-    admin(req);
-  } catch (err) {
-    // Chỉ đếm lỗi thử sai khóa (403), không đếm lỗi chưa cấu hình server (503) và tuyệt đối không ghi khóa vào log
-    if (err?.status === 403) {
-      recordFailedAdminKey(ipHash);
-    }
-    throw err;
+  // 2. Kiểm tra mã do quản trị viên gửi lên qua header
+  const supplied = req.headers?.['x-edutest-admin-key'];
+  if (typeof supplied !== 'string' || supplied.trim().length === 0) {
+    throw adminProblem(401, 'MISSING_ADMIN_HEADER', 'Vui lòng nhập mã quản trị lưu trữ (STORAGE_ADMIN_KEY).');
+  }
+
+  // 3. Đối chiếu hằng thời gian; nếu không khớp -> tính 1 lần thử sai và báo rõ mã không chính xác (403)
+  if (!constantTimeEquals(supplied, expected)) {
+    recordFailedAdminKey(ipHash);
+    throw adminProblem(403, 'INVALID_STORAGE_ADMIN_KEY', 'Mã quản trị STORAGE_ADMIN_KEY không chính xác.');
   }
 
   failedByIp.delete(ipHash);
@@ -117,8 +149,13 @@ function verifyStrictOwnerAdminKey(req) {
 // Kiểm tra trạng thái cấu hình biến môi trường (CHỈ trả boolean true/false, KHÔNG BAO GIỜ trả giá trị hay độ dài)
 function inspectServerEnvPresence() {
   const requiredForDrive = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'];
-  const optionalOrCompanion = ['GOOGLE_DRIVE_FOLDER_ID', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'GOOGLE_DRIVE_STORAGE_ROOT_ID'];
-  const presence = { LISTENING_ADMIN_KEY: Boolean(process.env.LISTENING_ADMIN_KEY) };
+  const optionalOrCompanion = [
+    'GOOGLE_DRIVE_FOLDER_ID',
+    'FIREBASE_SERVICE_ACCOUNT_JSON',
+    'GOOGLE_DRIVE_STORAGE_ROOT_ID',
+    'LISTENING_ADMIN_KEY',
+  ];
+  const presence = { STORAGE_ADMIN_KEY: Boolean(process.env.STORAGE_ADMIN_KEY) };
   for (const name of [...requiredForDrive, ...optionalOrCompanion]) {
     presence[name] = Boolean(process.env[name]);
   }
@@ -166,12 +203,12 @@ function renderAdminSetupHtml(req, res) {
   <div class="card">
     <h1>Quản trị Lưu trữ Google Drive – EduTest AI</h1>
     <p class="note">
-      Chỉ dành cho chủ hệ thống xác minh bằng <code>LISTENING_ADMIN_KEY</code> (không lưu khóa trên trình duyệt, URL hay nhật ký).
+      Chỉ dành cho chủ hệ thống xác minh bằng <code>STORAGE_ADMIN_KEY</code> (tách riêng khỏi khóa Listening; không lưu khóa trên trình duyệt, URL hay nhật ký).
       Không sửa, di chuyển hay xóa thư mục MP3 cũ.
     </p>
     <label for="adminKey">
-      Mã quản trị hệ thống (LISTENING_ADMIN_KEY)
-      <input id="adminKey" type="password" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="Nhập mã quản trị phía server..." />
+      Mã quản trị lưu trữ (STORAGE_ADMIN_KEY)
+      <input id="adminKey" type="password" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="Nhập mã quản trị STORAGE_ADMIN_KEY (ít nhất 24 ký tự)..." />
     </label>
     <div>
       <button id="btnStatus" class="primary" type="button">1. Kiểm tra biến môi trường &amp; dung lượng Drive</button>
@@ -190,7 +227,7 @@ function renderAdminSetupHtml(req, res) {
     }
     async function callAdmin(payload) {
       const key = keyInput.value.trim();
-      if (!key) { out.textContent = 'Vui lòng nhập mã quản trị hệ thống (LISTENING_ADMIN_KEY).'; return; }
+      if (!key) { out.textContent = 'Vui lòng nhập mã quản trị lưu trữ (STORAGE_ADMIN_KEY).'; return; }
       out.textContent = 'Đang gửi yêu cầu đến máy chủ...';
       const res = await fetch('/api/storage/admin', {
         method: 'POST',
@@ -228,7 +265,7 @@ export default async function handler(req, res) {
     }
     res.setHeader('Cache-Control', 'no-store, private');
 
-    verifyStrictOwnerAdminKey(req);
+    verifyStrictStorageAdminKey(req);
 
     const body = requestJson(req);
     const action = String(body.action || 'status').trim();
@@ -241,6 +278,7 @@ export default async function handler(req, res) {
     if (!envReport.readyForDrive) {
       return res.status(503).json({
         connected: false,
+        code: 'MISSING_DRIVE_ENV',
         error: `Môi trường (${envReport.vercelEnv}) chưa được cấp đủ biến Google OAuth: ${envReport.missingRequired.join(', ')}. Hãy bật tích chọn môi trường Preview cho các biến này trên Vercel.`,
         environment: envReport,
       });
@@ -258,7 +296,7 @@ export default async function handler(req, res) {
         storageStructure,
         environment: envReport,
         legacyListeningFolderConfigured: envReport.presence.GOOGLE_DRIVE_FOLDER_ID,
-        verifiedBy: 'admin-key',
+        verifiedBy: 'storage-admin-key',
       });
     }
 
@@ -272,12 +310,21 @@ export default async function handler(req, res) {
       initialized: true,
       storageStructure: initialized,
       legacyListeningFolderUntouched: true,
-      verifiedBy: 'admin-key',
+      verifiedBy: 'storage-admin-key',
     });
   } catch (error) {
     if (error?.retryAfter) {
       res.setHeader('Retry-After', String(error.retryAfter));
     }
-    handlerError(res, error);
+    const status = error?.status || 500;
+    console.error('EduTest Storage Admin API:', status, error?.errorCode || '', error?.message || '');
+    if (!res.headersSent) {
+      res.status(status).json({
+        ...(error?.errorCode ? { code: error.errorCode } : {}),
+        error: status >= 500 && status !== 503
+          ? 'Dịch vụ lưu trữ Google Drive gặp lỗi. Kiểm tra log Vercel.'
+          : (error?.message || 'Lỗi không xác định.'),
+      });
+    }
   }
 }

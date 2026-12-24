@@ -1,3 +1,4 @@
+import Materials from './components/Materials';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   LayoutDashboard, Home, GraduationCap, Database, Users, BookOpen, Send,
@@ -2347,9 +2348,11 @@ export default function App() {
 
   useEffect(() => {
     let unsubscribes = [];
+    let cancelled = false;
     (async () => {
       try {
         await ensureAuth();
+        if (cancelled) return;
         const adminSnap = await getDoc(ADMIN_DOC_REF());
         if (!adminSnap.exists()) {
           const defaultHash = await sha256('CodeHarry10@');
@@ -2369,6 +2372,7 @@ export default function App() {
           if (d.geminiModel) setGeminiModel(d.geminiModel);
           if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
         }
+        if (cancelled) return;
         setAuthReady(true);
 
         unsubscribes = [
@@ -2386,19 +2390,40 @@ export default function App() {
           onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
           onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), snap => setResetRequests(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(FOLDERS_COL(), snap => setFolders(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(EXAMS_COL(), snap => setExams(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(DRAFTS_COL(), snap => setDrafts(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(ASSIGNMENTS_COL(), snap => setAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(SUBMISSIONS_COL(), snap => setSubmissions(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
         ];
       } catch (err) {
         console.error(err);
         setInitError('Chưa kết nối được Firebase. Hãy kiểm tra Firestore Database và Authentication (Anonymous) trên Firebase Console.');
       }
     })();
-    return () => unsubscribes.forEach(u => u && u());
+    return () => { cancelled = true; unsubscribes.forEach(u => u && u()); };
   }, []);
+
+  const signedIn = Boolean(currentUser?.id);
+  const staff = ['admin','teacher'].includes(currentUser?.role);
+  const needAssignments = signedIn || Boolean(pendingExamCode);
+  useEffect(() => {
+    if (!authReady || !needAssignments) { setAssignments([]); return; }
+    return onSnapshot(ASSIGNMENTS_COL(), snap => setAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
+  }, [authReady, needAssignments]);
+
+  useEffect(() => {
+    if (!authReady || !signedIn) { setExams([]); setSubmissions([]); return; }
+    const stop = [
+          onSnapshot(EXAMS_COL(), snap => setExams(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(SUBMISSIONS_COL(), snap => setSubmissions(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    ];
+    return () => stop.forEach(fn => fn?.());
+  }, [authReady, signedIn]);
+
+  useEffect(() => {
+    if (!authReady || !staff) { setFolders([]); setDrafts([]); return; }
+    const stop = [
+          onSnapshot(FOLDERS_COL(), snap => setFolders(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(DRAFTS_COL(), snap => setDrafts(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+    ];
+    return () => stop.forEach(fn => fn?.());
+  }, [authReady, staff]);
 
   useEffect(() => {
     if (queued || !takingAssignment || timeLeft <= 0 || previewResultData || receiptCode) return;
@@ -7647,6 +7672,7 @@ useEffect(() => {
           {/* TAB: KHO ĐỀ DẠNG CÂY THƯ MỤC */}
           {activeTab === 'exams' && !inspectedExam && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+              {staff && <Materials key={currentUser.id} account={currentUser.id} />}
               <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <h2 className="text-lg font-bold text-slate-900">Kho đề kiểm tra</h2>

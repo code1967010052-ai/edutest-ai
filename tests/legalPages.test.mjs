@@ -67,7 +67,7 @@ test('Public static HTML pages, vercel.json rewrites, index.html & App login foo
   assert.ok(sources.includes('/privacy'));
   assert.ok(sources.includes('/terms'));
 
-  // 5. Không làm tăng số lượng Vercel Serverless Functions (giữ nguyên đúng 10 functions <= 12)
+  // 10 existing functions plus the private teacher materials endpoint.
   function walkApi(dir, out = []) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
@@ -79,7 +79,9 @@ test('Public static HTML pages, vercel.json rewrites, index.html & App login foo
     }
     return out;
   }
-  const fnCount = walkApi(path.join(ROOT, 'api')).length;
+  const routes = walkApi(path.join(ROOT, 'api'));
+  assert.ok(routes.length <= 12);
+  const fnCount = routes.filter(file => file !== path.join(ROOT,'api','storage','materials.js')).length;
   assert.equal(fnCount, 10);
 });
 
