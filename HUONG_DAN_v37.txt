@@ -1,9 +1,0 @@
-EduTest AI v37 – Sửa nút Kết nối Google không phản hồi.
-
-Nguyên nhân xác nhận trong v36: hộp thoại bị đặt bên trong nhánh đăng nhập (!currentUser), nên khi đã đăng nhập và chỉnh sửa đề, nút mở không thấy gì.
-
-Thay src/App.jsx bằng bản này, giữ nguyên thư mục api/ đã có trên GitHub. Khi nhấn Kết nối Google ở trang chỉnh đề, hộp thoại giữa màn hình sẽ hiện. Chọn MP3 trước khi đăng nhập cũng mở đúng hộp thoại. Lỗi tải MP3 hiện nguyên nhân thực tế thay vì chỉ hiện Lỗi tải file.
-
-Để tải MP3 lên Drive thật, ngoài Google Client ID/Secret còn phải có GOOGLE_REFRESH_TOKEN hoạt động, thư mục được cấp quyền drive.file, và biến LISTENING_TEACHER_EMAILS. Kết nối Drive chủ hệ thống dùng /api/google/setup theo hướng dẫn trước. Với Production, các biến phải ở Production và redeploy.
-
-Không đưa khóa bí mật vào GitHub. Tính năng chưa được kiểm thử tích hợp Google Drive thật.
