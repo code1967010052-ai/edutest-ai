@@ -213,7 +213,7 @@ try{
   assert.equal(audioInputs()[2].props.value,'https://example.invalid/2.mp3');
   console.log('PASS: App import, student preview, back, save and reopen with Firestore mock');
   act(()=>tree.unmount());
-  Object.assign(user,{role:'student',workspaceId:'ws',studentCode:'S1',classId:'class',id:'student'});
+  Object.assign(user,{role:'student',workspaceId:'ws',studentCode:'S1',classId:'class',id:process.env.TEST_STUDENT||'student'});
   globalThis.localStorage={getItem:k=>k==='edutest_session_user_v1'?JSON.stringify(user):storage.get(k)??null,
     setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   assignment={workspaceId:'ws',classId:'class',targetType:'class',examTitle:saved.title,examId:'exam',duration:35,
@@ -245,7 +245,7 @@ try{
   assert.equal(submitted.length,1);
   assert.equal(submitted[0].correctCount,saved.questions[0].type==='mcq'?4:3);
   if(saved.questions[0].type==='mcq')assert.equal(submitted[0].answers[saved.questions[0].id],saved.questions[0].answer);
-  assert(!storage.has('edutest_session_task_student'));
+  assert(!storage.has('edutest_session_task_'+user.id));
   await click('Luyện tập');
   await click('Bỏ qua');
   const practice=()=>tree.root.findByProps({'aria-label':'Góc luyện tập'});
@@ -310,11 +310,14 @@ try{
   assignment={...assignment,v3:true,lab:true,monitorMode:'on',maxAttempts:1,plays:2,shuffleOptions:true,showAnswerMode:'none'};
   submitted.length=0;
   window.location.search='?exam=task';
+  if(process.env.TEST_BACKUP)globalThis.indexedDB=req('fake-indexeddb').indexedDB;
   const enter=async()=>{
     await act(async()=>{tree=create(React.createElement(mod.exports.default))});
     await click('Bắt đầu thi');
+    if(process.env.TEST_BACKUP)await act(async()=>{await new Promise(r=>setTimeout(r,100))});
   };
   await enter();
+  if(process.env.TEST_BACKUP||process.env.TEST_QUOTA)localStorage.setItem=()=>{throw Error('quota')};
   act(()=>listeners.blur());
   document.hidden=true;
   act(()=>listeners.visibilitychange());
@@ -327,19 +330,65 @@ try{
   act(()=>player.props.onPlaying(playback));
   act(()=>player.props.onPlaying(playback));
   assert(text(tree.root).includes('Còn 1/2'));
+  if(process.env.TEST_QUOTA){
+    assert(text(tree.root).includes('Không lưu được trên máy'));
+    localStorage.setItem=(k,v)=>storage.set(k,v);
+    await new Promise(r=>setTimeout(r,350));
+    act(()=>listeners.blur());
+    act(()=>listeners.focus());
+  }
+  if(process.env.TEST_BACKUP){
+    await act(async()=>{await new Promise(r=>setTimeout(r,100))});
+    assert(text(tree.root).includes('Đã lưu trên máy'));
+    storage.clear();
+    localStorage.setItem=(k,v)=>storage.set(k,v);
+  }
   act(()=>tree.unmount());
   await enter();
   assert(text(tree.root).includes('Còn 1/2'));
-  failSubmit=true;
-  await click('Nộp bài');await click('Nộp ngay');
-  assert(notices.some(x=>x.includes('offline')));
-  assert(storage.has('edutest_session_task_student'));
+  const key='edutest_session_task_'+user.id;
+  const deadline=JSON.parse(storage.get(key)).deadline;
+  choose('A whole sentence','Một câu.');
+  if(process.env.TEST_TIMEOUT){
+    window.navigator.onLine=false;
+    act(()=>listeners.offline());
+    const now=Date.now;
+    Date.now=()=>deadline+100;
+    try{await act(async()=>{await new Promise(r=>setTimeout(r,1200))})}finally{Date.now=now}
+    assert.equal(JSON.parse(storage.get(key)).queued.autoTimeout,true);
+  }else{
+    failSubmit=true;
+    await click('Nộp bài');await click('Nộp ngay');
+    assert(text(tree.root).includes('Chưa nhận được xác nhận'));
+  }
+  if(process.env.TEST_BACKUP)await act(async()=>{await new Promise(r=>setTimeout(r,100))});
+  const frozen=JSON.parse(storage.get(key));
+  assert(Object.keys(frozen.answers).length>0);
+  assert(frozen.queued.receiptCode);
+  assert.equal(submitted.length,0);
   failSubmit=false;
-  await click('Nộp bài');await click('Nộp ngay');
-  assert(!storage.has('edutest_session_task_student'),JSON.stringify(notices));
+  act(()=>tree.unmount());
+  window.navigator.onLine=false;
+  await enter();
+  assert(text(tree.root).includes('Mất mạng'));
+  assert.equal(JSON.parse(storage.get(key)).deadline,deadline);
+  assert.equal(submitted.length,0);
+  if(process.send){
+    await new Promise(resolve=>{process.once('message',resolve);process.send({ready:user.id})});
+  }
+  window.navigator.onLine=true;
+  act(()=>listeners.online());
+  for(let i=0;i<100&&!submitted.length;i++)await act(async()=>{await new Promise(r=>setTimeout(r,60))});
   assert.equal(submitted.length,1);
-  assert.equal(submitted[0].tabSwitchCount,1);
-  assert.equal(submitted[0].events.length,3);
+  assert.equal(submitted[0].receiptCode,frozen.queued.receiptCode);
+  assert.deepEqual(submitted[0].answers,frozen.answers);
+  assert.equal(submitted[0].studentId,user.id);
+  assert(!storage.has(key),JSON.stringify(notices));
+  if(process.send)process.send({done:user.id});
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0].tabSwitchCount,process.env.TEST_QUOTA?2:1);
+  assert.equal(submitted[0].events.length,frozen.queued.events.length);
+  assert(frozen.queued.events.length>=3);
   assert(text(tree.root).includes('Nộp bài thành công'));
   act(()=>tree.unmount());
   await act(async()=>{tree=create(React.createElement(mod.exports.default))});

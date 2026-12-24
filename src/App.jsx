@@ -1594,6 +1594,31 @@ function shuffleArray(arr) {
 
 // Chuẩn bị danh sách câu hỏi cho học sinh theo cấu hình đảo câu & đảo đáp án của đợt giao bài
 // Store choices in the original exam order. The displayed order can change on reload.
+// Serialize writes and removal so a slow backup cannot resurrect a submitted attempt.
+let pendingBackup=Promise.resolve();
+function examBackup(action,key,value){
+  const task=pendingBackup.then(()=>new Promise((resolve,reject)=>{
+    let expired=false;
+    const limit=setTimeout(()=>{expired=true;reject(Error('Kho nháp phản hồi chậm'))},4000);
+    const req=indexedDB.open('edutest-exam-drafts',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('attempts');
+    req.onerror=req.onblocked=()=>{clearTimeout(limit);expired=true;reject(Error('Không mở được kho nháp'))};
+    req.onsuccess=()=>{
+      clearTimeout(limit);
+      const db=req.result;
+      if(expired){db.close();return}
+      db.onversionchange=()=>db.close();
+      const tx=db.transaction('attempts',action==='get'?'readonly':'readwrite');
+      const store=tx.objectStore('attempts');
+      const op=action==='put'?store.put(value,key):store[action](key);
+      tx.oncomplete=()=>{db.close();resolve(op.result)};
+      tx.onabort=()=>{db.close();reject(tx.error)};
+    };
+  }));
+  pendingBackup=task.catch(()=>{});
+  return task;
+}
+
 function mapExamChoices(questions,answers,restore=false){
   const mapped={...answers};
   for(const q of questions){
@@ -2275,6 +2300,35 @@ export default function App() {
   const [cheatWarningModal, setCheatWarningModal] = useState(null); // { reason, count }
   const essayInputRefs = useRef({});
   const submitting=useRef(false);
+  const [networkUp,setNetworkUp]=useState(()=>window.navigator?.onLine!==false);
+  const [saveStatus,setSaveStatus]=useState('');
+  const [queued,setQueued]=useState(null);
+  const [sending,setSending]=useState(false);
+  const [sendError,setSendError]=useState('');
+  const [retryTick,setRetryTick]=useState(0);
+  const retryTimer=useRef(null);
+  useEffect(()=>()=>clearTimeout(retryTimer.current),[takingAssignment,receiptCode]);
+  const retrySubmit=useRef(null);
+  const opening=useRef(false);
+  useEffect(()=>{
+    const online=()=>{setNetworkUp(true);setRetryTick(n=>n+1)};
+    const offline=()=>setNetworkUp(false);
+    window.addEventListener('online',online);
+    window.addEventListener('offline',offline);
+    return ()=>{window.removeEventListener('online',online);window.removeEventListener('offline',offline)};
+  },[]);
+  useEffect(()=>{
+    if(!queued||!takingAssignment?.v3||!networkUp||receiptCode||sending)return;
+    const resend=()=>retrySubmit.current?.(queued.autoTimeout);
+    const timer=setTimeout(resend,1000+Math.random()*2500);
+    return ()=>clearTimeout(timer);
+  },[networkUp,retryTick,takingAssignment,receiptCode,!!queued]);
+  useEffect(()=>{
+    if(!takingAssignment||isTeacherPreview||receiptCode)return;
+    const warn=e=>{e.preventDefault();e.returnValue=''};
+    window.addEventListener('beforeunload',warn);
+    return ()=>window.removeEventListener('beforeunload',warn);
+  },[takingAssignment,isTeacherPreview,receiptCode]);
   const [events,setEvents]=useState([]);
   const lastLeaveTimeRef = useRef(0);
 
@@ -2347,27 +2401,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!takingAssignment || timeLeft <= 0 || previewResultData || receiptCode) return;
+    if (queued || !takingAssignment || timeLeft <= 0 || previewResultData || receiptCode) return;
     const timer = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev === 301 && !isTeacherPreview && !fiveMinWarnedRef.current) {
-          fiveMinWarnedRef.current = true;
-          speakAiVoice('Em ơi, thời gian làm bài còn lại năm phút. Hãy rà soát lại các câu trả lời thật kỹ và chuẩn bị nộp bài nhé. Cố lên em!', voiceEnabled);
-        }
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleConfirmSubmit(true);
-          return 0;
-        }
-        return prev - 1;
-      });
+      const left=takingAssignment.deadline
+        ? Math.max(0,Math.ceil((takingAssignment.deadline-Date.now())/1000))
+        : Math.max(0,timeLeft-1);
+      if(left<=300&&timeLeft>300&&!isTeacherPreview&&!fiveMinWarnedRef.current){
+        fiveMinWarnedRef.current=true;
+        speakAiVoice('Em ơi, thời gian làm bài còn lại năm phút. Hãy rà soát lại các câu trả lời thật kỹ và chuẩn bị nộp bài nhé. Cố lên em!',voiceEnabled);
+      }
+      setTimeLeft(left);
+      if(!left){clearInterval(timer);retrySubmit.current?.(true)}
     }, 1000);
     return () => clearInterval(timer);
-  }, [takingAssignment, timeLeft, previewResultData, receiptCode]);
+  }, [takingAssignment, timeLeft, previewResultData, receiptCode,queued]);
 
   // GIÁM SÁT CHỐNG GIAN LẬN: CHUYỂN TAB / RỜI MÀN HÌNH / THOÁT TOÀN MÀN HÌNH (F11)
   useEffect(() => {
-    if (!takingAssignment || isTeacherPreview || previewResultData || receiptCode || takingAssignment.monitorMode === 'none') return;
+    if (queued || !takingAssignment || isTeacherPreview || previewResultData || receiptCode || takingAssignment.monitorMode === 'none') return;
 
     let away=false;
     const log=reason=>setEvents(list=>[...list,{reason,at:new Date().toISOString()}]);
@@ -2416,25 +2467,38 @@ export default function App() {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('focus',onReturn);
     };
-  }, [takingAssignment, isTeacherPreview, previewResultData, receiptCode, currentUser]);
+  }, [takingAssignment, isTeacherPreview, previewResultData, receiptCode, currentUser,queued]);
 
   // Lưu tự động tiến độ làm bài của học sinh vào localStorage để nếu thoát trình duyệt vẫn khôi phục & đếm số lần thoát
   useEffect(() => {
     if (!takingAssignment || isTeacherPreview || receiptCode || !currentUser) return;
     const key = `edutest_session_${takingAssignment.id}_${currentUser.id}`;
-    try {
-      const prev = JSON.parse(localStorage.getItem(key) || '{}');
-      localStorage.setItem(key, JSON.stringify({
-        answers: mapExamChoices(takingAssignment.exam.questions,studentAnswers),
-        originalChoices:true,
-        events,answerImages:studentAnswerImages,
-        seed:takingAssignment.seed,attempt:takingAssignment.attempt,deadline:takingAssignment.deadline,
-        studioCounts: audioPlayCounts,
-        tabSwitches: tabSwitchCount,
-        browserExits: Math.max(prev.browserExits || 0, browserExitCount)
-      }));
-    } catch {}
-  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount, audioPlayCounts,events,studentAnswerImages]);
+    let active=true;
+    const draft={
+      savedAt:Date.now(),
+      queued:queued?{
+        studentId:queued.studentId,assignmentId:queued.assignmentId,
+        receiptCode:queued.receiptCode,submittedAt:queued.submittedAt,
+        autoTimeout:queued.autoTimeout,durationSeconds:queued.durationSeconds,
+        identityInfo:queued.identityInfo,events:queued.events,
+        tabSwitchCount:queued.tabSwitchCount,browserExitCount:queued.browserExitCount
+      }:null,
+      answers:queued?.answers??mapExamChoices(takingAssignment.exam.questions,studentAnswers),
+      originalChoices:true,events,answerImages:queued?.answerImages??studentAnswerImages,seed:takingAssignment.seed,
+      attempt:takingAssignment.attempt,deadline:takingAssignment.deadline,studioCounts:audioPlayCounts,
+      tabSwitches:tabSwitchCount,browserExits:browserExitCount
+    };
+    let local=false;
+    try{localStorage.setItem(key,JSON.stringify(draft));local=true}catch{}
+    const failed='Không lưu được trên máy. Đừng đóng trang, hãy báo giáo viên.';
+    setSaveStatus(local?'Đã lưu trên máy':typeof indexedDB==='undefined'?failed:'Đang lưu trên máy…');
+    if(typeof indexedDB!=='undefined'){
+      examBackup('put',key,draft).then(()=>{
+        if(active&&!local)setSaveStatus('Đã lưu trên máy');
+      }).catch(()=>{if(active&&!local)setSaveStatus(failed)});
+    }
+    return ()=>{active=false};
+  }, [takingAssignment, isTeacherPreview, receiptCode, currentUser, studentAnswers, tabSwitchCount, browserExitCount, audioPlayCounts,events,studentAnswerImages,queued]);
 
   // TỰ ĐỘNG LƯU BẢN NHÁP MỖI 3 GIÂY KHI ĐANG THIẾT KẾ ĐỀ
   useEffect(() => {
@@ -4710,7 +4774,9 @@ export default function App() {
     };
   };
 
-  const startTakingExam = (assignmentOrExam, previewMode = false) => {
+  const startTakingExam = async (assignmentOrExam, previewMode = false) => {
+    if(opening.current)return;
+    setQueued(null);setSendError('');setSaveStatus('');
     let restoredCounts={},restoredImages={},deadline;
     setEvents([]);
     lastLeaveTimeRef.current=0;
@@ -4743,7 +4809,16 @@ export default function App() {
       const sessionKey = `edutest_session_${assignmentOrExam.id}_${currentUser.id}`;
       let saved;
       try{saved=JSON.parse(localStorage.getItem(sessionKey)||'null')}catch{}
-      if(assignmentOrExam.v3&&saved?.attempt!==attempt)saved=null;
+      if(typeof indexedDB!=='undefined'){
+        opening.current=true;
+        try{
+          const backup=await examBackup('get',sessionKey);
+          if(backup&&(!saved||backup.savedAt>=(saved.savedAt||0)))saved=backup;
+        }catch{}finally{opening.current=false}
+      }
+      if((assignmentOrExam.v3||saved?.queued)&&saved?.attempt!==attempt)saved=null;
+      if(saved?.queued&&saved.queued.studentId===currentUser.id&&saved.queued.assignmentId===assignmentOrExam.id)
+        setQueued({...saved.queued,answers:saved.answers,answerImages:saved.answerImages||{}});
       const seed=saved?.seed??Math.floor(Math.random()*4294967296);
       deadline=saved?.deadline||Date.now()+assignmentOrExam.duration*60000;
       const preparedQuestions = assignmentOrExam.v3?prepareAttempt(exam.questions,assignmentOrExam,seed):buildStudentExamQuestions(
@@ -4834,8 +4909,8 @@ export default function App() {
       return;
     }
 
-    const receipt = 'BN-' + Date.now().toString().slice(-6);
-    const spentSecs = Math.max(1, (takingAssignment.duration || 45) * 60 - timeLeft);
+    const receipt = queued?.receiptCode||('BN-' + Date.now().toString().slice(-6));
+    const spentSecs = Math.max(1, (takingAssignment.duration || 45) * 60 - (autoTimeout?0:timeLeft));
 
     if(submitting.current||currentUser.role!=='student')return;
     submitting.current=true;
@@ -4849,8 +4924,8 @@ export default function App() {
       studentName: currentUser.name,
       studentCode: currentUser.studentCode,
       classId: currentUser.classId,
-      answers: mapExamChoices(qs,studentAnswers),
-      answerImages: studentAnswerImages,
+      answers: queued?.answers??mapExamChoices(qs,studentAnswers),
+      answerImages: queued?.answerImages??studentAnswerImages,
       autoScore,
       essayScore: 0,
       finalScore: hasEssay ? null : autoScore,
@@ -4867,23 +4942,39 @@ export default function App() {
       receiptCode: receipt,
       durationSeconds: spentSecs,
       autoTimeout,
-      submittedAt: new Date().toISOString()
+      submittedAt: queued?.submittedAt??new Date().toISOString()
     };
+    if(queued){
+      for(const field of ['receiptCode','durationSeconds','autoTimeout','identityInfo','events','tabSwitchCount','browserExitCount'])
+        submission[field]=queued[field];
+    }
+    if(!queued)setQueued(submission);
+    clearTimeout(retryTimer.current);
+    setSendError('');
+    if(window.navigator?.onLine===false){submitting.current=false;setNetworkUp(false);return}
+    setSending(true);
     try{
       if(!takingAssignment.v3)await addDoc(SUBMISSIONS_COL(),submission);
       else await runTransaction(db,async tx=>{
         const ref=doc(SUBMISSIONS_COL(),[takingAssignment.id,currentUser.id,takingAssignment.attempt].join('_'));
+        const existing=await tx.get(ref);
+        if(existing.exists()&&existing.data().receiptCode===submission.receiptCode&&existing.data().submittedAt===submission.submittedAt)return;
         const active=(await tx.get(doc(ASSIGNMENTS_COL(),takingAssignment.id))).data();
         const student=(await tx.get(doc(STUDENTS_COL(),currentUser.id))).data();
         if(!active||!student||!eligible(active,{...student,id:currentUser.id})||
           active.maxAttempts>0&&takingAssignment.attempt>active.maxAttempts||
-          (await tx.get(ref)).exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
+          existing.exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
         tx.set(ref,{...submission,attempt:takingAssignment.attempt});
       });
     }catch(e){
-      alert('Chưa nộp được bài. Bài làm vẫn được giữ, hãy thử lại. '+e.message);
+      setSendError('Chưa nhận được xác nhận. Hãy thử nộp lại.');
+      if(takingAssignment.v3&&['unavailable','deadline-exceeded','aborted'].includes(e.code)){
+        clearTimeout(retryTimer.current);
+        retryTimer.current=setTimeout(()=>setRetryTick(n=>n+1),12000);
+      }
       return;
-    }finally{submitting.current=false}
+    }finally{submitting.current=false;setSending(false)}
+    if(typeof indexedDB!=='undefined')examBackup('delete',`edutest_session_${takingAssignment.id}_${currentUser.id}`).catch(()=>{});
 
     try {
       localStorage.removeItem(`edutest_session_${takingAssignment.id}_${currentUser.id}`);
@@ -4891,7 +4982,7 @@ export default function App() {
 
     setCheatWarningModal(null);
     if(takingAssignment.lab&&currentUser.role==='student'){
-      setTakingAssignment(null);setStudentAnswers({});setStudentAnswerImages({});setEvents([]);
+      setTakingAssignment(null);setQueued(null);setStudentAnswers({});setStudentAnswerImages({});setEvents([]);
       setAudioPlayCounts({});setFlaggedQs({});setCheatBannerMsg('');
       setUsernameInput('');setPasswordInput('');setExamJoinPasswordInput('');
       setStudentPasswordOld('');setStudentPasswordNew('');setStudentPasswordConfirm('');
@@ -4903,7 +4994,7 @@ export default function App() {
       writeSavedSessionUser(null);setCurrentUser(null);
       return;
     }
-    setReceiptCode(receipt);
+    setReceiptCode(submission.receiptCode);setQueued(null);
     playParentAlertSound();
     try {
       if (document.fullscreenElement && document.exitFullscreen) {
@@ -4911,6 +5002,7 @@ export default function App() {
       }
     } catch {}
   };
+  React.useLayoutEffect(()=>{retrySubmit.current=handleConfirmSubmit});
 
   const handleSaveManualGrading = async (targetSub = gradingSubmission) => {
     if (!targetSub || gradingSaving) return;
@@ -5954,15 +6046,20 @@ useEffect(() => {
 
             <button
               type="button"
-              onClick={() => setSubmitModalOpen(true)}
+              disabled={sending}
+              onClick={() => queued?handleConfirmSubmit(queued.autoTimeout):setSubmitModalOpen(true)}
               className="px-3.5 md:px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs md:text-sm rounded-xl shadow-sm transition"
             >
-              {isTeacherPreview ? 'Chấm thử' : 'Nộp bài'}
+              {isTeacherPreview ? 'Chấm thử' : sending?'Đang gửi…':queued?'Nộp bài lại':'Nộp bài'}
             </button>
           </div>
         </header>
 
-        <div className="flex-1 flex overflow-hidden">
+        {!isTeacherPreview&&<div role="status" className={(!networkUp||queued||saveStatus.startsWith('Không'))?'bg-amber-100 p-2 text-sm text-amber-950':'bg-emerald-50 px-3 text-xs text-emerald-900'}>
+          {saveStatus} · {!networkUp?'Mất mạng. Giữ trang này mở. ':''}
+          {queued?(sending?'Đang chờ máy chủ xác nhận. Đừng đóng trang.':sendError||(takingAssignment.v3?'Đã khóa đáp án, sẽ gửi lại khi có mạng.':'Khi có mạng, bấm Nộp bài lại.')):networkUp?'Chưa nộp bài':'Em có thể tiếp tục làm bài.'}
+        </div>}
+        <div inert={queued?'':undefined} className="flex-1 flex overflow-hidden">
           <aside className="w-14 sm:w-16 md:w-24 bg-white border-r border-slate-200 overflow-y-auto p-1.5 md:p-2.5 flex flex-col items-center gap-1.5 shrink-0">
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-tight text-center py-1">
               Câu hỏi

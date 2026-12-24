@@ -125,6 +125,19 @@ test('simulated teacher and Drive: upload, ownership, playback and limits',async
     assert(parts.every(p=>p.code===206));
     const output=Buffer.concat(parts.map(p=>p.body));
     assert(output.equals(bytes));
+    // Simultaneous readers of one recording. Mock Drive, verify every returned byte.
+    if(i===3&&process.env.EDUTEST_CLASS_AUDIO==='1'){
+      const readers=30;
+      for(const offset of offsets){
+        const expected=bytes.subarray(offset,offset+CHUNK_SIZE);
+        const batch=await Promise.all(Array.from({length:readers},()=>play(offset)));
+        for(const response of batch){
+          assert.equal(response.code,206);
+          assert(response.body.equals(expected));
+        }
+      }
+      console.log({readers,requests:readers*offsets.length,bytesPerReader:bytes.length});
+    }
     if (i===3 && sample && process.env.EDUTEST_TEST_OUTPUT) (await import('node:fs')).writeFileSync(process.env.EDUTEST_TEST_OUTPUT,output,{flag:'wx'});
   }
 });
