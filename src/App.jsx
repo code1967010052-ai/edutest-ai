@@ -1,3 +1,4 @@
+import ListeningPictureBoard from './ListeningPictureBoard';
 import {LISTENING_PICTURE_TEMPLATES, createListeningPictureQuestions} from './listeningPictureTemplates';
 import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
@@ -5863,6 +5864,13 @@ useEffect(() => {
   // GIAO DIỆN LÀM BÀI THI (2 CỘT CUỘN ĐỘC LẬP + GIÁM SÁT CHỐNG GIAN LẬN + TOÁN HỌC)
   if (takingAssignment) {
     const qs = takingAssignment.exam.questions || [];
+    const pictureParts = q => q.listeningPictureKind && q.groupId
+      ? qs.filter(item => item.groupId === q.groupId && item.listeningPictureKind === q.listeningPictureKind)
+      : [];
+    const visibleCards = qs.filter(q => {
+      const parts = pictureParts(q);
+      return !parts.length || parts[0] === q;
+    });
     const answeredCount = qs.filter(q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
@@ -6088,7 +6096,7 @@ useEffect(() => {
           <div className="min-w-0">
             <h1 className="font-bold text-slate-900 text-sm md:text-lg truncate">{takingAssignment.examTitle}</h1>
             <div className="text-xs text-slate-500 truncate">
-              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> thẻ • {currentUser.name}
+              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> ý • {currentUser.name}
             </div>
           </div>
 
@@ -6118,7 +6126,9 @@ useEffect(() => {
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-tight text-center py-1">
               Câu hỏi
             </div>
-            {qs.map((q, idx) => {
+            {visibleCards.map((q, cardIndex) => {
+              const idx = qs.indexOf(q);
+              const parts = pictureParts(q);
               const val = studentAnswers[q.id];
               const img = studentAnswerImages[q.id];
               const hasAns = isBuilder(q)?filled(q.builder,val):q.type==='matching'?complete(q,val):q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
@@ -6133,12 +6143,12 @@ useEffect(() => {
                   className={`w-10 h-10 md:w-14 md:h-10 rounded-xl text-xs md:text-sm font-bold border transition shrink-0 ${
                     isFlagged
                       ? 'bg-amber-100 border-amber-400 text-amber-800'
-                      : hasAns
+                      : (parts.length ? parts.every(item => String(studentAnswers[item.id] ?? '') !== '') : hasAns)
                       ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                       : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  {idx + 1}
+                  {cardIndex + 1}
                 </button>
               );
             })}
@@ -6147,6 +6157,9 @@ useEffect(() => {
           <div className="flex-1 min-w-0 break-words overflow-y-auto p-3 md:p-5 space-y-4">
             <div className="max-w-4xl mx-auto space-y-4 pb-16">
               {qs.map((q, idx) => {
+                const pictureItems = pictureParts(q);
+                if (pictureItems.length && pictureItems[0] !== q) return null;
+                const cardNumber = visibleCards.indexOf(q) + 1;
                 const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
                 const playCount = audioPlayCounts[q.id] || 0;
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
@@ -6167,7 +6180,7 @@ useEffect(() => {
                           <div className="font-extrabold text-blue-800">{title} · {related.length} thẻ · {related.reduce((n,item)=>n+(item.matchKey?.length||1),0)} ý · Tổng điểm: {Number(total.toFixed(2))}</div>
                           {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
-                          {q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
+                          {!pictureItems.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
                         </div>
                       );
                     })()}
@@ -6181,8 +6194,8 @@ useEffect(() => {
                     <div id={`q-card-${idx}`} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${idx + 1}`}</span>
-                          <span className="text-xs text-slate-500">({q.points} điểm)</span>
+                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId && !pictureItems.length ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${cardNumber}`}</span>
+                          <span className="text-xs text-slate-500">({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>
                         </div>
                         <button
                           type="button"
@@ -6235,6 +6248,7 @@ useEffect(() => {
                         </div>
                       )}
 
+                      {pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
                       {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
                       {q.type!=='true_false' && q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
@@ -6427,6 +6441,7 @@ useEffect(() => {
                           )}
                         </div>
                       )}
+                      </>}
                     </div>
                   </React.Fragment>
                 );
@@ -6483,7 +6498,7 @@ useEffect(() => {
                 {isTeacherPreview ? 'Xác nhận chấm thử?' : 'Xác nhận nộp bài?'}
               </h3>
               <p className="text-sm text-slate-600">
-                Bạn đã hoàn thành <strong>{answeredCount}/{qs.length}</strong> câu hỏi.
+                Bạn đã hoàn thành <strong>{answeredCount}/{qs.length}</strong> ý trả lời.
               </p>
               <div className="flex gap-3">
                 <button
