@@ -1,3 +1,4 @@
+import {LISTENING_PICTURE_TEMPLATES, createListeningPictureQuestions} from './listeningPictureTemplates';
 import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -1633,7 +1634,7 @@ function mapExamChoices(questions,answers,restore=false){
 function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleIds = []) {
   if (!Array.isArray(rawQs) || rawQs.length === 0) return [];
   const cloneWithShuffledOptions = (q) => {
-    if (q.type !== 'mcq' || !Array.isArray(q.options) || q.options.length < 2) return { ...q };
+    if (q.fixedOrder || q.type !== 'mcq' || !Array.isArray(q.options) || q.options.length < 2) return { ...q };
     const indexed = q.options.map((opt, idx) => ({ opt, origIdx: idx }));
     const shuffled = shuffleArray(indexed);
     const newAnswerIdx = shuffled.findIndex(item => String(item.origIdx) === String(q.answer));
@@ -1885,6 +1886,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
               </span>
             </div>
             {q.groupStem && <EduMathText content={q.groupStem} className="text-xs text-slate-700 whitespace-pre-wrap" />}
+            {q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
             {q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
             {q.type==='matching'?<>
@@ -3255,6 +3257,21 @@ export default function App() {
     questionRef: '',
     points: 1
   });
+
+  const addListeningPictureTemplate = kind => {
+    const items = createListeningPictureQuestions(kind, buildNewQuestion);
+    setQuestions(previous => [...previous, ...items]);
+    setCreateStep('editor');
+  };
+
+  const listeningPictureButtons = (
+    <div className="flex flex-wrap gap-2" aria-label="Mẫu câu hỏi Listening">
+      {Object.entries(LISTENING_PICTURE_TEMPLATES).map(([kind, template]) => (
+        <button key={kind} type="button" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-800"
+          onClick={() => addListeningPictureTemplate(kind)}>+ {template.title}</button>
+      ))}
+    </div>
+  );
 
   const insertQuestionAt = (index, type = 'mcq') => {
     const newQ = buildNewQuestion(type);
@@ -6150,6 +6167,7 @@ useEffect(() => {
                           <div className="font-extrabold text-blue-800">{title} · {related.length} thẻ · {related.reduce((n,item)=>n+(item.matchKey?.length||1),0)} ý · Tổng điểm: {Number(total.toFixed(2))}</div>
                           {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
+                          {q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
                         </div>
                       );
                     })()}
@@ -8801,6 +8819,7 @@ useEffect(() => {
                         >
                           <Edit3 className="w-4 h-4" /> Mở trang soạn câu hỏi & Dán ảnh đề
                         </button>
+                        {listeningPictureButtons}
                       </div>
                     )}
 
@@ -8958,6 +8977,7 @@ useEffect(() => {
                   </div>
                   <textarea aria-label="Mô tả đề" className="w-full border rounded-xl p-2" placeholder="Mô tả (nếu có)" value={examDescription} onChange={e=>setExamDescription(e.target.value)}/>
                   <div className="space-y-4 min-w-0">
+                    {listeningPictureButtons}
                     <div>
                       <button type="button" onClick={() => setInsertPickerAt(insertPickerAt === 0 ? null : 0)}
                         className="px-3 py-1 bg-white hover:bg-blue-50 border border-dashed border-blue-300 text-blue-600 rounded-full text-xs font-bold flex items-center gap-1 shadow-sm transition"
@@ -9085,6 +9105,23 @@ useEffect(() => {
                             )}
                           </div>
 
+                          {q.groupExample && <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-3 space-y-2">
+                            {q.groupExample && <figure className="font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
+                            <label className="block text-xs">Ảnh ví dụ (0 điểm)
+                              <input type="file" accept="image/png,image/jpeg,image/webp" className="block" onChange={async e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                try {
+                                  const image = await compressImageToDataUrl(file, 600, 0.72);
+                                  setQuestions(old => old.map(part => part.id === q.id ? {...part, groupExampleImage:image} : part));
+                                } catch {
+                                  window.alert('Không mở được ảnh ví dụ.');
+                                }
+                              }}/>
+                            </label>
+                            {q.groupExampleImage && <button type="button" onClick={() => setQuestions(old => old.map(part => part.id === q.id ? {...part, groupExampleImage:''} : part))}>Bỏ ảnh ví dụ</button>}
+                            <p className="text-xs">Gắn bài nghe của nhóm ở ý đầu. Gắn từng ảnh vào ô ảnh câu hỏi và chọn đáp án cho từng ý.</p>
+                          </div>}
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-semibold text-slate-600">Âm thanh bài nghe:</span>
                             {staffSessionError && <span className="text-amber-800">{staffSessionError}</span>}

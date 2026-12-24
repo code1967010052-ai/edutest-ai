@@ -60,6 +60,10 @@ export function Practice({questions,evaluate,Text,children}){
     <progress className="w-full accent-blue-600" value={index+Number(!!result)} max={items.length}/>
     {q?<div key={q.id} className="space-y-3">
       {q.groupTitle&&<strong>{q.groupTitle}</strong>}
+      {q.groupExample && <figure className="rounded-lg bg-slate-50 p-2">
+        {q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-h-32 max-w-full object-contain"/>}
+        <figcaption>Ví dụ · {q.groupExample}</figcaption>
+      </figure>}
       {[q.groupStem,q.passage,q.prefixText,tf?null:q.prompt].map((s,i)=>s?<Text key={i} content={s} className="whitespace-pre-wrap"/>:null)}
       {[tf?null:q.imageUrl,...(q.extraImages||[])].filter(Boolean).map((src,i)=><img key={i} src={src} alt={'Hình '+(i+1)} className="max-w-full max-h-56 object-contain"/>)}
       {!q.studioAudio&&/^https?:\/\/.*\.(mp3|m4a|wav|ogg)(\?|$)/i.test(q.mediaUrl||'')&&
