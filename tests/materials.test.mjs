@@ -103,3 +103,27 @@ test('Vietnamese search and automatic categories',()=>{
   assert.equal(fold(' ĐỀ Thi Ảnh '),'de thi anh');
   assert.deepEqual(['a.JPG','a.PDF','a.DoCx','a.mp3'].map(category),['Ảnh','PDF','Word','Âm thanh']);
 });
+
+test('Only the owner may move a library file to Drive Trash',async t=>{
+  const previousFetch=global.fetch;
+  const previousMetadata=store.getMetadata;
+  const requests=[];
+  const who={uid:'teacher_owner',sid:'session'};
+  process.env.GOOGLE_CLIENT_ID='fixture-client';
+  process.env.GOOGLE_REFRESH_TOKEN='fixture-refresh';
+  store.getMetadata=async()=>({remoteId:'sample1',ownerId:who.uid,workspaceId:'private_'+who.uid,category:'sources'});
+  global.fetch=async (url,options)=>{
+    if(String(url).startsWith('https://oauth2.googleapis.com/'))return Response.json({access_token:'fixture-token',expires_in:3600});
+    requests.push({url:String(url),method:options.method,body:JSON.parse(options.body)});
+    return Response.json({id:'sample1',trashed:true});
+  };
+  t.after(()=>{global.fetch=previousFetch;store.getMetadata=previousMetadata;});
+  await call({action:'trash',remoteId:'sample1'},403,{uid:'teacher_other',sid:'other'});
+  assert.equal(requests.length,0);
+  await call({action:'trash',remoteId:'sample1'},200,who);
+  assert.deepEqual(requests,[{
+    url:'https://www.googleapis.com/drive/v3/files/sample1?fields=id,trashed',
+    method:'PATCH',
+    body:{trashed:true}
+  }]);
+});

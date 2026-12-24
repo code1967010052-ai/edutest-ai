@@ -88,6 +88,15 @@ export default function Materials({account,onUse}) {
     catch { return 'Đã lưu lên Drive. Hãy làm mới danh sách, không cần tải lên lần nữa.'; }
     return verified ? 'Đã lưu và đối chiếu nội dung với Drive.' : 'Đã lưu. Drive chưa cung cấp mã đối chiếu.';
   }
+  function trash(file) {
+    if (!window.confirm('Chuyển “'+file.name+'” vào Thùng rác Google Drive?')) return;
+    run(async () => {
+      await call({action:'trash',remoteId:file.id});
+      setFiles(previous=>previous.filter(item=>item.id!==file.id));
+      setPreview(previous=>previous?.id===file.id ? null : previous);
+      return 'Đã chuyển tệp vào Thùng rác Google Drive.';
+    });
+  }
   async function download(file,action){
     setMoving(true);
     const parts=[];
@@ -112,9 +121,9 @@ export default function Materials({account,onUse}) {
       if(category(file.name)==='Word') {
         const mammoth=await import('mammoth');
         const text=await mammoth.extractRawText({arrayBuffer:await blob.arrayBuffer()});
-        setPreview({name:file.name,text:text.value});
+        setPreview({id:file.id,name:file.name,text:text.value});
       } else {
-        setPreview({name:file.name,url:URL.createObjectURL(blob),image:category(file.name)==='Ảnh'});
+        setPreview({id:file.id,name:file.name,url:URL.createObjectURL(blob),image:category(file.name)==='Ảnh'});
       }
       return '';
     }
@@ -179,7 +188,9 @@ export default function Materials({account,onUse}) {
         }}>
           <option value="">Chưa phân thư mục</option>{folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}
         </select>
-        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button></div>
+        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button>
+        <button type="button" disabled={busy} aria-label={'Xóa '+f.name} className="rounded-lg px-2 py-1 font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50" onClick={()=>trash(f)}>Xóa</button>
+        </div>
       </div>)}
 
     </div>}
