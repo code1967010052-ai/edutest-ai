@@ -1,6 +1,14 @@
 import React,{useState} from 'react';
 import {ensureAuth} from '../firebase';
 
+async function verifyFile(blob,checksum) {
+  if (!checksum) return false;
+  const digest = await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  const actual = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  if (actual !== checksum.toLowerCase()) throw Error('Nội dung không khớp với Drive. Hãy làm mới và kiểm tra lại tệp.');
+  return true;
+}
+
 export default function Materials({account}) {
   const [open,show]=useState(false), [files,setFiles]=useState([]), [page,setPage]=useState('');
   const [busy,setBusy]=useState(false), [message,status]=useState('');
@@ -15,7 +23,7 @@ export default function Materials({account}) {
   }
   async function run(task) {
     setBusy(true); status('Đang kết nối…');
-    try {await task(); status('');}
+    try {status((await task()) || '');}
     catch(e){status(e.message);}
     finally {setBusy(false);}
   }
@@ -25,6 +33,7 @@ export default function Materials({account}) {
     setPage(result.nextPageToken);
   }
   async function upload(file) {
+    let verified=false;
     const {session,step}=await call({action:'start',name:file.name,size:file.size});
     for(let offset=0;offset<file.size;offset+=step){
       status('Đang tải lên '+Math.floor(offset/file.size*100)+'%');
@@ -34,9 +43,12 @@ export default function Materials({account}) {
         reader.onerror=()=>reject(reader.error);
         reader.readAsDataURL(file.slice(offset,offset+step));
       });
-      await call({action:'write',session,offset,data});
+      const result=await call({action:'write',session,offset,data});
+      if(result.done) verified=await verifyFile(file,result.checksum);
     }
-    await list();
+    try { await list(); }
+    catch { return 'Đã lưu lên Drive. Hãy làm mới danh sách, không cần tải lên lần nữa.'; }
+    return verified ? 'Đã lưu và đối chiếu nội dung với Drive.' : 'Đã lưu. Drive chưa cung cấp mã đối chiếu.';
   }
   async function download(file){
     const parts=[];
@@ -47,9 +59,12 @@ export default function Materials({account}) {
       if(!part.length || offset+part.length>Number(file.size)) throw Error('Tệp đã thay đổi. Hãy làm mới danh sách.');
       parts.push(part); offset+=part.length;
     }
+    const blob=new Blob(parts,{type:'application/octet-stream'});
+    const verified=await verifyFile(blob,file.sha256Checksum);
     const a=document.createElement('a');
-    a.download=file.name; a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
+    a.download=file.name; a.href=URL.createObjectURL(blob);
     a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    return verified ? 'Đã đối chiếu nội dung và gửi tệp cho trình duyệt.' : 'Đã gửi tệp cho trình duyệt. Drive chưa cung cấp mã đối chiếu.';
   }
   return <section className="border-b p-4 text-sm text-slate-700">
     <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}

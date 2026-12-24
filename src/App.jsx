@@ -1,3 +1,4 @@
+import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -2385,10 +2386,10 @@ export default function App() {
               if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
             }
           }),
-          onSnapshot(TEACHERS_COL(), snap => setTeachers(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(WORKSPACES_COL(), snap => setWorkspaces(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(TEACHERS_COL(), snapshotRows(setTeachers)),
+          onSnapshot(WORKSPACES_COL(), snapshotRows(setWorkspaces)),
+          onSnapshot(CLASSES_COL(), snapshotRows(setClasses)),
+          onSnapshot(STUDENTS_COL(), snapshotRows(setStudents)),
         ];
       } catch (err) {
         console.error(err);
@@ -2415,14 +2416,14 @@ export default function App() {
   const needAssignments = signedIn || Boolean(pendingExamCode);
   useEffect(() => {
     if (!authReady || !needAssignments) { setAssignments([]); return; }
-    return onSnapshot(ASSIGNMENTS_COL(), snap => setAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
+    return onSnapshot(ASSIGNMENTS_COL(), snapshotRows(setAssignments));
   }, [authReady, needAssignments]);
 
   useEffect(() => {
     if (!authReady || !signedIn) { setExams([]); setSubmissions([]); return; }
     const stop = [
-          onSnapshot(EXAMS_COL(), snap => setExams(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(SUBMISSIONS_COL(), snap => setSubmissions(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+          onSnapshot(EXAMS_COL(), snapshotRows(setExams)),
+          onSnapshot(SUBMISSIONS_COL(), snapshotRows(setSubmissions))
     ];
     return () => stop.forEach(fn => fn?.());
   }, [authReady, signedIn]);
@@ -2430,8 +2431,8 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !staff) { setFolders([]); setDrafts([]); return; }
     const stop = [
-          onSnapshot(FOLDERS_COL(), snap => setFolders(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(DRAFTS_COL(), snap => setDrafts(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(FOLDERS_COL(), snapshotRows(setFolders)),
+          onSnapshot(DRAFTS_COL(), snapshotRows(setDrafts)),
     ];
     return () => stop.forEach(fn => fn?.());
   }, [authReady, staff]);

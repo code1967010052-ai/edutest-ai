@@ -22,7 +22,7 @@ export default async function materials(req,res) {
       const props = {...scope,edutestStorage:'asset-v1'};
       const q = ['trashed=false', ...Object.entries(props).map(([k,v]) =>
         "appProperties has { key='"+k+"' and value='"+v+"' }")].join(' and ');
-      const params = new URLSearchParams({q,fields:'nextPageToken,files(id,name,size)',orderBy:'createdTime desc',pageSize:'30'});
+      const params = new URLSearchParams({q,fields:'nextPageToken,files(id,name,size,sha256Checksum)',orderBy:'createdTime desc',pageSize:'30'});
       if (page) params.set('pageToken',page);
       const result = await withDriveToken(token => googleApi('https://www.googleapis.com/drive/v3/files?'+params,token));
       return res.status(200).json(await result.json());
@@ -45,7 +45,7 @@ export default async function materials(req,res) {
       if (!chunk.length || chunk.length!==Math.min(CHUNK_SIZE,s.size-offset)) throw problem(400,'Thiếu dữ liệu.');
       const result = await store.uploadResumableChunk({uploadUrl:s.url,chunk,start:offset,totalSize:s.size,mimeType:s.mimeType});
       if (result.done !== (offset+chunk.length===s.size)) throw problem(502,'Drive chưa xác nhận đủ dữ liệu.');
-      return res.status(200).json({done:result.done});
+      return res.status(200).json({done:result.done,checksum:result.checksum || ''});
     }
     if (action === 'read') {
       let expected;

@@ -593,7 +593,7 @@ export class GoogleDriveProvider extends StorageProvider {
       appProperties,
     };
 
-    const url = `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,appProperties&supportsAllDrives=false`;
+    const url = `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,sha256Checksum,appProperties&supportsAllDrives=false`;
     const res = await withDriveToken((token) =>
       googleApi(url, token, {
         method: 'POST',
@@ -669,6 +669,7 @@ export class GoogleDriveProvider extends StorageProvider {
       done: true,
       provider: this.name,
       remoteId: result.id,
+      checksum: result.sha256Checksum || '',
       name: result.name || '',
       mimeType: result.mimeType || mimeType || 'application/octet-stream',
       size: Number(result.size || length),
