@@ -593,7 +593,7 @@ export class GoogleDriveProvider extends StorageProvider {
       appProperties,
     };
 
-    const url = `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,appProperties&supportsAllDrives=false`;
+    const url = `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,sha256Checksum,appProperties&supportsAllDrives=false`;
     const res = await withDriveToken((token) =>
       googleApi(url, token, {
         method: 'POST',
@@ -625,7 +625,8 @@ export class GoogleDriveProvider extends StorageProvider {
   /**
    * Gửi một mảnh dữ liệu trong phiên resumable upload đã khởi tạo.
    */
-  async uploadResumableChunk({ uploadUrl, chunk, start, totalSize, mimeType }) {
+  async uploadResumableChunk({ uploadUrl, chunk, start, totalSize, mimeType, material = false }) {
+    const limit = material ? 3 * CHUNK_SIZE : CHUNK_SIZE;
     if (!uploadUrl || !String(uploadUrl).startsWith('https://www.googleapis.com/')) {
       throw problem(400, 'URL phiên tải phân mảnh không hợp lệ.');
     }
@@ -637,9 +638,9 @@ export class GoogleDriveProvider extends StorageProvider {
       !Number.isSafeInteger(length) ||
       offset < 0 ||
       bodyBuf.length < 1 ||
-      bodyBuf.length > CHUNK_SIZE ||
+      bodyBuf.length > limit ||
       offset + bodyBuf.length > length ||
-      (offset + bodyBuf.length < length && bodyBuf.length !== CHUNK_SIZE)
+      (offset + bodyBuf.length < length && bodyBuf.length !== limit)
     ) {
       throw problem(400, 'Mảnh dữ liệu hoặc vị trí offset không hợp lệ.');
     }
@@ -669,6 +670,7 @@ export class GoogleDriveProvider extends StorageProvider {
       done: true,
       provider: this.name,
       remoteId: result.id,
+      checksum: result.sha256Checksum || '',
       name: result.name || '',
       mimeType: result.mimeType || mimeType || 'application/octet-stream',
       size: Number(result.size || length),
@@ -709,8 +711,9 @@ export class GoogleDriveProvider extends StorageProvider {
    * - Đọc theo Range: tối đa 1 MiB mỗi chunk (206 Partial Content).
    * - Đọc trọn tệp: tối đa 3 MB (DIRECT_BINARY_UPLOAD_MAX_BYTES) để không vượt giới hạn response của Vercel.
    */
-  async readFile({ remoteId, range = '' }) {
+  async readFile({ remoteId, range = '', authorize, material = false }) {
     const meta = await this.getMetadata({ remoteId });
+    if (authorize) await authorize(meta);
     const totalSize = meta.size;
     if (!Number.isSafeInteger(totalSize) || totalSize < 1) {
       throw problem(404, 'Tệp lưu trữ trống hoặc không tồn tại.');
@@ -732,7 +735,7 @@ export class GoogleDriveProvider extends StorageProvider {
         throw err;
       }
       const requestedEnd = match[2] ? Number(match[2]) : totalSize - 1;
-      const end = Math.min(totalSize - 1, requestedEnd, start + READ_RANGE_MAX_BYTES - 1);
+      const end = Math.min(totalSize - 1, requestedEnd, start + (material ? 3 : 1) * READ_RANGE_MAX_BYTES - 1);
       if (end < start) {
         const err = problem(416, 'Range kết thúc nhỏ hơn điểm bắt đầu.');
         err.totalSize = totalSize;

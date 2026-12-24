@@ -1,3 +1,4 @@
+import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import {
   collection, doc, writeBatch, runTransaction, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, addDoc
+  onSnapshot, addDoc, query, where, getDocs
 } from 'firebase/firestore';
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
@@ -2385,11 +2386,10 @@ export default function App() {
               if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
             }
           }),
-          onSnapshot(TEACHERS_COL(), snap => setTeachers(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(WORKSPACES_COL(), snap => setWorkspaces(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(CLASSES_COL(), snap => setClasses(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(STUDENTS_COL(), snap => setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), snap => setResetRequests(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(TEACHERS_COL(), snapshotRows(setTeachers)),
+          onSnapshot(WORKSPACES_COL(), snapshotRows(setWorkspaces)),
+          onSnapshot(CLASSES_COL(), snapshotRows(setClasses)),
+          onSnapshot(STUDENTS_COL(), snapshotRows(setStudents)),
         ];
       } catch (err) {
         console.error(err);
@@ -2401,17 +2401,29 @@ export default function App() {
 
   const signedIn = Boolean(currentUser?.id);
   const staff = ['admin','teacher'].includes(currentUser?.role);
+  const resetCollection = () => collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests');
+  const studentRequests = async id => {
+    const snap = await getDocs(query(resetCollection(), where('studentId', '==', id)));
+    return snap.docs.map(d => ({ ...d.data(), id: d.id }));
+  };
+  useEffect(() => {
+    setResetRequests([]);
+    if (!authReady || !staff || !viewingClassId) return;
+    return onSnapshot(query(resetCollection(), where('classId', '==', viewingClassId)), snap =>
+      setResetRequests(snap.docs.map(d => ({ ...d.data(), id: d.id }))));
+  }, [authReady, staff, viewingClassId]);
+
   const needAssignments = signedIn || Boolean(pendingExamCode);
   useEffect(() => {
     if (!authReady || !needAssignments) { setAssignments([]); return; }
-    return onSnapshot(ASSIGNMENTS_COL(), snap => setAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
+    return onSnapshot(ASSIGNMENTS_COL(), snapshotRows(setAssignments));
   }, [authReady, needAssignments]);
 
   useEffect(() => {
     if (!authReady || !signedIn) { setExams([]); setSubmissions([]); return; }
     const stop = [
-          onSnapshot(EXAMS_COL(), snap => setExams(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(SUBMISSIONS_COL(), snap => setSubmissions(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+          onSnapshot(EXAMS_COL(), snapshotRows(setExams)),
+          onSnapshot(SUBMISSIONS_COL(), snapshotRows(setSubmissions))
     ];
     return () => stop.forEach(fn => fn?.());
   }, [authReady, signedIn]);
@@ -2419,8 +2431,8 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !staff) { setFolders([]); setDrafts([]); return; }
     const stop = [
-          onSnapshot(FOLDERS_COL(), snap => setFolders(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
-          onSnapshot(DRAFTS_COL(), snap => setDrafts(snap.docs.map(d => ({ id: d.id, ...d.data() })))),
+          onSnapshot(FOLDERS_COL(), snapshotRows(setFolders)),
+          onSnapshot(DRAFTS_COL(), snapshotRows(setDrafts)),
     ];
     return () => stop.forEach(fn => fn?.());
   }, [authReady, staff]);
@@ -3085,7 +3097,7 @@ export default function App() {
     const st = students.find(x => x.studentCode === code && !x.archived);
     if (!st) { setForgotMessage('Không tìm thấy mã học sinh. Vui lòng kiểm tra và liên hệ giáo viên.'); return; }
     try {
-      const pending = resetRequests.find(r => r.studentId === st.id && r.status === 'pending');
+      const pending = (await studentRequests(st.id)).find(r => r.studentId === st.id && r.status === 'pending');
       if (!pending) await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests'), {
         studentId: st.id, studentCode: st.studentCode, workspaceId: st.workspaceId, classId: st.classId,
         status: 'pending', createdAt: new Date().toISOString()
@@ -3115,9 +3127,9 @@ export default function App() {
       setForgotMessage('Mật khẩu cần ít nhất 8 ký tự và hai ô phải trùng nhau.'); return;
     }
     const codeHash = await sha256(`${st.id}:${forgotResetCode.trim()}`);
-    const r = resetRequests.find(x => x.studentId === st.id && x.status === 'approved' && x.codeHash === codeHash && Number(x.expiresAt) > Date.now());
-    if (!r) { setForgotMessage('Mã xác nhận không đúng hoặc đã hết hạn. Hãy xin giáo viên cấp lại.'); return; }
     try {
+      const r = (await studentRequests(st.id)).find(x => x.studentId === st.id && x.status === 'approved' && x.codeHash === codeHash && Number(x.expiresAt) > Date.now());
+      if (!r) { setForgotMessage('Mã xác nhận không đúng hoặc đã hết hạn. Hãy xin giáo viên cấp lại.'); return; }
       await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', st.id), {
         passwordHash: await sha256(forgotNewPassword), activated: true, passwordSelfChanged: true, passwordManagedByTeacher:false, activationCode:''
       });
@@ -8076,6 +8088,7 @@ useEffect(() => {
               close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
             <div className="w-full max-w-none space-y-6">
+              {staff && <Materials account={currentUser.id} onUse={file=>handlePrimaryImportFiles([file])} />}
               {createStep === 'input' ? (
                 <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
                   {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
