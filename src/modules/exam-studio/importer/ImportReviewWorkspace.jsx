@@ -31,6 +31,7 @@ import {
 import { BuilderEditor } from './Builder.jsx';
 import { isBuilder } from './builder.js';
 import { newMatch, newPair } from './matching.js';
+import {tickCrossColors} from '../../../tickCrossColors.js';
 import { MatchingEditor, editSide } from './MatchingEditor.jsx';
 import { AudioPanel } from './StudioAudio.jsx';
 import { insertAt } from './structure.js';
@@ -505,7 +506,7 @@ function DraggableQuestionCard({
             }}
             className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50"
           >
-            {q.type === 'listen_and_number' && <option value="listen_and_number">Nghe & đánh số tranh (đề cũ)</option>}
+            {q.type === 'listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
             {PRIMARY_QUESTION_TYPE_OPTIONS.map((o) => (
               <option key={o.id} value={o.id}>{o.label}</option>
             ))}
@@ -778,6 +779,68 @@ function DraggableQuestionCard({
 }
 
 // Khung Task thiết kế lại đơn giản, rộng rãi: Tên Task | Đề bài song ngữ toàn chiều rộng + 1 nút âm thanh gọn
+function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, remove, crop}) {
+  const [picked,setPicked] = useState([]);
+  const [guidance,setGuidance] = useState('');
+  const deletable = items.filter(item=>picked.includes(item.id));
+  function deleteSelected() {
+    if (!deletable.length) {
+      setGuidance('Bấm vào ô tròn bên trái ảnh và đáp án để chọn mục cần xóa.');
+      return;
+    }
+    remove(new Set(deletable.map(item=>item.id)));
+    setPicked([]);
+    setGuidance('');
+  }
+  let number = 0;
+  return <section aria-label="Ảnh và đáp án ✓ hoặc ✗" className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+    <div className="overflow-x-auto pb-2">
+      <div className="flex min-w-max items-start gap-3">
+        {items.map(q=>{
+          const label=q.isExample?'0 · Mẫu':String(++number);
+          const selected=picked.includes(q.id);
+          return <div key={q.id} className="flex w-60 items-start gap-2">
+            <input type="checkbox" aria-label={'Chọn để xóa hình '+label} checked={selected}
+              className="mt-2 h-5 w-5 shrink-0 cursor-pointer appearance-none rounded-full border-2 border-emerald-900 bg-white checked:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
+              onChange={e=>{
+                setPicked(old=>e.target.checked?[...old,q.id]:old.filter(id=>id!==q.id));
+                setGuidance('');
+              }}/>
+            <div className="min-w-0 flex-1 space-y-2 rounded-xl border border-slate-200 bg-white p-2">
+              <strong className="text-sm">Hình {label}</strong>
+              <QuestionMediaArea q={q} compact mediaMap={importDoc.mediaMap || {}} mediaList={mediaList}
+                onUpload={file=>attachImage(q.id,file)}
+                onSelectDocMedia={id=>patch(q.id)({mediaIds:[id].filter(Boolean)})}
+                onRemove={id=>patch(q.id)({mediaIds:(q.mediaIds||[]).filter(media=>media!==id)})}
+                onCrop={crop ? ()=>crop(q) : null}/>
+              <div className="grid grid-cols-2 gap-2" role="group" aria-label={'Đáp án hình '+label}>
+                {['✓','✗'].map((symbol,index)=>{
+                  const active=String(q.answer ?? '')===String(index);
+                  return <button key={symbol} type="button" aria-pressed={active}
+                    aria-label={symbol+' hình '+label}
+                    className={'h-10 rounded-lg border-2 text-xl font-bold '+tickCrossColors(index===1,active)}
+                    onClick={()=>patch(q.id)({answer:String(index),answerStatus:'matched'})}>{symbol}</button>;
+                })}
+              </div>
+              <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={Boolean(q.isExample)}
+                onChange={e=>patch(q.id)({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)</label>
+              {!q.isExample && <label className="flex items-center gap-1 text-xs">Điểm
+                <input type="number" min="0" step="0.01" aria-label={'Điểm hình '+label} value={q.points ?? ''}
+                  className="w-16 rounded border px-1" onChange={e=>patch(q.id)({points:e.target.value})}/>
+              </label>}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="rounded-lg bg-emerald-800 px-3 py-2 text-sm font-bold text-white" onClick={add}>+ Thêm ảnh và đáp án</button>
+      <button type="button" className="rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-bold text-red-700" onClick={deleteSelected}>Xóa{deletable.length ? ' ('+deletable.length+')' : ''}</button>
+    </div>
+    {guidance && <p role="alert" className="text-sm font-semibold text-amber-900">{guidance}</p>}
+  </section>;
+}
+
 function DraggableTaskCard({
   sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, canCrop,
   change, patch, upload, onBusy, addQuestionToTask, deleteQuestion, duplicateQuestion,
@@ -790,6 +853,8 @@ function DraggableTaskCard({
     change,
   });
   const [showPassageEditor, setShowPassageEditor] = useState(false);
+  const tickItems = task.questions.filter(q=>q.type==='listen_tick_cross' && (q.mediaIds?.length || 0)<=1);
+  const onlyTick = tickItems.length>0 && tickItems.length===task.questions.length;
   const taskAudioOpen = Boolean(openAudioIds[task.id]);
   const instructionRows = Math.max(2, Math.min(5, String(task.instruction || '').split('\n').length + (String(task.instruction || '').length > 75 ? 1 : 0)));
 
@@ -959,8 +1024,13 @@ function DraggableTaskCard({
               </div>
             ) : (
               <>
-                <InsertQuestionSlot compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
-                {task.questions.map((q, qIdx) => (
+                {!onlyTick && <InsertQuestionSlot compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />}
+                {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
+                  <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
+                    add={()=>addQuestionToTask(sec.id,task.id,task,task.questions.length,'listen_tick_cross')}
+                    remove={ids=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.filter(item=>!ids.has(item.id))}))}
+                    crop={canCrop ? item=>onStartCrop({sectionId:sec.id,taskId:task.id,questionId:item.id,pageNumber:item.pageNumber || task.pageNumber || 1,label:task.title}) : null}/>
+                ) : (
                   <React.Fragment key={q.id}>
                     {q.type === 'matching' ? (
                       <DraggableMatchingCard

@@ -1,4 +1,5 @@
 import React from 'react';
+import {tickCrossColors} from './tickCrossColors.js';
 import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
 
 export default function ListeningPictureBoard({items, answers, setAnswers}) {
@@ -41,7 +42,7 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
               const selected = item ? String(answers[item.id] ?? '') === String(index) : label === example.groupExample;
               return <button key={index} type="button" disabled={!item} aria-pressed={selected}
                 aria-label={label+' hình '+(item ? imageIndex + (example ? 0 : 1) : 'mẫu')}
-                className={box+(selected?' border-blue-600 bg-blue-100 text-blue-800':' border-slate-300 bg-white text-slate-800')}
+                className={box+' '+tickCrossColors(index===1,selected)}
                 onClick={() => setAnswers(previous => ({...previous,[item.id]:String(index)}))}>{label}</button>;
             })}
           </div>
