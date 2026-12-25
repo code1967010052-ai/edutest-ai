@@ -18,6 +18,13 @@ export const PRIMARY_TASK_TYPES = {
     isListening: true,
     defaultQuestionType: 'single_choice',
   },
+  listen_tick_cross: {
+    id: 'listen_tick_cross',
+    label: 'Nghe và chọn ✓ hoặc ✗',
+    shortLabel: 'Nghe ✓/✗',
+    isListening: true,
+    defaultQuestionType: 'listen_tick_cross',
+  },
   listen_and_tick: {
     id: 'listen_and_tick',
     label: 'Listen and tick (Nghe & đánh dấu hình/đáp án)',
@@ -139,7 +146,7 @@ export const PRIMARY_QUESTION_TYPE_OPTIONS = [
   { id: 'image_choice', label: 'Chọn hình (Image Choice A/B/C)', appType: 'mcq' },
   { id: 'true_false', label: 'Đúng / Sai (True / False)', appType: 'true_false' },
   { id: 'single_choice', label: 'Trắc nghiệm văn bản (A/B/C/D)', appType: 'mcq' },
-  { id: 'listen_and_number', label: 'Nghe & đánh số tranh', appType: 'short' },
+  { id: 'listen_tick_cross', label: 'Nghe và chọn ✓ hoặc ✗', appType: 'mcq' },
   { id: 'fill_in_blanks', label: 'Điền khuyết (Fill / Complete)', appType: 'short' },
   { id: 'look_and_write', label: 'Nhìn tranh & viết (Look & Write)', appType: 'short' },
   { id:'sentence_builder',label:'Sentence Builder · Sắp xếp từ thành câu',appType:'sentence_builder' },

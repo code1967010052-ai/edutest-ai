@@ -8,6 +8,7 @@ import { fitQuestionsWithinFirestoreBudget } from './mediaBudget.js';
 
 function mapImportTypeToAppType(importType) {
   switch (importType) {
+    case 'listen_tick_cross':
     case 'single_choice':
     case 'image_choice':
       return 'mcq';
@@ -78,12 +79,13 @@ export async function convertImportDocToPrimaryQuestions(importDoc, options = {}
 
         const promptText = q.prompt || '';
 
-        const optionsList = appType === 'mcq'
+        const tickCross = q.type === 'listen_tick_cross';
+        const optionsList = tickCross ? ['✓', '✗'] : appType === 'mcq'
           ? (q.options?.length >= 2
               ? q.options.map((o) => o.text || (q.type === 'image_choice' ? `Hình ${o.label}` : ''))
               : ['A', 'B', 'C'])
           : [];
-        const optionImages = appType === 'mcq'
+        const optionImages = tickCross ? ['', ''] : appType === 'mcq'
           ? (q.options?.length >= 2
               ? q.options.map((o) => (o.mediaId ? (mediaMap[o.mediaId]?.dataUrl || '') : ''))
               : ['', '', ''])
@@ -105,7 +107,8 @@ export async function convertImportDocToPrimaryQuestions(importDoc, options = {}
           id: q.id,
           questionRef: q.questionRef,
           isExample: false,
-          isListening: Boolean(task.isListening),
+          ...(tickCross ? { listeningPictureKind: 'tick', fixedOrder: true } : {}),
+          isListening: tickCross || Boolean(task.isListening),
           missingAudio: Boolean(task.isListening && !task.audioUrl),
           needsReview: Boolean(q.needsReview || q.type === 'needs_review'),
           answerStatus: q.answerStatus || (String(q.answer || '').trim() ? 'matched' : 'missing'),

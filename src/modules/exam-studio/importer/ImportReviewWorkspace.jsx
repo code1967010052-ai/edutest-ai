@@ -224,7 +224,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-700 font-semibold"
         >
           <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-          <span>{primaryId ? 'Thay ảnh' : 'Tải ảnh'}</span>
+          <span>{primaryId ? 'Thay ảnh' : 'Thêm ảnh'}</span>
         </button>
         <input
           ref={fileRef}
@@ -470,6 +470,15 @@ function DraggableQuestionCard({
             value={q.type}
             onChange={(e) => {
               const nt = e.target.value;
+              if (nt === 'matching_pair' && q.type === 'listen_and_number') {
+                const match = newMatch(q.points);
+                const images = q.mediaIds || [];
+                patch({...match, id:q.id, manualType:true, pairs:images.length ? images.map((mediaId,i)=>{
+                  const pair=newPair(Number(q.points || 0.25)/images.length);
+                  return {...pair,left:{...pair.left,mediaId},right:{...pair.right,text:String(i+1)}};
+                }) : match.pairs});
+                return;
+              }
               const isMcq = (t) => t === 'single_choice' || t === 'image_choice';
               const isTextAns = (t) => ['short_answer', 'look_and_write', 'fill_in_blanks'].includes(t);
               const keepAnswer = (isMcq(q.type) && isMcq(nt)) || (isTextAns(q.type) && isTextAns(nt));
@@ -496,6 +505,7 @@ function DraggableQuestionCard({
             }}
             className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50"
           >
+            {q.type === 'listen_and_number' && <option value="listen_and_number">Nghe & đánh số tranh (đề cũ)</option>}
             {PRIMARY_QUESTION_TYPE_OPTIONS.map((o) => (
               <option key={o.id} value={o.id}>{o.label}</option>
             ))}
@@ -718,11 +728,33 @@ function DraggableQuestionCard({
         </div>
       )}
 
+      {q.type === 'listen_tick_cross' && <fieldset className="flex flex-wrap items-center gap-2">
+        <legend className="text-xs font-semibold text-slate-700">Đáp án đúng</legend>
+        <label className="order-last flex w-full items-center gap-2 text-xs">
+          <input type="checkbox" checked={Boolean(q.isExample)} onChange={e=>patch({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)
+        </label>
+        {['✓','✗'].map((label,index)=><button key={label} type="button"
+          aria-pressed={String(q.answer)===String(index)}
+          className={'grid h-10 w-10 place-items-center rounded-lg border text-lg font-bold '+(String(q.answer)===String(index)?'border-blue-600 bg-blue-100':'border-slate-300 bg-white')}
+          onClick={()=>patch({answer:String(index),answerStatus:'matched'})}>{label}</button>)}
+        {(q.mediaIds || []).length > 1 && <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={()=>{
+          const images=q.mediaIds;
+          change(doc=>({...doc,sections:doc.sections.map(section=>section.id!==sec.id?section:{
+            ...section,tasks:section.tasks.map(group=>group.id!==task.id?group:{
+              ...group,questions:group.questions.flatMap(item=>item.id!==q.id?[item]:images.map((mediaId,index)=>({
+                ...item,id:index===0?item.id:crypto.randomUUID(),mediaIds:[mediaId],answer:'',
+                answerStatus:'missing',isExample:index===0 && Boolean(item.isExample),points:Number(q.points ?? 0.25)
+              })))
+            })
+          })}));
+        }}>Tách thành một ý cho mỗi ảnh</button>}
+      </fieldset>}
+
       <QuestionTypeExtras q={q} patch={patch} change={change} />
 
       {isBuilder(q) && <BuilderEditor key={q.type} q={q} patch={patch} />}
 
-      {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && !isBuilder(q) && (
+      {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && q.type !== 'listen_tick_cross' && !isBuilder(q) && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-slate-600 font-semibold">
             {q.type === 'matching_pair' ? 'Đáp án nối (VD: A, B...):' : 'Đáp án:'}
@@ -854,6 +886,11 @@ function DraggableTaskCard({
                       + Thêm đoạn đọc chung
                     </button>
                   )}
+                  <button type="button"
+                    className="text-xs font-semibold text-blue-700 hover:underline"
+                    onClick={() => addQuestionToTask(sec.id, task.id, task, task.questions.length, 'listen_tick_cross')}>
+                    + Nghe và chọn ✓ hoặc ✗
+                  </button>
                   {!task.questions.some((q) => q.type === 'matching') && (
                     <button
                       type="button"
@@ -1235,10 +1272,10 @@ export default function ImportReviewWorkspace({
     );
   };
 
-  const addQuestionToTask = (secId, taskId, task, index = task.questions.length) => {
+  const addQuestionToTask = (secId, taskId, task, index = task.questions.length, chosenType) => {
     updateTask(secId, taskId, (t) => {
       const nextNum = (t.questions || []).length + 1;
-      const defType = PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer';
+      const defType = chosenType || (t.questions.some(q=>q.type==='listen_tick_cross') ? 'listen_tick_cross' : PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer');
       if (defType === 'matching_pair') {
         const existing = t.questions.find((q) => q.type === 'matching');
         if (existing) {

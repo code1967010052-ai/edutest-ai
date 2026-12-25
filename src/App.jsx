@@ -3267,7 +3267,7 @@ export default function App() {
 
   const listeningPictureButtons = (
     <div className="flex flex-wrap gap-2" aria-label="Mẫu câu hỏi Listening">
-      {Object.entries(LISTENING_PICTURE_TEMPLATES).map(([kind, template]) => (
+      {Object.entries(LISTENING_PICTURE_TEMPLATES).filter(([kind])=>kind!=='number').map(([kind, template]) => (
         <button key={kind} type="button" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-800"
           onClick={() => addListeningPictureTemplate(kind)}>+ {template.title}</button>
       ))}
@@ -8834,7 +8834,6 @@ useEffect(() => {
                         >
                           <Edit3 className="w-4 h-4" /> Mở trang soạn câu hỏi & Dán ảnh đề
                         </button>
-                        {listeningPictureButtons}
                       </div>
                     )}
 
@@ -8937,8 +8936,8 @@ useEffect(() => {
                         <ImageIcon className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-xs">Soạn tay / Dán ảnh đề</div>
-                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Tự nhập từng câu hỏi hoặc dán trực tiếp ảnh chụp đề toán/hình.</div>
+                        <div className="font-bold text-slate-900 text-xs">Sửa câu hỏi và dán ảnh</div>
+                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Dùng khi cần bổ sung câu hoặc ảnh còn thiếu.</div>
                       </div>
                     </button>
                   </div>
