@@ -365,6 +365,32 @@ function extractOptionsFromRowCells(rowCells, qType, startCellIdx = 0) {
   return null;
 }
 
+// A Word picture grid has one picture per cell and labels in the row below.
+function listeningPictureRows(lines, taskType, instruction) {
+  const number = taskType === 'listen_and_match' && /\bnumber\b|đánh\s*số/i.test(instruction);
+  if (!number && taskType !== 'listen_tick_cross') return null;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const imageRow = lines[i];
+    const labelRow = lines[i + 1];
+    const images = imageRow.rowCells;
+    const labels = labelRow.rowCells;
+    if (!imageRow.tableId || imageRow.tableId !== labelRow.tableId || !images || !labels ||
+        images.length < 2 || labels.length !== images.length ||
+        images.some(cell => cell.mediaIds?.length !== 1 || cell.text?.trim()) ||
+        labels.some(cell => cell.mediaIds?.length)) continue;
+    const tokens = labels.map(cell => cell.text.trim());
+    if (!/^0(?:[.)]|\s|$)/.test(tokens[0])) continue;
+    const validLabels = tokens.slice(1).every((token, index) => number
+      ? new RegExp('^' + String.fromCharCode(65 + index) + '(?:[.\\)\\[\\s]|$)', 'i').test(token)
+      : new RegExp('^' + (index + 1) + '(?:[.\\)\\[\\s]|$)').test(token));
+    if (!validLabels) continue;
+    const mark = /[✓✔√]/.test(tokens[0]) ? '0' : /[✗✘×Xx]/.test(tokens[0]) ? '1' : '';
+    if (!number && !mark) continue;
+    return {number, images: images.map(cell => cell.mediaIds[0]), mark, pageNumber: imageRow.pageNumber};
+  }
+  return null;
+}
+
 // Trích xuất các câu hỏi / cặp nối con bên trong 1 Task đã khoanh vùng
 function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoints) {
   const lines = rawTask.lines || [];
@@ -419,6 +445,35 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
       reviewReason: (overrides.type || defaultQType) === 'needs_review' ? 'Chưa xác định chắc chắn dạng câu hỏi' : '',
     };
   };
+
+  const pictureGrid = listeningPictureRows(lines, taskType, rawTask.instruction);
+  if (pictureGrid) {
+    const [exampleImage, ...images] = pictureGrid.images;
+    if (pictureGrid.number) {
+      exampleObj = {id: taskId + '-example', text: '0', points: 0, mediaIds: [exampleImage], matchNumber: true};
+      const rightOptions = images.map((_, i) => ({label: String(i + 1)}));
+      for (const [i, image] of images.entries()) {
+        questions.push(makeQuestion(String.fromCharCode(65 + i), {
+          type: 'matching_pair',
+          mediaIds: [image],
+          pageNumber: pictureGrid.pageNumber,
+          pair: {leftText: String(i + 1), rightMediaId: image, rightOptions, numberedPicture: true},
+        }));
+      }
+    } else {
+      const type = 'listen_tick_cross';
+      const example = makeQuestion('0', {type, mediaIds: [exampleImage], pageNumber: pictureGrid.pageNumber});
+      questions.push({...example, isExample: true, points: 0, answer: pictureGrid.mark, answerStatus: 'matched'});
+      for (const [i, image] of images.entries())
+        questions.push(makeQuestion(i + 1, {type, mediaIds: [image], pageNumber: pictureGrid.pageNumber}));
+    }
+    return {
+      id: taskId, title: rawTask.title, instruction: rawTask.instruction,
+      taskType, isListening: true, missingAudio: true, audioUrl: '', audioName: '',
+      passage: '', example: exampleObj, mediaIds: pictureGrid.images,
+      pageNumber: rawTask.startPage || 1, questions,
+    };
+  }
 
   // --- ĐẶC THÙ 1: Dạng Nối cặp (Listen and match / Read and match) ---
   if (taskType === 'listen_and_match' || taskType === 'read_and_match') {
