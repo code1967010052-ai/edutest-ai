@@ -66,6 +66,8 @@ export async function projectStudio(source) {
     const taskAudio=audio(task,'Task',doc.maxPlays);
     const stem=contentOrder(task).map(k=>task[k]).filter(Boolean);
     if (task.example && doc.keepExample!==false) stem.push(task.example.text);
+    const exampleImage = doc.keepExample !== false && doc.mediaMap[task.example?.mediaIds?.[0]]?.dataUrl;
+    const firstQuestion = task.questions.find(q => !q.isExample);
     const firstTick = task.questions.find(q=>q.type==='listen_tick_cross' && !q.isExample);
     const tickExample = task.questions.find(q=>q.type==='listen_tick_cross' && q.isExample);
     for (const q of task.questions) {
@@ -78,6 +80,7 @@ export async function projectStudio(source) {
           groupExample: String(tickExample.answer)==='0' ? '✓' : '✗',
           groupExampleImage: doc.mediaMap[tickExample.mediaIds?.[0]]?.dataUrl || '',
         } : {}),
+        ...(q === firstQuestion && exampleImage ? {studioExampleImage: exampleImage} : {}),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
         prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements : item.statements,
@@ -102,7 +105,7 @@ export function packStudio(doc, exam) {
   const {pages,answerKeyRaw,audioScriptRaw,...structure}=numbered(doc);
   const locations=new Map();
   exam.questions.forEach((q,i)=>{
-    [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage]
+    [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage,q.studioExampleImage]
       .forEach((url,j)=>{if(url) locations.set(url,[i,j]);});
   });
   const studioV2=JSON.stringify(structure,(_,v)=>typeof v==='string' && locations.has(v) ? {studioImage:locations.get(v)} : v);
@@ -126,7 +129,7 @@ export function unpackStudio(exam) {
   const doc=JSON.parse(exam.studioV2,(_,v)=>{
     if (!Array.isArray(v?.studioImage)) return v;
     const [i,j]=v.studioImage, q=exam.questions[i];
-    return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage][j];
+    return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage,q.studioExampleImage][j];
   });
   return {...doc,pages:[],title:exam.title,subject:exam.subject,grade:exam.grade,duration:exam.duration,folderId:exam.folderId,description:exam.description};
 }
