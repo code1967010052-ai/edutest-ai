@@ -113,7 +113,7 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
     return { taskType: 'listen_and_match', questionType: 'matching_pair', isListening: true };
   }
   if (isListening && /\bnumber\b|đánh\s*số/i.test(txt)) {
-    return { taskType: 'listen_and_number', questionType: 'listen_and_number', isListening: true };
+    return { taskType: 'listen_and_match', questionType: 'matching_pair', isListening: true };
   }
   if (isListening && /\btick\b[^.\n]{0,40}\bcross\b/i.test(txt)) {
     return { taskType:'listen_tick_cross', questionType:'listen_tick_cross', isListening:true };
@@ -898,7 +898,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
       type:'listen_tick_cross',mediaIds:[media.id],pageNumber:media.pageNumber || rawTask.startPage || 1,
     })));
   }
-  if (questions.length === 0 && (taskType === 'listen_and_tick' || taskType === 'listen_and_number' || taskType === 'writing_paragraph' || taskType === 'speaking')) {
+  if (questions.length === 0 && (taskType === 'listen_and_tick' || taskType === 'writing_paragraph' || taskType === 'speaking')) {
     if (taskType === 'writing_paragraph' || taskType === 'speaking') {
       questions.push(
         makeQuestion(1, {
@@ -921,7 +921,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
         r.items.sort((a, b) => (a.bbox?.x ?? 0) - (b.bbox?.x ?? 0));
         questions.push(
           makeQuestion(idx + 1, {
-            type: taskType === 'listen_and_number' ? 'listen_and_number' : 'image_choice',
+            type: 'image_choice',
             prompt: `Câu ${idx + 1} (${PRIMARY_TASK_TYPES[taskType]?.shortLabel || taskType})`,
             options:
               taskType === 'listen_and_tick'
@@ -1371,7 +1371,7 @@ Dựa trên CẢ hình ảnh từng trang PDF VÀ văn bản có tọa độ dư
         {
           "title": "Task 1",
           "instruction": string,
-          "taskType": "listen_and_match"|"listen_and_choose"|"listen_and_tick"|"listen_and_circle"|"listen_and_number"|"listen_and_complete"|"listen_and_answer"|"read_and_match"|"read_and_tick"|"true_false"|"look_and_write"|"unscramble_letters"|"reading_passage"|"writing_paragraph"|"speaking"|"needs_review",
+          "taskType": "listen_and_match"|"listen_and_choose"|"listen_and_tick"|"listen_and_circle"|"listen_and_complete"|"listen_and_answer"|"read_and_match"|"read_and_tick"|"true_false"|"look_and_write"|"unscramble_letters"|"reading_passage"|"writing_paragraph"|"speaking"|"needs_review",
           "isListening": boolean,
           "passage": string,
           "example": { "text": string } | null,
@@ -1379,7 +1379,7 @@ Dựa trên CẢ hình ảnh từng trang PDF VÀ văn bản có tọa độ dư
           "questions": [
             {
               "questionRef": string,
-              "type": "matching_pair"|"image_choice"|"true_false"|"single_choice"|"listen_and_number"|"fill_in_blanks"|"look_and_write"|"unscramble_letters"|"short_answer"|"writing_paragraph"|"speaking"|"needs_review",
+              "type": "matching_pair"|"image_choice"|"true_false"|"single_choice"|"fill_in_blanks"|"look_and_write"|"unscramble_letters"|"short_answer"|"writing_paragraph"|"speaking"|"needs_review",
               "prompt": string,
               "options": [{ "label": "A", "text": string, "mediaId": string }],
               "pair": { "leftText": string, "rightOptions": [{ "label": "A", "text": string }] } | null,

@@ -47,7 +47,7 @@ export const PRIMARY_TASK_TYPES = {
     shortLabel: 'Nghe & đánh số',
     skill: 'listening',
     isListening: true,
-    defaultQuestionType: 'listen_and_number',
+    defaultQuestionType: 'matching_pair',
   },
   listen_and_complete: {
     id: 'listen_and_complete',
