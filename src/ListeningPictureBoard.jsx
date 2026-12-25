@@ -5,7 +5,7 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
   const first = items[0];
   const example = items.find(item => item.groupExample);
   if (first.listeningPictureKind === 'number') {
-    const left = items.map(item => ({id:item.id, text:item.questionRef, imageUrl:item.imageUrl}));
+    const left = items.map((item, index) => ({id:item.id, text:item.questionRef, imageUrl:item.imageUrl}));
     const right = first.options.map((text,index) => ({text,id:String(index)}));
     const locked = example ? {example:'zero'} : {};
     if (example) {
@@ -30,17 +30,17 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
   const box = 'grid h-11 w-11 place-items-center rounded-lg border-2 text-xl font-bold';
   return <div className="overflow-x-auto pb-2">
     <div className="flex min-w-max gap-3">
-      {[...(example ? [null] : []), ...items].map(item => (
+      {[...(example ? [null] : []), ...items].map((item, index) => (
         <div key={item?.id || 'example'} className="flex w-32 flex-col items-center gap-2 rounded-xl border bg-white p-2">
           <div className="grid h-24 w-full place-items-center">
-            {(item ? item.imageUrl : example.groupExampleImage) && <img src={item ? item.imageUrl : example.groupExampleImage} alt={item ? 'Hình '+item.questionRef : 'Hình mẫu'} className="max-h-24 max-w-full object-contain"/>}
+            {(item ? item.imageUrl : example.groupExampleImage) && <img src={item ? item.imageUrl : example.groupExampleImage} alt={item ? 'Hình '+(index + (example ? 0 : 1)) : 'Hình mẫu'} className="max-h-24 max-w-full object-contain"/>}
           </div>
-          <span className="text-sm font-semibold">{item ? item.questionRef : '0 · Mẫu'}</span>
+          <span className="text-sm font-semibold">{item ? index + (example ? 0 : 1) : '0 · Mẫu'}</span>
           <div className="flex gap-2">
             {(item?.options || first.options).map((label,index) => {
               const selected = item ? String(answers[item.id] ?? '') === String(index) : label === example.groupExample;
               return <button key={index} type="button" disabled={!item} aria-pressed={selected}
-                aria-label={label+' hình '+(item?.questionRef || 'mẫu')}
+                aria-label={label+' hình '+(item ? index + (example ? 0 : 1) : 'mẫu')}
                 className={box+(selected?' border-blue-600 bg-blue-100 text-blue-800':' border-slate-300 bg-white text-slate-800')}
                 onClick={() => setAnswers(previous => ({...previous,[item.id]:String(index)}))}>{label}</button>;
             })}
@@ -50,3 +50,4 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
     </div>
   </div>;
 }
+
