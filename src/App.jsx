@@ -41,7 +41,7 @@ import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/document
 import {indices,canonical,selectChoice,describeChoices} from './modules/exam-studio/importer/choices.js';
 import {importStudio,hasTasks} from './modules/exam-studio/importer/studioImport';
 import {mergeMaterial,splitMaterial} from './modules/exam-studio/importer/teacherMaterial';
-import { fromQuestions, projectStudio, prepareForStorage, packStudio, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
+import { fromQuestions, projectStudio, prepareStudioPublication, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
 import { StudioTracks } from './modules/exam-studio/importer/StudioAudio';
 import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
@@ -4106,10 +4106,7 @@ export default function App() {
     if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
     if(doc.aiReview&&!window.confirm('Đề có nội dung AI đề xuất. Thầy cô đã kiểm tra đáp án và lời giải trước khi lưu?'))return;
     const original=doc;
-    doc=await prepareForStorage({...doc,aiReview:false});
-    const exam=await projectStudio(doc);
-    validateStudio(exam);
-    await handleSaveExam(null,packStudio(doc,exam));
+    await handleSaveExam(null, await prepareStudioPublication({...doc,aiReview:false}));
     setSetup(prev=>({...prev,source:original,fromStudioDraftId:studioDraftId || prev?.fromStudioDraftId}));
     reviewDraft.reset(null);
     setPrimaryImportReviewOpen(false);
