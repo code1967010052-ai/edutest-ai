@@ -351,6 +351,47 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
 }
 
 // Khung câu hỏi Matching kéo thả trực tiếp
+function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
+  const isChoice = type => type === 'single_choice' || type === 'image_choice';
+  const isText = type => ['short_answer','look_and_write','fill_in_blanks'].includes(type);
+
+  function changeType(type) {
+    const mediaIds = q.type === 'matching'
+      ? [...new Set([...(q.mediaIds || []), ...q.pairs.flatMap(pair=>[pair.left.mediaId,pair.right.mediaId])].filter(Boolean))]
+      : q.mediaIds || [];
+    if (type === 'matching_pair') {
+      const match = newMatch(q.points);
+      const pairs = mediaIds.map((mediaId,index)=>{
+        const pair = newPair(Number(q.points || 0.25) / mediaIds.length);
+        return {...pair,left:{...pair.left,mediaId},right:{...pair.right,text:q.type==='listen_and_number'?String(index+1):''}};
+      });
+      patch({...match,id:q.id,manualType:true,pairs:pairs.length ? pairs : match.pairs,needsReview:false});
+      return;
+    }
+    const keepAnswer = (isChoice(q.type) && isChoice(type)) || (isText(q.type) && isText(type));
+    const options = isChoice(type) && (!isChoice(q.type) || !(q.options?.length >= 2))
+      ? ['A','B','C','D'].map(label=>({id:crypto.randomUUID(),label,text:'',mediaId:''}))
+      : q.options || [];
+    patch({
+      type,mediaIds,options,manualType:true,builder:undefined,scrambledLetters:'',
+      multiple:isChoice(type) && isChoice(q.type) && Boolean(q.multiple),
+      answer:keepAnswer?q.answer:'',
+      answerStatus:keepAnswer && String(q.answer ?? '').trim()?'matched':'missing',
+      statements:type==='true_false'?q.statements || []:[],
+      pairs:[],links:{},pair:null,needsReview:type==='needs_review',
+    });
+  }
+
+  return <select data-field="type" aria-label={label} value={q.type}
+    onChange={e=>changeType(e.target.value)}
+    className="min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold">
+    {q.type==='matching' && <option value="matching">Nối cặp</option>}
+    {q.type==='listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
+    {PRIMARY_QUESTION_TYPE_OPTIONS.filter(option=>q.type!=='matching' || option.id!=='matching_pair').map(option=>
+      <option key={option.id} value={option.id}>{option.label}</option>)}
+  </select>;
+}
+
 function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
@@ -370,7 +411,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
           <span className="text-xs text-slate-400 select-none" title="Giữ và kéo toàn bộ khung câu hỏi để đổi vị trí">⋮⋮</span>
           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">Câu {q.questionRef}</span>
           <QuestionScore q={q} patch={patch} />
-          <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-xs font-semibold">Nối cặp</span>
+          <QuestionTypeSelect q={q} patch={patch} label="Dạng câu hỏi nhóm nối"/>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -465,52 +506,7 @@ function DraggableQuestionCard({
             Câu {q.questionRef || qIdx + 1}
           </span>
           <QuestionScore q={q} patch={patch} />
-          <select
-            data-field="type"
-            aria-label="Dạng câu hỏi"
-            value={q.type}
-            onChange={(e) => {
-              const nt = e.target.value;
-              if (nt === 'matching_pair' && q.type === 'listen_and_number') {
-                const match = newMatch(q.points);
-                const images = q.mediaIds || [];
-                patch({...match, id:q.id, manualType:true, pairs:images.length ? images.map((mediaId,i)=>{
-                  const pair=newPair(Number(q.points || 0.25)/images.length);
-                  return {...pair,left:{...pair.left,mediaId},right:{...pair.right,text:String(i+1)}};
-                }) : match.pairs});
-                return;
-              }
-              const isMcq = (t) => t === 'single_choice' || t === 'image_choice';
-              const isTextAns = (t) => ['short_answer', 'look_and_write', 'fill_in_blanks'].includes(t);
-              const keepAnswer = (isMcq(q.type) && isMcq(nt)) || (isTextAns(q.type) && isTextAns(nt));
-              patch({
-                type: nt,
-                multiple: isMcq(nt) ? Boolean(q.multiple) : false,
-                manualType: true,
-                builder: undefined,
-                scrambledLetters: '',
-                answer: keepAnswer ? q.answer : '',
-                answerStatus: keepAnswer && String(q.answer ?? '').trim() ? 'matched' : 'missing',
-                statements: nt === 'true_false' ? q.statements || [] : [],
-                needsReview: nt === 'needs_review',
-                options:
-                  isMcq(nt) && !(q.options?.length >= 2)
-                    ? [
-                        { id: crypto.randomUUID(), label: 'A', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'B', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'C', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'D', text: '', mediaId: '' },
-                      ]
-                    : q.options,
-              });
-            }}
-            className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50"
-          >
-            {q.type === 'listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
-            {PRIMARY_QUESTION_TYPE_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>{o.label}</option>
-            ))}
-          </select>
+          <QuestionTypeSelect q={q} patch={patch}/>
           {missingAnswer && (
             <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
               Thiếu đáp án
@@ -808,6 +804,7 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
               }}/>
             <div className="min-w-0 flex-1 space-y-2 rounded-xl border border-slate-200 bg-white p-2">
               <strong className="text-sm">Hình {label}</strong>
+              <QuestionTypeSelect q={q} patch={patch(q.id)} label={'Dạng câu hỏi hình '+label}/>
               <QuestionMediaArea q={q} compact mediaMap={importDoc.mediaMap || {}} mediaList={mediaList}
                 onUpload={file=>attachImage(q.id,file)}
                 onSelectDocMedia={id=>patch(q.id)({mediaIds:[id].filter(Boolean)})}
