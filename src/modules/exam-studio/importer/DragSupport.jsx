@@ -1,7 +1,7 @@
 // Cơ chế kéo thả trực tiếp toàn bộ khung (giống PowerPoint) cho Section, Task, Câu hỏi, Phương án và Cặp nối.
 // Không kích hoạt kéo khi người dùng đang gõ chữ, bôi đen văn bản, chọn đáp án hoặc thao tác nút chức năng.
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { relocate } from './structure.js';
 
 export const DRAG_MIME = 'application/x-edutest-block';
@@ -10,6 +10,52 @@ const INTERACTIVE_SELECTOR = 'input, textarea, select, button, a, label, audio, 
 
 // Biến mô-đun chia sẻ trạng thái đang kéo để hiển thị chỉ báo vị trí thả mượt mà giữa các khung anh em
 let activeDragPayload = null;
+
+export function useStudioDragScroll() {
+  useEffect(() => {
+    let frame = 0;
+    let pane = null;
+    let speed = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      pane = null;
+    };
+    const scroll = () => {
+      if (!pane || !activeDragPayload) return stop();
+      pane.scrollTop += speed;
+      frame = requestAnimationFrame(scroll);
+    };
+    const track = event => {
+      if (!activeDragPayload) return stop();
+      const target = event.target.closest?.('[data-studio-editor-scroll]');
+      if (!target) return stop();
+      const {top, bottom, height} = target.getBoundingClientRect();
+      const edge = Math.min(80, height / 3);
+      const up = Math.max(0, 1 - (event.clientY - top) / edge);
+      const down = Math.max(0, 1 - (bottom - event.clientY) / edge);
+      speed = 18 * (down - up);
+      if (!speed) return stop();
+      pane = target;
+      if (!frame) frame = requestAnimationFrame(scroll);
+    };
+    const leaveWindow = event => {
+      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||
+          event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) stop();
+    };
+    document.addEventListener('dragover', track, true);
+    document.addEventListener('dragleave', leaveWindow, true);
+    document.addEventListener('drop', stop, true);
+    document.addEventListener('dragend', stop, true);
+    return () => {
+      stop();
+      document.removeEventListener('dragover', track, true);
+      document.removeEventListener('dragleave', leaveWindow, true);
+      document.removeEventListener('drop', stop, true);
+      document.removeEventListener('dragend', stop, true);
+    };
+  }, []);
+}
 
 export function isInteractiveTarget(target) {
   if (!target || typeof target.closest !== 'function') return false;
@@ -162,7 +208,7 @@ export function EmptyDropZone({ kind, parent, label = 'Thả vào đây', change
   );
 }
 
-export function InsertQuestionSlot({ onClick, label = '+ Thêm câu hỏi', compact = false }) {
+export function InsertQuestionSlot({ onClick, onAddSection, label = '+ Thêm câu hỏi', compact = false }) {
   return (
     <div className={`studio-insert-slot ${compact ? 'py-0.5' : 'py-1'}`}>
       <span className="studio-insert-line" aria-hidden="true" />
@@ -173,6 +219,7 @@ export function InsertQuestionSlot({ onClick, label = '+ Thêm câu hỏi', comp
       >
         {label}
       </button>
+      {onAddSection && <button type="button" className="studio-insert-btn" onClick={onAddSection}>+ Section</button>}
       <span className="studio-insert-line" aria-hidden="true" />
     </div>
   );

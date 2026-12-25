@@ -60,6 +60,7 @@ export function Practice({questions,evaluate,Text,children}){
     <progress className="w-full accent-blue-600" value={index+Number(!!result)} max={items.length}/>
     {q?<div key={q.id} className="space-y-3">
       {q.groupTitle&&<strong>{q.groupTitle}</strong>}
+      {q.studioExampleImage && <img src={q.studioExampleImage} alt="Ảnh ví dụ" className="max-h-32 max-w-full object-contain" />}
       {q.groupExample && <figure className="rounded-lg bg-slate-50 p-2">
         {q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-h-32 max-w-full object-contain"/>}
         <figcaption>Ví dụ · {q.groupExample}</figcaption>

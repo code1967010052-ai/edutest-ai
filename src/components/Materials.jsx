@@ -10,8 +10,8 @@ async function verifyFile(blob,checksum) {
   return true;
 }
 
-export default function Materials({account,onUse}) {
-  const [open,show]=useState(false), [files,setFiles]=useState([]);
+export default function Materials({account,onUse,embedded=false}) {
+  const [open,show]=useState(embedded), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
   const [search,setSearch]=useState(''), [kind,setKind]=useState(''), [order,setOrder]=useState('new');
   const [paused,setPaused]=useState(false), pause=useRef(false);
@@ -132,9 +132,12 @@ export default function Materials({account,onUse}) {
     a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     return verified ? 'Đã đối chiếu nội dung và gửi tệp cho trình duyệt.' : 'Đã gửi tệp cho trình duyệt. Drive chưa cung cấp mã đối chiếu.';
   }
-  return <section className="m-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700">
-    <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
-      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>
+  useEffect(() => {
+    if (embedded) run(list);
+  }, [embedded]);
+  return <section className={embedded ? 'text-sm text-slate-700' : 'm-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700'}>
+    {embedded ? <h3 className="font-bold text-slate-900">Học liệu Google Drive</h3> : <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
+      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>}
     {open && <div className="mt-3 space-y-3">
       <p>Kho cá nhân trên Drive của hệ thống · PDF, DOCX, PNG, JPG, MP3 · Tối đa 50 MiB/tệp</p>
       <input type="file" aria-label="Tải học liệu lên" disabled={busy} accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
