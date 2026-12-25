@@ -115,6 +115,9 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
   if (isListening && /\bnumber\b|đánh\s*số/i.test(txt)) {
     return { taskType: 'listen_and_number', questionType: 'listen_and_number', isListening: true };
   }
+  if (isListening && /\btick\b[^.\n]{0,40}\bcross\b/i.test(txt)) {
+    return { taskType:'listen_tick_cross', questionType:'listen_tick_cross', isListening:true };
+  }
   if (/[✓✔].*[✗✘×]|\btrue\s*(?:\(t\))?\s*(?:or|\/)\s*false\b|\bt\s*(?:or|\/)\s*f\b|\byes\s*(?:or|\/)\s*no\b|\btick\s*(?:✓|v)?\s*or\s*cross\b|đúng\s*(?:hay|\/)\s*sai/i.test(txt)) {
     return { taskType: 'true_false', questionType: 'true_false', isListening };
   }
@@ -890,6 +893,11 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
   }
 
   // Nếu Task là Listen & Tick / Listen & Choose (chọn hình) mà chỉ có hình ảnh không có số dòng text
+  if (taskType === 'listen_tick_cross' && questions.length === 0 && taskMedia.length) {
+    taskMedia.forEach((media,index)=>questions.push(makeQuestion(index+1,{
+      type:'listen_tick_cross',mediaIds:[media.id],pageNumber:media.pageNumber || rawTask.startPage || 1,
+    })));
+  }
   if (questions.length === 0 && (taskType === 'listen_and_tick' || taskType === 'listen_and_number' || taskType === 'writing_paragraph' || taskType === 'speaking')) {
     if (taskType === 'writing_paragraph' || taskType === 'speaking') {
       questions.push(
