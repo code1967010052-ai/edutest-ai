@@ -37,7 +37,7 @@ export function useStudioDragScroll() {
       speed = 18 * (down - up);
       if (!speed) return stop();
       pane = target;
-      if (!frame) frame = requestAnimationFrame(scroll);
+      if (!frame) scroll();
     };
     const leaveWindow = event => {
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||

@@ -455,7 +455,6 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
         patch={patch}
         media={mediaMap || {}}
         mediaList={mediaList}
-        remove={onDelete}
         crop={crop}
       />
 
@@ -1663,7 +1662,7 @@ export default function ImportReviewWorkspace({
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
                   budget.safe ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-800 border-amber-300'
                 }`}
-                title="Ảnh toàn trang PDF và cấu trúc trang DOCX chỉ giữ cục bộ, không lưu vào Firestore"
+                title="Dung lượng ước tính khi xuất bản. Bản nháp lưu riêng cả trang đề gốc."
               >
                 Firestore: {formatBytes(budget.bytes)} / 850 KB
               </span>
