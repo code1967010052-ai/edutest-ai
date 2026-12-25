@@ -201,7 +201,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
                   <img
                     src={src}
                     alt={`Hình minh họa ${idx + 1}`}
-                    className={`${compact ? 'max-h-28' : 'max-h-36'} w-auto max-w-[220px] object-contain rounded bg-white`}
+                    className={`${compact ? 'max-h-28 max-w-full' : 'max-h-36 max-w-[220px]'} w-auto object-contain rounded bg-white`}
                   />
                 </button>
                 <button
@@ -243,7 +243,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
             aria-label="Chọn ảnh từ tài liệu gốc"
             value={primaryId}
             onChange={(e) => onSelectDocMedia(e.target.value)}
-            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 max-w-[240px]"
+            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 min-w-0 max-w-full"
           >
             <option value="">Ảnh từ tài liệu gốc…</option>
             {mediaList.map((m, idx) => (
@@ -794,12 +794,12 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
   }
   let number = 0;
   return <section aria-label="Ảnh và đáp án ✓ hoặc ✗" className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
-    <div className="overflow-x-auto pb-2">
-      <div className="flex min-w-max items-start gap-3">
+    <div className="w-full pb-2">
+      <div className="flex w-full flex-wrap items-stretch gap-3">
         {items.map(q=>{
           const label=q.isExample?'0 · Mẫu':String(++number);
           const selected=picked.includes(q.id);
-          return <div key={q.id} className="flex w-60 items-start gap-2">
+          return <div key={q.id} className="flex min-w-0 flex-[1_1_13rem] items-start gap-2">
             <input type="checkbox" aria-label={'Chọn để xóa hình '+label} checked={selected}
               className="mt-2 h-5 w-5 shrink-0 cursor-pointer appearance-none rounded-full border-2 border-emerald-900 bg-white checked:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
               onChange={e=>{

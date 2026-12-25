@@ -29,10 +29,10 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
     }}/>;
   }
   const box = 'grid h-11 w-11 place-items-center rounded-lg border-2 text-xl font-bold';
-  return <div className="overflow-x-auto pb-2">
-    <div className="flex min-w-max gap-3">
+  return <div className="w-full pb-2">
+    <div className="flex w-full flex-wrap gap-3">
       {[...(example ? [null] : []), ...items].map((item, imageIndex) => (
-        <div key={item?.id || 'example'} className="flex w-32 flex-col items-center gap-2 rounded-xl border bg-white p-2">
+        <div key={item?.id || 'example'} className="flex min-w-0 flex-[1_1_7.5rem] flex-col items-center gap-2 rounded-xl border bg-white p-2">
           <div className="grid h-24 w-full place-items-center">
             {(item ? item.imageUrl : example.groupExampleImage) && <img src={item ? item.imageUrl : example.groupExampleImage} alt={item ? 'Hình '+(imageIndex + (example ? 0 : 1)) : 'Hình mẫu'} className="max-h-24 max-w-full object-contain"/>}
           </div>
@@ -51,5 +51,3 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
     </div>
   </div>;
 }
-
-
