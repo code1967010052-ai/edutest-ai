@@ -2,7 +2,7 @@ const FIRST_PAGE_BODY_MM = 218;
 const CONTINUATION_BODY_MM = 247;
 const CHOICES_PER_LINE = 10;
 
-function choiceLabel(index) {
+export function choiceLabel(index) {
   let label = '';
   for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
     label = String.fromCharCode(65 + (n - 1) % 26) + label;
@@ -117,20 +117,38 @@ export function answerSheetPrefix(exam) {
 }
 
 // Coordinates in millimeters on the printed A4 page, including the CSS borders.
-export function answerSheetLocations(rows, pageIndex) {
+function pageRowPositions(rows, pageIndex) {
   const border = 25.4 / 96;
   let y = pageIndex ? 32 : 61;
   return questionBlocks(rows).flatMap(block => {
     const hasParts = block.rows.some(row => row.part !== undefined);
     y += border;
-    return block.rows.flatMap((row, index) => {
+    return block.rows.map((row, index) => {
       const centerY = y + (row.height + (index ? border : 0)) / 2;
       y += row.height;
-      if (row.kind !== 'choice') return [];
-      return [{ ...row, options: row.options.map((option, i) => ({
-        ...option, x: 35 + (hasParts ? 9 : 0) + i * 14, y: centerY,
-      })) }];
+      return { row, centerY, hasParts };
     });
+  });
+}
+
+export function answerSheetLocations(rows, pageIndex) {
+  return pageRowPositions(rows, pageIndex).flatMap(({ row, centerY, hasParts }) =>
+    row.kind === 'choice' ? [{ ...row, options: row.options.map((option, i) => ({
+      ...option, x: 35 + (hasParts ? 9 : 0) + i * 14, y: centerY,
+    })) }] : []);
+}
+
+export function handwrittenLocations(rows, pageIndex) {
+  return pageRowPositions(rows, pageIndex).flatMap(({ row, centerY }) => {
+    if (row.kind === 'match' && row.left) {
+      return [{ id: JSON.stringify([row.questionId, row.left.id]), questionId: row.questionId,
+        kind: 'match', part: row.leftNumber, label: row.number, box: [181.5, centerY - 4.5, 15, 9] }];
+    }
+    if (row.kind === 'write' && row.lines) {
+      return [{ id: row.questionId, questionId: row.questionId, kind: 'write', label: row.number,
+        box: [29, centerY - row.height / 2 + .5, 166, row.lines * 10] }];
+    }
+    return [];
   });
 }
 

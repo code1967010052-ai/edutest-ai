@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, FileUp, X } from 'lucide-react';
 import { answerSheetPrefix, buildAnswerSheet } from './answerSheet.js';
-import { extractSheetIdentity, scanAnswerSheetPage, scoreScannedParts } from './answerSheetScan.js';
+import { readAnswerSheetPage, scoreScannedParts } from './answerSheetScan.js';
 import { paperManualQuestions, paperStudentMatches } from './paperResults.js';
 import { canonical } from './importer/choices.js';
+import { groupPaperFiles } from './paperHandwriting.js';
+import PaperWrittenReview from './PaperWrittenReview.jsx';
 
 async function imagePixels(file) {
   const url = URL.createObjectURL(file);
@@ -25,6 +27,24 @@ async function imagePixels(file) {
   }
 }
 
+function cropImage(crop) {
+  const canvas = document.createElement('canvas');
+  canvas.width = crop.width;
+  canvas.height = crop.height;
+  canvas.getContext('2d').putImageData(new ImageData(crop.data, crop.width, crop.height), 0, 0);
+  return canvas.toDataURL('image/jpeg', .88);
+}
+
+async function readFile(file, rows, pageIndex) {
+  let pixels;
+  try { pixels = await imagePixels(file); }
+  catch { throw new Error('Không đọc được ảnh này. Hãy thử ảnh JPG hoặc PNG.'); }
+  if (Math.min(pixels.width, pixels.height) < 450) throw new Error('Ảnh quá nhỏ. Hãy chụp rõ toàn bộ trang.');
+  const { parts, identity, handwriting } = readAnswerSheetPage(pixels, rows, pageIndex);
+  return { parts, identity: identity ? cropImage(identity) : '',
+    handwriting: handwriting.map(({ crop, ...field }) => ({ ...field, image: cropImage(crop) })) };
+}
+
 function mergeScannedPages(pageScans) {
   const parts = new Map();
   for (const page of Object.values(pageScans)) for (const part of page) {
@@ -40,10 +60,12 @@ function questionLabel(prefix, part) {
   return part.part === undefined ? `${prefix}${part.number}` : `${prefix}${part.number} · Ý ${part.part}`;
 }
 
-export default function AnswerSheetGrading({ exam, assignments, students, onSave, readIdentity, onClose, onReport }) {
+export default function AnswerSheetGrading({ exam, assignments, students, onSave, readIdentity, askGemini, onClose, onReport }) {
   const dialog = useRef(null);
   const pages = useMemo(() => buildAnswerSheet(exam), [exam]);
-  const scannable = pages.flatMap((rows, index) => rows.some(row => row.kind === 'choice') ? [index] : []);
+  const choicePages = pages.flatMap((rows, index) => rows.some(row => row.kind === 'choice') ? [index] : []);
+  const scannable = pages.flatMap((rows, index) => !index || rows.some(row =>
+    row.kind === 'choice' || row.kind === 'match' || row.lines) ? [index] : []);
   const [pageIndex, setPageIndex] = useState(scannable[0]);
   const [scans, setScans] = useState({});
   const [edits, setEdits] = useState({});
@@ -54,6 +76,10 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
   const [code, setCode] = useState('');
   const [manual, setManual] = useState({});
   const [identityImage, setIdentityImage] = useState('');
+  const [writtenPages, setWrittenPages] = useState({});
+  const [writtenRevision, setWrittenRevision] = useState(0);
+  const [batch, setBatch] = useState([]);
+  const [batchIndex, setBatchIndex] = useState(0);
   const [identityBusy, setIdentityBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -73,7 +99,7 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
   const manualQuestions = paperManualQuestions(exam);
   const manualComplete = manualQuestions.every(q => String(manual[q.id] ?? '').trim() !== '' &&
     Number(manual[q.id]) >= 0 && Number(manual[q.id]) <= q.points);
-  const canSave = assignment && name.trim() && matches.length <= 1 && scannedCount === scannable.length &&
+  const canSave = assignment && name.trim() && matches.length <= 1 && scannedCount > 0 && choicePages.every(i => scans[i]) &&
     !reviews && manualComplete && !busy && !identityBusy && !saving && !saved;
 
   useEffect(() => {
@@ -82,6 +108,57 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
     return () => element.close();
   }, []);
 
+  function loadBatchEntry(entry) {
+    setPageIndex(scannable.find(i => !entry.results[i]) ?? scannable[0]);
+    setScans(Object.fromEntries(Object.entries(entry.results).map(([i, data]) => [i, data.parts])));
+    setWrittenPages(Object.fromEntries(Object.entries(entry.results).map(([i, data]) => [i, data.handwriting])));
+    setIdentityImage(entry.results[0]?.identity || '');
+    setWrittenRevision(value => value + 1);
+    setEdits({}); setName(''); setCode(''); setManual({}); setSaved(false); setSaveError('');
+    setStatus(entry.errors.length ? entry.errors.join(' ') : `Đã đọc ${Object.keys(entry.results).length} trang.`);
+    guestId.current = ''; submittedAt.current = '';
+  }
+
+  async function scanBatch(event) {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!files.length || busy || saving) return;
+    if (scannedCount && !saved && !window.confirm('Mở lượt mới sẽ bỏ phiếu hiện tại chưa lưu. Tiếp tục?')) return;
+    try {
+      const groups = groupPaperFiles(files, pages.length);
+      setBusy(true);
+      const entries = [];
+      for (const [groupIndex, group] of groups.entries()) {
+        const results = {}, errors = [];
+        for (const index of scannable) {
+          setStatus(`Đang đọc phiếu ${groupIndex + 1}/${groups.length}, trang ${index + 1}.`);
+          try { results[index] = await readFile(group[index], pages[index], index); }
+          catch (error) { errors.push(`Trang ${index + 1} (${group[index].name}): ${error.message}`); }
+        }
+        entries.push({ results, errors, name: group[0].name });
+      }
+      setBatch(entries);
+      setBatchIndex(0);
+      loadBatchEntry(entries[0]);
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function nextSheet() {
+    if (batchIndex + 1 < batch.length) {
+      if (!saved && !window.confirm('Bỏ qua phiếu này và chuyển sang phiếu tiếp theo?')) return;
+      setBatchIndex(batchIndex + 1);
+      loadBatchEntry(batch[batchIndex + 1]);
+      return;
+    }
+    setBatch([]);
+    loadBatchEntry({ results: {}, errors: [] });
+    setStatus('');
+  }
+
   async function scan(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -89,23 +166,21 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
     setBusy(true);
     setStatus('');
     try {
-      let pixels;
-      try { pixels = await imagePixels(file); }
-      catch { throw new Error('Không đọc được ảnh này. Hãy thử ảnh JPG hoặc PNG.'); }
-      if (Math.min(pixels.width, pixels.height) < 450) throw new Error('Ảnh quá nhỏ. Hãy chụp rõ toàn bộ trang.');
-      const detected = scanAnswerSheetPage(pixels, pages[pageIndex], pageIndex);
-      if (pageIndex === 0) {
-        const crop = extractSheetIdentity(pixels);
-        const canvas = document.createElement('canvas');
-        canvas.width = crop.width;
-        canvas.height = crop.height;
-        canvas.getContext('2d').putImageData(new ImageData(crop.data, crop.width, crop.height), 0, 0);
-        setIdentityImage(canvas.toDataURL('image/jpeg', .86));
+      const data = await readFile(file, pages[pageIndex], pageIndex);
+      if (scans[pageIndex]) {
+        setWrittenRevision(value => value + 1);
+        setManual(previous => {
+          const next = { ...previous };
+          for (const field of data.handwriting) delete next[field.questionId];
+          return next;
+        });
       }
-      setScans(previous => ({ ...previous, [pageIndex]: detected }));
+      if (pageIndex === 0) setIdentityImage(data.identity);
+      setWrittenPages(previous => ({ ...previous, [pageIndex]: data.handwriting }));
+      setScans(previous => ({ ...previous, [pageIndex]: data.parts }));
       setEdits(previous => {
         const next = { ...previous };
-        for (const part of detected) delete next[JSON.stringify([part.questionId, part.partId ?? null])];
+        for (const part of data.parts) delete next[JSON.stringify([part.questionId, part.partId ?? null])];
         return next;
       });
       setStatus(`Đã đọc ảnh trang ${pageIndex + 1}.`);
@@ -194,12 +269,23 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
               <input type="file" accept="image/*" capture="environment" disabled={busy || saving || saved} onChange={scan} className="sr-only" />
             </label>
           </div>
-          <p role="status" className="text-sm text-slate-700">{busy ? 'Đang đọc các lựa chọn khoanh…' : status}</p>
+          <div className="space-y-1">
+            <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-bold text-blue-800 focus-within:ring-2 focus-within:ring-blue-500">
+              <FileUp className="size-4" /> Quét nhiều phiếu
+              <input type="file" accept="image/*" multiple disabled={busy || saving || identityBusy} onChange={scanBatch} className="sr-only" />
+            </label>
+            <p className="text-xs text-slate-600">Chọn {pages.length} ảnh cho mỗi phiếu. Ảnh được ghép theo tên tệp, chẳng hạn 01-1.jpg, 01-2.jpg rồi 02-1.jpg. Duyệt và lưu từng phiếu sau khi đọc.</p>
+          </div>
+          {batch.length > 0 && <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm font-semibold">Phiếu {batchIndex + 1}/{batch.length} · {batch[batchIndex].name}</p>
+            {!scannedCount && <button type="button" onClick={nextSheet} className="text-sm text-blue-800 underline">Bỏ qua phiếu lỗi</button>}
+          </div>}
+          <p role="status" className="text-sm text-slate-700">{status || (busy ? 'Đang đọc ảnh phiếu…' : '')}</p>
         </> : <p className="text-sm text-slate-700">Đề này chưa có câu khoanh để chấm từ ảnh.</p>}
         {scannedCount > 0 && <>
           <div className="rounded-xl bg-blue-50 p-3">
             <p className="font-bold text-blue-950">Điểm câu khoanh đã đọc: {result.points.toLocaleString('vi-VN')} / {result.max.toLocaleString('vi-VN')}</p>
-            <p className="text-sm text-blue-900">{scannedCount}/{scannable.length} trang có câu khoanh{reviews ? ` · ${reviews} ý cần xem lại` : ''}</p>
+            <p className="text-sm text-blue-900">{choicePages.filter(i => scans[i]).length}/{choicePages.length} trang có câu khoanh{reviews ? ` · ${reviews} ý cần xem lại` : ''}</p>
           </div>
           <p className="text-xs text-slate-600">Bấm vào ký hiệu để sửa kết quả nhận diện.</p>
           <ul className="divide-y divide-slate-200">
@@ -218,6 +304,10 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
               </span>
             </li>)}
           </ul>
+          <PaperWrittenReview key={writtenRevision} exam={exam} fields={Object.values(writtenPages).flat()}
+            prefix={prefix} askGemini={askGemini} disabled={busy || saving || saved}
+            onApprove={(id, value) => setManual(previous => ({ ...previous, [id]: value }))}
+            onEdit={id => setManual(previous => ({ ...previous, [id]: '' }))} />
           <fieldset disabled={saving || saved} className="space-y-3 rounded-xl border border-slate-200 p-3">
             <legend className="px-1 font-bold">Ghi vào bảng điểm</legend>
             {assignments.length ? <label className="block text-sm font-semibold">Đợt giao bài
@@ -270,11 +360,10 @@ export default function AnswerSheetGrading({ exam, assignments, students, onSave
             className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
             {saving ? 'Đang lưu…' : 'Lưu vào bảng điểm'}
           </button>}
-          <button type="button" onClick={() => {
-            setScans({}); setEdits({}); setPageIndex(scannable[0]); setStatus('');
-            setName(''); setCode(''); setManual({}); setIdentityImage(''); setSaved(false); setSaveError('');
-            guestId.current = ''; submittedAt.current = '';
-          }} disabled={busy || saving || identityBusy} className="ml-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Chấm phiếu khác</button>
+          <button type="button" onClick={nextSheet} disabled={busy || saving || identityBusy}
+            className="ml-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">
+            {batchIndex + 1 < batch.length ? 'Phiếu tiếp theo' : 'Chấm phiếu khác'}
+          </button>
         </>}
       </div>
     </dialog>

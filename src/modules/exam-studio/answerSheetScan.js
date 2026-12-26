@@ -1,4 +1,4 @@
-import { answerSheetLocations } from './answerSheet.js';
+import { answerSheetLocations, handwrittenLocations } from './answerSheet.js';
 import { canonical, indices } from './importer/choices.js';
 
 const PAGE_MARKERS = [[7, 7], [203, 7], [7, 290], [203, 290]];
@@ -75,12 +75,11 @@ function pageTransform(markers) {
   };
 }
 
-export function extractSheetIdentity(image) {
-  const project = pageTransform(locateSheetMarkers(image));
-  const width = 1040, height = 74;
+function cropSheet(image, project, [left, top, spanX, spanY]) {
+  const width = Math.round(spanX * 6), height = Math.round(spanY * 6);
   const data = new Uint8ClampedArray(width * height * 4).fill(255);
   for (let i = 0; i < width * height; i++) {
-    const [x, y] = project(12 + (i % width) * 186 / width, 33 + Math.floor(i / width) * 13 / height);
+    const [x, y] = project(left + (i % width) * spanX / width, top + Math.floor(i / width) * spanY / height);
     if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
     const start = (y * image.width + x) * 4;
     data.set(image.data.subarray(start, start + 4), i * 4);
@@ -109,8 +108,12 @@ function ringEvidence(isInk, { x, y }) {
   return { covered, quadrants: quadrants.filter(n => n >= 2).length };
 }
 
-export function scanAnswerSheetPage(image, rows, pageIndex) {
-  const project = pageTransform(locateSheetMarkers(image));
+export function extractSheetIdentity(image) {
+  return cropSheet(image, pageTransform(locateSheetMarkers(image)), [12, 33, 186, 13]);
+}
+
+export function scanAnswerSheetPage(image, rows, pageIndex, markers = locateSheetMarkers(image)) {
+  const project = pageTransform(markers);
   const isInk = (x, y) => {
     const [px, py] = project(x, y);
     return px >= 0 && py >= 0 && px < image.width && py < image.height &&
@@ -129,6 +132,18 @@ export function scanAnswerSheetPage(image, rows, pageIndex) {
     }
   }
   return [...parts.values()];
+}
+
+export function readAnswerSheetPage(image, rows, index) {
+  const markers = locateSheetMarkers(image);
+  const project = pageTransform(markers);
+  return {
+    parts: scanAnswerSheetPage(image, rows, index, markers),
+    identity: index === 0 ? cropSheet(image, project, [12, 33, 186, 13]) : null,
+    handwriting: handwrittenLocations(rows, index).map(({ box, ...field }) => ({
+      ...field, crop: cropSheet(image, project, box),
+    })),
+  };
 }
 
 export function scoreScannedParts(exam, parts) {
