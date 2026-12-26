@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, FileUp, X } from 'lucide-react';
 import { answerSheetPrefix, buildAnswerSheet } from './answerSheet.js';
-import { scanAnswerSheetPage, scoreScannedParts } from './answerSheetScan.js';
+import { extractSheetIdentity, scanAnswerSheetPage, scoreScannedParts } from './answerSheetScan.js';
+import { paperManualQuestions, paperStudentMatches } from './paperResults.js';
+import { canonical } from './importer/choices.js';
 
 async function imagePixels(file) {
   const url = URL.createObjectURL(file);
@@ -38,7 +40,7 @@ function questionLabel(prefix, part) {
   return part.part === undefined ? `${prefix}${part.number}` : `${prefix}${part.number} · Ý ${part.part}`;
 }
 
-export default function AnswerSheetGrading({ exam, onClose }) {
+export default function AnswerSheetGrading({ exam, assignments, students, onSave, readIdentity, onClose, onReport }) {
   const dialog = useRef(null);
   const pages = useMemo(() => buildAnswerSheet(exam), [exam]);
   const scannable = pages.flatMap((rows, index) => rows.some(row => row.kind === 'choice') ? [index] : []);
@@ -47,6 +49,17 @@ export default function AnswerSheetGrading({ exam, onClose }) {
   const [edits, setEdits] = useState({});
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [assignmentId, setAssignmentId] = useState(assignments[0]?.id || '');
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [manual, setManual] = useState({});
+  const [identityImage, setIdentityImage] = useState('');
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const guestId = useRef('');
+  const submittedAt = useRef('');
   const prefix = answerSheetPrefix(exam);
   const parts = mergeScannedPages(scans).map(part => {
     const edit = edits[JSON.stringify([part.questionId, part.partId ?? null])];
@@ -55,6 +68,13 @@ export default function AnswerSheetGrading({ exam, onClose }) {
   const result = scoreScannedParts(exam, parts);
   const reviews = result.scored.filter(part => part.review || part.missingKey).length;
   const scannedCount = Object.keys(scans).length;
+  const assignment = assignments.find(item => item.id === assignmentId);
+  const matches = paperStudentMatches(assignment, students, code);
+  const manualQuestions = paperManualQuestions(exam);
+  const manualComplete = manualQuestions.every(q => String(manual[q.id] ?? '').trim() !== '' &&
+    Number(manual[q.id]) >= 0 && Number(manual[q.id]) <= q.points);
+  const canSave = assignment && name.trim() && matches.length <= 1 && scannedCount === scannable.length &&
+    !reviews && manualComplete && !busy && !identityBusy && !saving && !saved;
 
   useEffect(() => {
     const element = dialog.current;
@@ -65,7 +85,7 @@ export default function AnswerSheetGrading({ exam, onClose }) {
   async function scan(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || busy || pageIndex === undefined) return;
+    if (!file || busy || saving || saved || pageIndex === undefined) return;
     setBusy(true);
     setStatus('');
     try {
@@ -74,6 +94,14 @@ export default function AnswerSheetGrading({ exam, onClose }) {
       catch { throw new Error('Không đọc được ảnh này. Hãy thử ảnh JPG hoặc PNG.'); }
       if (Math.min(pixels.width, pixels.height) < 450) throw new Error('Ảnh quá nhỏ. Hãy chụp rõ toàn bộ trang.');
       const detected = scanAnswerSheetPage(pixels, pages[pageIndex], pageIndex);
+      if (pageIndex === 0) {
+        const crop = extractSheetIdentity(pixels);
+        const canvas = document.createElement('canvas');
+        canvas.width = crop.width;
+        canvas.height = crop.height;
+        canvas.getContext('2d').putImageData(new ImageData(crop.data, crop.width, crop.height), 0, 0);
+        setIdentityImage(canvas.toDataURL('image/jpeg', .86));
+      }
       setScans(previous => ({ ...previous, [pageIndex]: detected }));
       setEdits(previous => {
         const next = { ...previous };
@@ -85,6 +113,44 @@ export default function AnswerSheetGrading({ exam, onClose }) {
       setStatus(error.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function suggestIdentity() {
+    setIdentityBusy(true);
+    setSaveError('');
+    try {
+      const fields = await readIdentity(identityImage);
+      if (fields.name) setName(value => value || fields.name);
+      if (fields.code) setCode(value => value || fields.code);
+      if (!fields.name && !fields.code) setSaveError('Không đọc rõ họ tên và số báo danh. Thầy cô có thể nhập tay.');
+    } catch {
+      setSaveError('Không đọc được thông tin bằng Gemini. Thầy cô có thể nhập tay.');
+    } finally {
+      setIdentityBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!canSave) return;
+    setSaving(true);
+    setSaveError('');
+    guestId.current ||= `guest-${crypto.randomUUID()}`;
+    submittedAt.current ||= new Date().toISOString();
+    try {
+      const answers = {};
+      for (const part of parts) {
+        if (part.partId == null) answers[part.questionId] = canonical(part.selected);
+        else (answers[part.questionId] ||= {})[part.partId] = ['T', 'F'][part.selected[0]] || '';
+      }
+      await onSave(assignment.id, matches[0]?.id, {
+        name, code, answers, manual, guestId: guestId.current, submittedAt: submittedAt.current,
+      });
+      setSaved(true);
+    } catch (error) {
+      setSaveError(error.message || 'Không lưu được điểm.');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -114,18 +180,18 @@ export default function AnswerSheetGrading({ exam, onClose }) {
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm font-semibold">
               Trang trên phiếu
-              <select disabled={busy} value={pageIndex} onChange={event => setPageIndex(Number(event.target.value))}
+              <select disabled={busy || saving || saved} value={pageIndex} onChange={event => setPageIndex(Number(event.target.value))}
                 className="rounded-lg border border-slate-300 p-2">
                 {scannable.map(index => <option key={index} value={index}>{index + 1}/{pages.length}{scans[index] ? ' · Đã đọc' : ''}</option>)}
               </select>
             </label>
             <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white focus-within:ring-2 focus-within:ring-blue-500">
               <FileUp className="size-4" /> Tải ảnh phiếu
-              <input type="file" accept="image/*" disabled={busy} onChange={scan} className="sr-only" />
+              <input type="file" accept="image/*" disabled={busy || saving || saved} onChange={scan} className="sr-only" />
             </label>
             <label className="relative inline-flex cursor-pointer items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-bold text-blue-800 focus-within:ring-2 focus-within:ring-blue-500">
               <Camera className="size-4" /> Chụp phiếu
-              <input type="file" accept="image/*" capture="environment" disabled={busy} onChange={scan} className="sr-only" />
+              <input type="file" accept="image/*" capture="environment" disabled={busy || saving || saved} onChange={scan} className="sr-only" />
             </label>
           </div>
           <p role="status" className="text-sm text-slate-700">{busy ? 'Đang đọc các lựa chọn khoanh…' : status}</p>
@@ -135,25 +201,80 @@ export default function AnswerSheetGrading({ exam, onClose }) {
             <p className="font-bold text-blue-950">Điểm câu khoanh đã đọc: {result.points.toLocaleString('vi-VN')} / {result.max.toLocaleString('vi-VN')}</p>
             <p className="text-sm text-blue-900">{scannedCount}/{scannable.length} trang có câu khoanh{reviews ? ` · ${reviews} ý cần xem lại` : ''}</p>
           </div>
-          <p className="text-xs text-slate-600">Bấm vào ký hiệu để sửa kết quả nhận diện. Nối cặp và câu viết được chấm riêng. Kết quả ở đây chưa ghi vào bảng điểm.</p>
+          <p className="text-xs text-slate-600">Bấm vào ký hiệu để sửa kết quả nhận diện.</p>
           <ul className="divide-y divide-slate-200">
             {result.scored.map(part => <li key={JSON.stringify([part.questionId, part.partId ?? null])} className="flex flex-wrap items-center gap-2 py-2">
               <strong className="min-w-20 text-sm">{questionLabel(prefix, part)}</strong>
               {part.options.map(option => <button key={option.index} type="button" aria-pressed={part.selected.includes(option.index)}
+                disabled={saving || saved}
                 onClick={() => editPart(part, option.index)}
                 className={`min-w-8 rounded-md border px-2 py-1 text-sm ${part.selected.includes(option.index) ? 'border-blue-700 bg-blue-100 font-bold' : 'border-slate-200'}`}>
                 {option.text}
               </button>)}
-              {(part.selected.length > 0 || part.unclear) && <button type="button" onClick={() => editPart(part, null)}
+              {(part.selected.length > 0 || part.unclear) && <button type="button" disabled={saving || saved} onClick={() => editPart(part, null)}
                 className="text-xs font-semibold text-slate-600 underline">Bỏ trống</button>}
               <span className={`ml-auto text-xs font-semibold ${part.review || part.missingKey ? 'text-amber-800' : part.correct ? 'text-emerald-800' : 'text-slate-600'}`}>
                 {part.missingKey ? 'Thiếu đáp án' : part.review ? 'Cần xem lại' : part.correct ? 'Đúng' : part.selected.length ? 'Sai' : 'Bỏ trống'}
               </span>
             </li>)}
           </ul>
+          <fieldset disabled={saving || saved} className="space-y-3 rounded-xl border border-slate-200 p-3">
+            <legend className="px-1 font-bold">Ghi vào bảng điểm</legend>
+            {assignments.length ? <label className="block text-sm font-semibold">Đợt giao bài
+              <select value={assignmentId} onChange={e => setAssignmentId(e.target.value)} className="mt-1 block w-full rounded-lg border p-2">
+                {assignments.map(item => <option key={item.id} value={item.id}>
+                  {item.className || 'Tất cả'} · {(item.createdAt || '').slice(0, 10)} · {item.shareCode || item.id}
+                </option>)}
+              </select>
+            </label> : <p className="text-sm text-amber-800">Hãy giao bài cho đề này để có bảng điểm lưu kết quả.</p>}
+            {identityImage && readIdentity && <button type="button" disabled={identityBusy} onClick={suggestIdentity}
+              className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-800">
+              {identityBusy ? 'Đang đọc thông tin…' : 'Đọc tên và số báo danh bằng Gemini'}
+            </button>}
+            {identityImage && readIdentity && <p className="text-xs text-slate-600">Khi bấm nút, Gemini chỉ nhận vùng thông tin ở đầu phiếu.</p>}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="text-sm font-semibold">Họ tên trên phiếu
+                <input value={name} maxLength={120} onChange={e => setName(e.target.value)} className="mt-1 block w-full rounded-lg border p-2" />
+              </label>
+              <label className="text-sm font-semibold">Số báo danh / Mã học sinh
+                <input value={code} maxLength={48} onChange={e => setCode(e.target.value)} className="mt-1 block w-full rounded-lg border p-2" />
+              </label>
+            </div>
+            {assignment && <p className="text-sm text-slate-700">{matches.length === 1
+              ? `Gắn vào tài khoản ${matches[0].fullName} (${matches[0].studentCode}).`
+              : matches.length > 1 ? 'Có nhiều tài khoản cùng mã. Hãy kiểm tra số báo danh.'
+                : 'Sẽ lưu là học sinh tự do.'}</p>}
+            {manualQuestions.length > 0 && <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold">Điểm phần chấm tay</p>
+                <button type="button" onClick={() => setManual(previous => Object.fromEntries(
+                  manualQuestions.map(q => [q.id, String(previous[q.id] ?? '').trim() ? previous[q.id] : '0'])
+                ))} className="text-xs font-semibold text-blue-800 underline">Điền 0 vào ô còn trống</button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {manualQuestions.map(q => <label key={q.id} className="text-sm">
+                  {prefix}{pages.flat().find(row => row.questionId === q.id)?.number} / {q.points}đ
+                  <input type="number" min="0" max={q.points} step="0.01" value={manual[q.id] ?? ''}
+                    onChange={e => setManual(previous => ({ ...previous, [q.id]: e.target.value }))}
+                    className="block w-full rounded-lg border p-1.5" />
+                </label>)}
+              </div>
+            </div>}
+            {!saved && <p className="text-xs text-slate-600">Đọc đủ trang có câu khoanh, rà lại những ý được đánh dấu và nhập điểm phần chấm tay trước khi lưu.</p>}
+          </fieldset>
+          {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
+          {saved ? <div className="flex flex-wrap items-center gap-3">
+            <p role="status" className="font-semibold text-emerald-800">Đã lưu vào bảng điểm.</p>
+            <button type="button" onClick={() => onReport(assignmentId)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Mở bảng điểm</button>
+          </div> : <button type="button" disabled={!canSave} onClick={save}
+            className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
+            {saving ? 'Đang lưu…' : 'Lưu vào bảng điểm'}
+          </button>}
           <button type="button" onClick={() => {
             setScans({}); setEdits({}); setPageIndex(scannable[0]); setStatus('');
-          }} disabled={busy} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Chấm phiếu khác</button>
+            setName(''); setCode(''); setManual({}); setIdentityImage(''); setSaved(false); setSaveError('');
+            guestId.current = ''; submittedAt.current = '';
+          }} disabled={busy || saving || identityBusy} className="ml-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Chấm phiếu khác</button>
         </>}
       </div>
     </dialog>

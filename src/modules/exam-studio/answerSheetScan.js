@@ -75,6 +75,19 @@ function pageTransform(markers) {
   };
 }
 
+export function extractSheetIdentity(image) {
+  const project = pageTransform(locateSheetMarkers(image));
+  const width = 1040, height = 74;
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let i = 0; i < width * height; i++) {
+    const [x, y] = project(12 + (i % width) * 186 / width, 33 + Math.floor(i / width) * 13 / height);
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
+    const start = (y * image.width + x) * 4;
+    data.set(image.data.subarray(start, start + 4), i * 4);
+  }
+  return { data, width, height };
+}
+
 function ringEvidence(isInk, { x, y }) {
   // Ignore the printed glyph in the middle and look for a stroke around it.
   let covered = 0;
