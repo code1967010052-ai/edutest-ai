@@ -4,6 +4,15 @@ import { canonical, indices } from './importer/choices.js';
 const round = value => Math.round((value + Number.EPSILON) * 100) / 100;
 export const cleanPaperCode = value => String(value ?? '').trim().toUpperCase();
 
+export function samePaperQuestions(first, second) {
+  if (first === second) return true;
+  if (!first || !second || typeof first !== 'object' || typeof second !== 'object' ||
+      Array.isArray(first) !== Array.isArray(second)) return false;
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length &&
+    keys.every(key => Object.hasOwn(second, key) && samePaperQuestions(first[key], second[key]));
+}
+
 export function paperStudentMatches(assignment, students, code) {
   const normalized = cleanPaperCode(code);
   if (!assignment || !normalized) return [];

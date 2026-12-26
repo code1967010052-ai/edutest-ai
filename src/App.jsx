@@ -4,7 +4,7 @@ import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
 import AnswerSheetDialog from './modules/exam-studio/AnswerSheetDialog.jsx';
 import AnswerSheetGrading from './modules/exam-studio/AnswerSheetGrading.jsx';
-import { paperStudentMatches, paperSubmission } from './modules/exam-studio/paperResults.js';
+import { paperStudentMatches, paperSubmission, samePaperQuestions } from './modules/exam-studio/paperResults.js';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   LayoutDashboard, Home, GraduationCap, Database, Users, BookOpen, Send,
@@ -5288,9 +5288,10 @@ export default function App() {
       const assignment = (await tx.get(doc(ASSIGNMENTS_COL(), assignmentId))).data();
       const latestExam = (await tx.get(doc(EXAMS_COL(), exam.id))).data();
       const snapshot = studentId ? await tx.get(doc(STUDENTS_COL(), studentId)) : null;
-      if (!assignment || !latestExam || !canRecordPaper(latestExam) ||
-          JSON.stringify(latestExam.questions) !== JSON.stringify(exam.questions))
-        throw Error('Đề hoặc đợt giao đã thay đổi. Hãy mở lại đề để chấm.');
+      if (!assignment) throw Error('Không tìm thấy đợt giao bài đã chọn.');
+      if (!latestExam || !canRecordPaper(latestExam)) throw Error('Đề đã bị chuyển hoặc quyền ghi điểm đã thay đổi.');
+      if (!samePaperQuestions(latestExam.questions, exam.questions))
+        throw Error('Nội dung đề đã thay đổi. Hãy mở lại đề để chấm.');
       if (studentId && !snapshot.exists()) throw Error('Tài khoản học sinh không còn trong danh sách.');
       if (existing.exists()) {
         const previous = existing.data();

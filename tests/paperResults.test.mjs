@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { paperStudentMatches, paperSubmission } from '../src/modules/exam-studio/paperResults.js';
+import { paperStudentMatches, paperSubmission, samePaperQuestions } from '../src/modules/exam-studio/paperResults.js';
 
 const exam = { id: 'exam', workspaceId: 'ws', questions: [
   { id: 'q1', type: 'mcq', options: ['A','B','C'], answer: '1,2', multiple: true, points: 2 },
@@ -12,6 +12,12 @@ const assignment = { id: 'round', examId: 'exam', workspaceId: 'ws', targetType:
 const student = { id: 'account', fullName: 'Nguyễn An', studentCode: '001A', workspaceId: 'ws', classId: 'class' };
 const input = { name: 'Nguyễn An', code: ' 001a ', guestId: 'guest-uuid', submittedAt: '2026-12-26T05:00:00.000Z',
   answers: { q1: '2,1', q2: { s1: 'T', s2: 'T' } }, manual: { q3: 2, q4: '3.25' } };
+
+test('exam revision comparison tolerates Firestore field order but preserves question order and answer keys', () => {
+  assert(samePaperQuestions([{ id: 'a', answer: '1' }], [{ answer: '1', id: 'a' }]));
+  assert(!samePaperQuestions([{ id: 'a', answer: '1' }], [{ answer: '2', id: 'a' }]));
+  assert(!samePaperQuestions([{ id: 'a' }, { id: 'b' }], [{ id: 'b' }, { id: 'a' }]));
+});
 
 test('paper identity matches only an exact code within the assignment roster', () => {
   const other = { ...student, id: 'other', classId: 'another' };
