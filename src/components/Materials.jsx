@@ -3,8 +3,6 @@ import React,{useState,useRef,useEffect} from 'react';
 import {ArrowLeft, Check, FileText, Folder, Image as ImageIcon, Music, RotateCw} from 'lucide-react';
 import {ensureAuth} from '../firebase';
 
-const MATERIAL_DRAG_TYPE='application/x-edutest-material';
-
 async function verifyFile(blob,checksum) {
   if (!checksum) return false;
   const digest = await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
@@ -17,7 +15,8 @@ export default function Materials({account,onUse,embedded=false}) {
   const [open,show]=useState(embedded), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
   const [pendingUpload,setPendingUpload]=useState(null), uploadInput=useRef(null);
-  const [draggedId,setDraggedId]=useState(''), dragSource=useRef('');
+  const [drag,setDrag]=useState(null), dragSource=useRef(null);
+  const suppressFileClick=useRef(false), materialsPanel=useRef(null);
   const [dropTarget,setDropTarget]=useState(null);
   const [search,setSearch]=useState(''), [order,setOrder]=useState('new');
   const [selected,setSelected]=useState(new Set());
@@ -127,38 +126,73 @@ export default function Materials({account,onUse,embedded=false}) {
   function openFolder(id) {
     setFolder(id);setSearch('');setSelected(new Set());setPreview(null);
   }
-  function startMaterialDrag(event,item) {
-    if(busy) {
-      event.preventDefault();
-      return;
-    }
-    event.dataTransfer.effectAllowed='move';
-    event.dataTransfer.setData(MATERIAL_DRAG_TYPE,item.id);
-    const tile=event.currentTarget;
-    const bounds=tile.getBoundingClientRect();
-    event.dataTransfer.setDragImage(tile,event.clientX-bounds.left,event.clientY-bounds.top);
-    dragSource.current=item.id;
-    setDraggedId(item.id);
-  }
   function clearMaterialDrag() {
-    dragSource.current='';
-    setDraggedId('');
+    dragSource.current=null;
+    setDrag(null);
     setDropTarget(null);
+  }
+  function targetAtPointer(event) {
+    const target=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-material-folder]');
+    return target && materialsPanel.current?.contains(target) ? target.dataset.materialFolder : null;
+  }
+  function moveMaterial(file,targetId) {
+    if(busy || (file.appProperties?.materialFolder || '')===targetId) return;
+    const targetName=folders.find(item=>item.id===targetId)?.name || 'Học liệu';
+    run(async()=>{
+      await call({action:'move',remoteId:file.id,folderId:targetId});
+      setFiles(previous=>previous.map(item=>item.id===file.id
+        ? {...item,appProperties:{...item.appProperties,materialFolder:targetId}}
+        : item));
+      setSelected(previous=>new Set([...previous].filter(id=>id!==file.id)));
+      setPreview(previous=>previous?.id===file.id?null:previous);
+      return 'Đã chuyển '+file.name+' vào '+targetName+'.';
+    });
+  }
+  function filePointerHandlers(item) {
+    return {
+      onPointerDown(event) {
+        suppressFileClick.current=false;
+        if(busy || event.pointerType!=='mouse' || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        dragSource.current={item,pointerId:event.pointerId,x:event.clientX,y:event.clientY,started:false};
+        event.currentTarget.setPointerCapture(event.pointerId);
+      },
+      onPointerMove(event) {
+        const source=dragSource.current;
+        if(source?.pointerId!==event.pointerId) return;
+        if(!source.started && Math.hypot(event.clientX-source.x,event.clientY-source.y)<6) return;
+        source.started=true;
+        setDrag({item,x:event.clientX,y:event.clientY});
+        setDropTarget(targetAtPointer(event));
+      },
+      onPointerUp(event) {
+        const source=dragSource.current;
+        if(source?.pointerId!==event.pointerId) return;
+        const started=source.started || Math.hypot(event.clientX-source.x,event.clientY-source.y)>=6;
+        const targetId=started ? targetAtPointer(event) : null;
+        suppressFileClick.current=started;
+        clearMaterialDrag();
+        if(targetId!==null) moveMaterial(item,targetId);
+      },
+      onPointerCancel:clearMaterialDrag,
+      onLostPointerCapture:clearMaterialDrag,
+      onClick(event) {
+        if(event.detail && suppressFileClick.current) event.preventDefault();
+        suppressFileClick.current=false;
+      },
+    };
   }
   function folderDropHandlers(target) {
     const targetId=target?.id || '';
     return {
+      'data-material-folder':targetId,
       onDragOver(event) {
-        const types=event.dataTransfer.types;
-        const internal=types.includes(MATERIAL_DRAG_TYPE) && dragSource.current;
-        const external=types.includes('Files');
-        if(!internal && !external) return;
+        if(!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
         if(busy) {
           event.dataTransfer.dropEffect='none';
           return;
         }
-        event.dataTransfer.dropEffect=internal?'move':'copy';
+        event.dataTransfer.dropEffect='copy';
         setDropTarget(targetId);
       },
       onDragLeave(event) {
@@ -167,26 +201,8 @@ export default function Materials({account,onUse,embedded=false}) {
       },
       onDrop(event) {
         event.preventDefault();
-        const id=event.dataTransfer.getData(MATERIAL_DRAG_TYPE);
-        const source=dragSource.current;
-        clearMaterialDrag();
-        if(busy) return;
-        if(!id) {
-          chooseUpload(event.dataTransfer.files,target);
-          return;
-        }
-        if(id!==source) return;
-        const file=visible.find(item=>item.id===id);
-        if(!file || (file.appProperties?.materialFolder || '')===targetId) return;
-        run(async()=>{
-          await call({action:'move',remoteId:file.id,folderId:targetId});
-          setFiles(previous=>previous.map(item=>item.id===id
-            ? {...item,appProperties:{...item.appProperties,materialFolder:targetId}}
-            : item));
-          setSelected(previous=>new Set([...previous].filter(selectedId=>selectedId!==id)));
-          setPreview(previous=>previous?.id===id?null:previous);
-          return 'Đã chuyển '+file.name+' vào '+(target?.name || 'Học liệu')+'.';
-        });
+        setDropTarget(null);
+        if(!busy) chooseUpload(event.dataTransfer.files,target);
       },
     };
   }
@@ -261,7 +277,7 @@ export default function Materials({account,onUse,embedded=false}) {
   useEffect(() => {
     if (embedded) run(list);
   }, [embedded]);
-  return <section className={embedded ? 'text-sm text-slate-700' : 'm-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700'}>
+  return <section ref={materialsPanel} className={embedded ? 'text-sm text-slate-700' : 'm-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700'}>
     <div className="flex flex-wrap items-center gap-3">
     {embedded ? <h3 className="font-bold text-slate-900">Học liệu Google Drive</h3> : <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
       onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>}
@@ -338,13 +354,13 @@ export default function Materials({account,onUse,embedded=false}) {
           const openClass='flex w-full flex-col items-center gap-2 rounded-lg px-2 pb-2 pt-6 hover:bg-indigo-50';
           const highlighted=isFolder && dropTarget===item.id;
           return <article key={item.id} {...(isFolder ? folderDropHandlers(item) : {})}
-            className={'relative min-w-0 rounded-xl border p-2 '+(highlighted?'border-indigo-500 bg-indigo-100 ring-2 ring-indigo-400':checked?'border-indigo-500 bg-indigo-50':'border-slate-200 bg-white')+(draggedId===item.id?' opacity-40':'')}>
+            className={'relative min-w-0 rounded-xl border p-2 '+(highlighted?'border-indigo-500 bg-indigo-100 ring-2 ring-indigo-400':checked?'border-indigo-500 bg-indigo-50':'border-slate-200 bg-white')+(drag?.item.id===item.id?' opacity-40':'')}>
             <button type="button" aria-label={'Chọn '+item.name} aria-pressed={checked} disabled={busy}
               className={'absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border '+(checked?'border-indigo-600 bg-indigo-600 text-white':'border-slate-400 bg-white')}
               onClick={()=>toggleSelected(item.id)}>{checked && <Check aria-hidden="true" size={14}/>}</button>
             {isFolder ? <button type="button" disabled={busy} className={openClass} onClick={()=>openFolder(item.id)}>{label}</button> :
-              <a className={openClass+' cursor-grab active:cursor-grabbing'} href={'https://drive.google.com/file/d/'+encodeURIComponent(item.id)+'/view'} target="_blank" rel="noopener noreferrer"
-                draggable={!busy} onDragStart={event=>startMaterialDrag(event,item)} onDragEnd={clearMaterialDrag}
+              <a className={openClass+' cursor-grab select-none active:cursor-grabbing'} href={'https://drive.google.com/file/d/'+encodeURIComponent(item.id)+'/view'} target="_blank" rel="noopener noreferrer"
+                draggable={false} {...filePointerHandlers(item)}
                 title="Bấm để mở trên Google Drive hoặc kéo vào thư mục">{label}</a>}
             {!isFolder && <details className="px-2 text-xs">
               <summary className="cursor-pointer text-slate-600">Tùy chọn</summary>
@@ -357,11 +373,15 @@ export default function Materials({account,onUse,embedded=false}) {
           </article>;
         })}
       </div>
-      {activeFolder && draggedId && folders.some(item=>item.id!==activeFolder.id) && <div className="flex flex-wrap gap-2 rounded-lg border border-indigo-100 p-2" aria-label="Thư mục đích">
+      {activeFolder && drag && folders.some(item=>item.id!==activeFolder.id) && <div className="flex flex-wrap gap-2 rounded-lg border border-indigo-100 p-2" aria-label="Thư mục đích">
         {folders.filter(item=>item.id!==activeFolder.id).map(item=><button key={item.id} type="button" {...folderDropHandlers(item)} onClick={()=>openFolder(item.id)}
           className={'inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 '+(dropTarget===item.id?'border-indigo-500 bg-indigo-100':'border-slate-200 bg-white')}>
           <Folder aria-hidden="true" size={16} className="text-amber-600"/>{item.name}
         </button>)}
+      </div>}
+      {drag && <div aria-hidden="true" className="pointer-events-none fixed z-50 flex max-w-56 items-center gap-2 rounded-lg border border-indigo-300 bg-white px-3 py-2 text-indigo-800 opacity-75 shadow-lg"
+        style={{left:drag.x+14,top:drag.y+14}}>
+        <FileText aria-hidden="true" size={20} className="shrink-0"/><span className="truncate">{drag.item.name}</span>
       </div>}
       <p className="border-t border-slate-200 pt-3 text-sm text-slate-600">Học liệu lưu tệp nguồn để dùng lại khi soạn đề, như Word, PDF, ảnh và MP3. Đề đã xuất bản để giao cho học sinh nằm trong Kho đề. Nếu Google yêu cầu quyền truy cập, chọn <strong>Tùy chọn → Xem trong EduTestAI</strong>.</p>
     </div>}
