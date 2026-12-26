@@ -30,6 +30,7 @@ async function portable(url, reading) {
 
 async function transferMedia(doc, reading) {
   const copy = structuredClone(doc);
+  if (copy.examAudio?.audioUrl) copy.examAudio.audioUrl = await portable(copy.examAudio.audioUrl, reading);
   for (const page of copy.pages || []) page.previewUrl = await portable(page.previewUrl, reading);
   for (const section of copy.sections) {
     for (const node of [section,...section.tasks,...section.tasks.flatMap(t=>t.questions)]) {
@@ -38,6 +39,25 @@ async function transferMedia(doc, reading) {
     }
   }
   return copy;
+}
+
+export async function serializeReviewDraft(source) {
+  const portableDoc = await transferMedia(source, false);
+  async function encode(value) {
+    if (value instanceof Blob) return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(value);
+    });
+    if (Array.isArray(value)) return Promise.all(value.map(encode));
+    if (value && typeof value === 'object') {
+      const entries = await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await encode(item)]));
+      return Object.fromEntries(entries);
+    }
+    return value;
+  }
+  return JSON.stringify(await encode(portableDoc));
 }
 
 export function useReviewDraft(key) {
@@ -63,7 +83,7 @@ export function useReviewDraft(key) {
     setSaved(restored ? doc : null);
   };
   return {
-    current, dirty, reset,
+    current, dirty, reset, markSaved: () => setSaved(current),
     discard:()=>reset(saved,true),
     leave: () => !dirty || window.confirm('Bản nháp chưa lưu. Tiếp tục rời màn hình?'),
     change: doc => setHistory(h => {

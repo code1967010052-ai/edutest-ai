@@ -31,11 +31,12 @@ import {
 import { BuilderEditor } from './Builder.jsx';
 import { isBuilder } from './builder.js';
 import { newMatch, newPair } from './matching.js';
+import {tickCrossColors} from '../../../tickCrossColors.js';
 import { MatchingEditor, editSide } from './MatchingEditor.jsx';
 import { AudioPanel } from './StudioAudio.jsx';
 import { insertAt } from './structure.js';
 import { numbered, updateNode } from './studioModel.js';
-import { useCardDrag, EmptyDropZone, InsertQuestionSlot } from './DragSupport.jsx';
+import { useCardDrag, EmptyDropZone, InsertQuestionSlot, useStudioDragScroll } from './DragSupport.jsx';
 import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 import DocxPageSheet from './DocxPageSheet.jsx';
 
@@ -200,7 +201,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
                   <img
                     src={src}
                     alt={`Hình minh họa ${idx + 1}`}
-                    className={`${compact ? 'max-h-28' : 'max-h-36'} w-auto max-w-[220px] object-contain rounded bg-white`}
+                    className={`${compact ? 'max-h-28 max-w-full' : 'max-h-36 max-w-[220px]'} w-auto object-contain rounded bg-white`}
                   />
                 </button>
                 <button
@@ -224,7 +225,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-700 font-semibold"
         >
           <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-          <span>{primaryId ? 'Thay ảnh' : 'Tải ảnh'}</span>
+          <span>{primaryId ? 'Thay ảnh' : 'Thêm ảnh'}</span>
         </button>
         <input
           ref={fileRef}
@@ -242,7 +243,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
             aria-label="Chọn ảnh từ tài liệu gốc"
             value={primaryId}
             onChange={(e) => onSelectDocMedia(e.target.value)}
-            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 max-w-[240px]"
+            className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-700 min-w-0 max-w-full"
           >
             <option value="">Ảnh từ tài liệu gốc…</option>
             {mediaList.map((m, idx) => (
@@ -350,6 +351,47 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
 }
 
 // Khung câu hỏi Matching kéo thả trực tiếp
+function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
+  const isChoice = type => type === 'single_choice' || type === 'image_choice';
+  const isText = type => ['short_answer','look_and_write','fill_in_blanks'].includes(type);
+
+  function changeType(type) {
+    const mediaIds = q.type === 'matching'
+      ? [...new Set([...(q.mediaIds || []), ...q.pairs.flatMap(pair=>[pair.left.mediaId,pair.right.mediaId])].filter(Boolean))]
+      : q.mediaIds || [];
+    if (type === 'matching_pair') {
+      const match = newMatch(q.points);
+      const pairs = mediaIds.map((mediaId,index)=>{
+        const pair = newPair(Number(q.points || 0.25) / mediaIds.length);
+        return {...pair,left:{...pair.left,mediaId},right:{...pair.right,text:q.type==='listen_and_number'?String(index+1):''}};
+      });
+      patch({...match,id:q.id,manualType:true,pairs:pairs.length ? pairs : match.pairs,needsReview:false});
+      return;
+    }
+    const keepAnswer = (isChoice(q.type) && isChoice(type)) || (isText(q.type) && isText(type));
+    const options = isChoice(type) && (!isChoice(q.type) || !(q.options?.length >= 2))
+      ? ['A','B','C','D'].map(label=>({id:crypto.randomUUID(),label,text:'',mediaId:''}))
+      : q.options || [];
+    patch({
+      type,mediaIds,options,manualType:true,builder:undefined,scrambledLetters:'',
+      multiple:isChoice(type) && isChoice(q.type) && Boolean(q.multiple),
+      answer:keepAnswer?q.answer:'',
+      answerStatus:keepAnswer && String(q.answer ?? '').trim()?'matched':'missing',
+      statements:type==='true_false'?q.statements || []:[],
+      pairs:[],links:{},pair:null,needsReview:type==='needs_review',
+    });
+  }
+
+  return <select data-field="type" aria-label={label} value={q.type}
+    onChange={e=>changeType(e.target.value)}
+    className="min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold">
+    {q.type==='matching' && <option value="matching">Nối cặp</option>}
+    {q.type==='listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
+    {PRIMARY_QUESTION_TYPE_OPTIONS.filter(option=>q.type!=='matching' || option.id!=='matching_pair').map(option=>
+      <option key={option.id} value={option.id}>{option.label}</option>)}
+  </select>;
+}
+
 function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
@@ -369,7 +411,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
           <span className="text-xs text-slate-400 select-none" title="Giữ và kéo toàn bộ khung câu hỏi để đổi vị trí">⋮⋮</span>
           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">Câu {q.questionRef}</span>
           <QuestionScore q={q} patch={patch} />
-          <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-xs font-semibold">Nối cặp</span>
+          <QuestionTypeSelect q={q} patch={patch} label="Dạng câu hỏi nhóm nối"/>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -413,7 +455,6 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
         patch={patch}
         media={mediaMap || {}}
         mediaList={mediaList}
-        remove={onDelete}
         crop={crop}
       />
 
@@ -464,42 +505,7 @@ function DraggableQuestionCard({
             Câu {q.questionRef || qIdx + 1}
           </span>
           <QuestionScore q={q} patch={patch} />
-          <select
-            data-field="type"
-            aria-label="Dạng câu hỏi"
-            value={q.type}
-            onChange={(e) => {
-              const nt = e.target.value;
-              const isMcq = (t) => t === 'single_choice' || t === 'image_choice';
-              const isTextAns = (t) => ['short_answer', 'look_and_write', 'fill_in_blanks'].includes(t);
-              const keepAnswer = (isMcq(q.type) && isMcq(nt)) || (isTextAns(q.type) && isTextAns(nt));
-              patch({
-                type: nt,
-                multiple: isMcq(nt) ? Boolean(q.multiple) : false,
-                manualType: true,
-                builder: undefined,
-                scrambledLetters: '',
-                answer: keepAnswer ? q.answer : '',
-                answerStatus: keepAnswer && String(q.answer ?? '').trim() ? 'matched' : 'missing',
-                statements: nt === 'true_false' ? q.statements || [] : [],
-                needsReview: nt === 'needs_review',
-                options:
-                  isMcq(nt) && !(q.options?.length >= 2)
-                    ? [
-                        { id: crypto.randomUUID(), label: 'A', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'B', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'C', text: '', mediaId: '' },
-                        { id: crypto.randomUUID(), label: 'D', text: '', mediaId: '' },
-                      ]
-                    : q.options,
-              });
-            }}
-            className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50"
-          >
-            {PRIMARY_QUESTION_TYPE_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>{o.label}</option>
-            ))}
-          </select>
+          <QuestionTypeSelect q={q} patch={patch}/>
           {missingAnswer && (
             <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
               Thiếu đáp án
@@ -718,11 +724,33 @@ function DraggableQuestionCard({
         </div>
       )}
 
+      {q.type === 'listen_tick_cross' && <fieldset className="flex flex-wrap items-center gap-2">
+        <legend className="text-xs font-semibold text-slate-700">Đáp án đúng</legend>
+        <label className="order-last flex w-full items-center gap-2 text-xs">
+          <input type="checkbox" checked={Boolean(q.isExample)} onChange={e=>patch({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)
+        </label>
+        {['✓','✗'].map((label,index)=><button key={label} type="button"
+          aria-pressed={String(q.answer)===String(index)}
+          className={'grid h-10 w-10 place-items-center rounded-lg border text-lg font-bold '+(String(q.answer)===String(index)?'border-blue-600 bg-blue-100':'border-slate-300 bg-white')}
+          onClick={()=>patch({answer:String(index),answerStatus:'matched'})}>{label}</button>)}
+        {(q.mediaIds || []).length > 1 && <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={()=>{
+          const images=q.mediaIds;
+          change(doc=>({...doc,sections:doc.sections.map(section=>section.id!==sec.id?section:{
+            ...section,tasks:section.tasks.map(group=>group.id!==task.id?group:{
+              ...group,questions:group.questions.flatMap(item=>item.id!==q.id?[item]:images.map((mediaId,index)=>({
+                ...item,id:index===0?item.id:crypto.randomUUID(),mediaIds:[mediaId],answer:'',
+                answerStatus:'missing',isExample:index===0 && Boolean(item.isExample),points:Number(q.points ?? 0.25)
+              })))
+            })
+          })}));
+        }}>Tách thành một ý cho mỗi ảnh</button>}
+      </fieldset>}
+
       <QuestionTypeExtras q={q} patch={patch} change={change} />
 
       {isBuilder(q) && <BuilderEditor key={q.type} q={q} patch={patch} />}
 
-      {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && !isBuilder(q) && (
+      {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && q.type !== 'listen_tick_cross' && !isBuilder(q) && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-slate-600 font-semibold">
             {q.type === 'matching_pair' ? 'Đáp án nối (VD: A, B...):' : 'Đáp án:'}
@@ -746,10 +774,73 @@ function DraggableQuestionCard({
 }
 
 // Khung Task thiết kế lại đơn giản, rộng rãi: Tên Task | Đề bài song ngữ toàn chiều rộng + 1 nút âm thanh gọn
+function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, remove, crop}) {
+  const [picked,setPicked] = useState([]);
+  const [guidance,setGuidance] = useState('');
+  const deletable = items.filter(item=>picked.includes(item.id));
+  function deleteSelected() {
+    if (!deletable.length) {
+      setGuidance('Bấm vào ô tròn bên trái ảnh và đáp án để chọn mục cần xóa.');
+      return;
+    }
+    remove(new Set(deletable.map(item=>item.id)));
+    setPicked([]);
+    setGuidance('');
+  }
+  let number = 0;
+  return <section aria-label="Ảnh và đáp án ✓ hoặc ✗" className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+    <div className="w-full pb-2">
+      <div className="flex w-full flex-wrap items-stretch gap-3">
+        {items.map(q=>{
+          const label=q.isExample?'0 · Mẫu':String(++number);
+          const selected=picked.includes(q.id);
+          return <div key={q.id} className="flex min-w-0 flex-[1_1_13rem] items-start gap-2">
+            <input type="checkbox" aria-label={'Chọn để xóa hình '+label} checked={selected}
+              className="mt-2 h-5 w-5 shrink-0 cursor-pointer appearance-none rounded-full border-2 border-emerald-900 bg-white checked:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
+              onChange={e=>{
+                setPicked(old=>e.target.checked?[...old,q.id]:old.filter(id=>id!==q.id));
+                setGuidance('');
+              }}/>
+            <div className="min-w-0 flex-1 space-y-2 rounded-xl border border-slate-200 bg-white p-2">
+              <strong className="text-sm">Hình {label}</strong>
+              <QuestionTypeSelect q={q} patch={patch(q.id)} label={'Dạng câu hỏi hình '+label}/>
+              <QuestionMediaArea q={q} compact mediaMap={importDoc.mediaMap || {}} mediaList={mediaList}
+                onUpload={file=>attachImage(q.id,file)}
+                onSelectDocMedia={id=>patch(q.id)({mediaIds:[id].filter(Boolean)})}
+                onRemove={id=>patch(q.id)({mediaIds:(q.mediaIds||[]).filter(media=>media!==id)})}
+                onCrop={crop ? ()=>crop(q) : null}/>
+              <div className="grid grid-cols-2 gap-2" role="group" aria-label={'Đáp án hình '+label}>
+                {['✓','✗'].map((symbol,index)=>{
+                  const active=String(q.answer ?? '')===String(index);
+                  return <button key={symbol} type="button" aria-pressed={active}
+                    aria-label={symbol+' hình '+label}
+                    className={'h-10 rounded-lg border-2 text-xl font-bold '+tickCrossColors(index===1,active)}
+                    onClick={()=>patch(q.id)({answer:String(index),answerStatus:'matched'})}>{symbol}</button>;
+                })}
+              </div>
+              <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={Boolean(q.isExample)}
+                onChange={e=>patch(q.id)({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)</label>
+              {!q.isExample && <label className="flex items-center gap-1 text-xs">Điểm
+                <input type="number" min="0" step="0.01" aria-label={'Điểm hình '+label} value={q.points ?? ''}
+                  className="w-16 rounded border px-1" onChange={e=>patch(q.id)({points:e.target.value})}/>
+              </label>}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="rounded-lg bg-emerald-800 px-3 py-2 text-sm font-bold text-white" onClick={add}>+ Thêm ảnh và đáp án</button>
+      <button type="button" className="rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-bold text-red-700" onClick={deleteSelected}>Xóa{deletable.length ? ' ('+deletable.length+')' : ''}</button>
+    </div>
+    {guidance && <p role="alert" className="text-sm font-semibold text-amber-900">{guidance}</p>}
+  </section>;
+}
+
 function DraggableTaskCard({
   sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, canCrop,
   change, patch, upload, onBusy, addQuestionToTask, deleteQuestion, duplicateQuestion,
-  updateTask, attachImage, onStartCrop, defaultPoints, openAudioIds, toggleAudioId,
+  updateTask, attachImage, onStartCrop, addSection, defaultPoints, openAudioIds, toggleAudioId,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'tasks',
@@ -758,6 +849,7 @@ function DraggableTaskCard({
     change,
   });
   const [showPassageEditor, setShowPassageEditor] = useState(false);
+  const tickItems = task.questions.filter(q=>q.type==='listen_tick_cross' && (q.mediaIds?.length || 0)<=1);
   const taskAudioOpen = Boolean(openAudioIds[task.id]);
   const instructionRows = Math.max(2, Math.min(5, String(task.instruction || '').split('\n').length + (String(task.instruction || '').length > 75 ? 1 : 0)));
 
@@ -843,7 +935,10 @@ function DraggableTaskCard({
                 <span>Bổ sung</span>
               </summary>
               <div className="mt-1.5 p-2.5 rounded-xl border border-slate-200 bg-white shadow-sm space-y-2 min-w-[240px]">
-                <MaterialFields node={task} patch={patch(task.id)} />
+                <details>
+                  <summary className="cursor-pointer">Kịch bản nghe và giải thích</summary>
+                  <MaterialFields node={task} patch={patch(task.id)} />
+                </details>
                 <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-100">
                   {!task.passage && (
                     <button
@@ -852,15 +947,6 @@ function DraggableTaskCard({
                       className="text-xs font-semibold text-blue-700 hover:underline"
                     >
                       + Thêm đoạn đọc chung
-                    </button>
-                  )}
-                  {!task.questions.some((q) => q.type === 'matching') && (
-                    <button
-                      type="button"
-                      onClick={() => change((doc) => insertAt(doc, 'questions', task.id, task.questions.length, newMatch(defaultPoints)))}
-                      className="text-xs font-semibold text-blue-700 hover:underline"
-                    >
-                      + Nối cặp
                     </button>
                   )}
                 </div>
@@ -886,30 +972,22 @@ function DraggableTaskCard({
             onClose={() => setShowPassageEditor(false)}
           />
 
-          {/* Example mẫu (0 điểm) */}
           {task.example && (
-            <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-xs flex items-center justify-between gap-2">
-              <div className="flex-1">
-                <span className="font-bold text-amber-800 mr-1.5">[Example — 0 điểm]</span>
-                <input
-                  type="text"
-                  value={task.example.text}
-                  onChange={(e) =>
-                    updateTask(sec.id, task.id, (t) => ({
-                      ...t,
-                      example: { ...t.example, text: e.target.value },
-                    }))
-                  }
-                  className="w-full mt-1 px-2 py-1 rounded border border-amber-200 bg-white text-xs"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => updateTask(sec.id, task.id, (t) => ({ ...t, example: null }))}
-                className="text-red-600 font-semibold hover:underline text-[11px] shrink-0"
-              >
-                Bỏ Example
-              </button>
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
+              <strong>Ví dụ · 0 điểm</strong>
+              {task.example.mediaIds?.map(id => importDoc.mediaMap[id]?.dataUrl && (
+                <img key={id} src={importDoc.mediaMap[id].dataUrl} alt="Ảnh ví dụ" className="max-h-24 max-w-full object-contain" />
+              ))}
+              <label className="cursor-pointer rounded border px-2 py-1 text-blue-700">
+                {task.example.mediaIds?.length ? 'Thay ảnh' : 'Thêm ảnh'}
+                <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={e => {
+                  attachImage(task.example.id, e.target.files?.[0]);
+                  e.target.value = '';
+                }} />
+              </label>
+              {canCrop && <button type="button" className="rounded border px-2 py-1 text-blue-700"
+                onClick={() => onStartCrop({sectionId: sec.id, taskId: task.id, example: true,
+                  pageNumber: task.pageNumber || 1, label: 'Ví dụ'})}>Cắt ảnh</button>}
             </div>
           )}
 
@@ -918,12 +996,17 @@ function DraggableTaskCard({
             {task.questions.length === 0 ? (
               <div className="space-y-1.5">
                 <EmptyDropZone kind="questions" parent={task.id} label="Kéo thả câu hỏi vào đây" change={change} />
-                <InsertQuestionSlot onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                <InsertQuestionSlot onAddSection={() => addSection(sec.id)} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
               </div>
             ) : (
               <>
-                <InsertQuestionSlot compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
-                {task.questions.map((q, qIdx) => (
+                <InsertQuestionSlot onAddSection={() => addSection(sec.id)} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
+                  <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
+                    add={()=>addQuestionToTask(sec.id,task.id,task,task.questions.length,'listen_tick_cross')}
+                    remove={ids=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.filter(item=>!ids.has(item.id))}))}
+                    crop={canCrop ? item=>onStartCrop({sectionId:sec.id,taskId:task.id,questionId:item.id,pageNumber:item.pageNumber || task.pageNumber || 1,label:task.title}) : null}/>
+                ) : (
                   <React.Fragment key={q.id}>
                     {q.type === 'matching' ? (
                       <DraggableMatchingCard
@@ -967,7 +1050,7 @@ function DraggableTaskCard({
                         onToggleAudio={() => toggleAudioId(q.id)}
                       />
                     )}
-                    <InsertQuestionSlot onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
+                    <InsertQuestionSlot onAddSection={() => addSection(sec.id)} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
                   </React.Fragment>
                 ))}
               </>
@@ -983,7 +1066,7 @@ function DraggableTaskCard({
 function DraggableSectionCard({
   sec, si, importDoc, mediaList, canCrop, collapsedTasks, setCollapsedTasks,
   change, patch, upload, onBusy, updateSections, addQuestionToTask, deleteQuestion,
-  duplicateQuestion, updateTask, attachImage, onStartCrop, defaultPoints,
+  duplicateQuestion, updateTask, attachImage, onStartCrop, addSection, defaultPoints,
   openAudioIds, toggleAudioId,
 }) {
   const { props, dragClass } = useCardDrag({
@@ -1062,6 +1145,7 @@ function DraggableSectionCard({
             upload={upload}
             onBusy={onBusy}
             addQuestionToTask={addQuestionToTask}
+            addSection={addSection}
             deleteQuestion={deleteQuestion}
             duplicateQuestion={duplicateQuestion}
             updateTask={updateTask}
@@ -1086,6 +1170,9 @@ export default function ImportReviewWorkspace({
   importNotice,
   onChangeDoc,
   onPublish,
+  onSaveDraft,
+  leaveRequested,
+  onCancelLeave,
   onPreview,
   onClose,
   onRunGeminiEnhance,
@@ -1095,6 +1182,7 @@ export default function ImportReviewWorkspace({
   embedded = false,
   onToggleMobileSidebar,
 }) {
+  useStudioDragScroll();
   const importDoc = useMemo(() => numbered(source), [source]);
   const [activePageNum, setActivePageNum] = useState(1);
   const hasVisualSource =
@@ -1165,6 +1253,7 @@ export default function ImportReviewWorkspace({
 
   const move = (block, from, to, taskId) => onChangeDoc(moveBlock(importDoc, block, from, to, taskId, defaultPoints));
   const [exit, setExit] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
   const [uploads, setUploads] = useState(0);
   const [materialJump, setMaterialJump] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -1187,10 +1276,25 @@ export default function ImportReviewWorkspace({
   const leave = () => {
     if (!busy) draft.dirty ? setExit(true) : onClose();
   };
+  useEffect(() => {
+    if (!leaveRequested || busy) return;
+    if (draft.dirty) setExit(true);
+    else onClose();
+  }, [leaveRequested, busy, draft.dirty]);
+
+  const saveDraft = async (source, close = false) => {
+    await onSaveDraft(source);
+    draft.markSaved();
+    setSavedNotice(true);
+    if (close) {
+      setExit(false);
+      onClose();
+    }
+  };
   const actions = {
     busy,
     leave,
-    save: () => run(() => draft.save()),
+    save: () => run(saveDraft),
     preview: () => run(onPreview),
     publish: () => run(onPublish),
   };
@@ -1207,7 +1311,13 @@ export default function ImportReviewWorkspace({
       onChangeDoc((doc) => {
         if (!doc) return doc;
         const q = doc.sections.flatMap((s) => s.tasks.flatMap((t) => t.questions)).find((x) => x.id === questionId);
-        if (!q) return doc;
+        if (!q) {
+          const sections = doc.sections.map(section => ({
+            ...section, tasks: section.tasks.map(task => task.example?.id === questionId
+              ? {...task, example: {...task.example, mediaIds: [id]}} : task),
+          }));
+          return {...doc, sections, mediaMap: {...doc.mediaMap, [id]: asset}};
+        }
         const changes = option
           ? { options: withOptionImage(q.options, option, id) }
           : { mediaIds: [id, ...(q.mediaIds || []).slice(1)] };
@@ -1222,6 +1332,12 @@ export default function ImportReviewWorkspace({
     onChangeDoc(numbered({ ...importDoc, sections: nextSections }));
   };
 
+  const addSection = afterId => updateSections(sections => {
+    const section = {id: crypto.randomUUID(), title: 'Section ' + (sections.length + 1), tasks: [newTask(1)]};
+    const index = afterId ? sections.findIndex(item => item.id === afterId) + 1 : sections.length;
+    return [...sections.slice(0, index), section, ...sections.slice(index)];
+  });
+
   const updateTask = (secId, taskId, updater) => {
     updateSections((secs) =>
       secs.map((s) =>
@@ -1235,10 +1351,10 @@ export default function ImportReviewWorkspace({
     );
   };
 
-  const addQuestionToTask = (secId, taskId, task, index = task.questions.length) => {
+  const addQuestionToTask = (secId, taskId, task, index = task.questions.length, chosenType) => {
     updateTask(secId, taskId, (t) => {
       const nextNum = (t.questions || []).length + 1;
-      const defType = PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer';
+      const defType = chosenType || (t.questions.some(q=>q.type==='listen_tick_cross') ? 'listen_tick_cross' : PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer');
       if (defType === 'matching_pair') {
         const existing = t.questions.find((q) => q.type === 'matching');
         if (existing) {
@@ -1429,6 +1545,7 @@ export default function ImportReviewWorkspace({
         ...sec,
         tasks: (sec.tasks || []).map((t) => {
           if (t.id !== cropTarget.taskId) return t;
+          if (cropTarget.example && t.example) return {...t, example: {...t.example, mediaIds: [newMediaId]}};
           return {
             ...t,
             questions: (t.questions || []).map((q) => {
@@ -1491,7 +1608,6 @@ export default function ImportReviewWorkspace({
             <Menu className="w-4 h-4" />
           </button>
         )}
-        <button type="button" disabled={busy} onClick={leave}>← Quay lại</button>
         <button type="button" onClick={() => setHidden(!hidden)}>{hidden ? 'Hiện' : 'Ẩn'} đề gốc</button>
         {loadSource && !pages.length && (
           <button type="button" disabled={busy} onClick={() => run(async () => { await loadSource(); setHidden(false); })}>
@@ -1500,15 +1616,6 @@ export default function ImportReviewWorkspace({
         )}
         <button type="button" disabled={!draft.undo} onClick={draft.undo}>↶ Hoàn tác</button>
         <button type="button" disabled={!draft.redo} onClick={draft.redo}>↷ Làm lại</button>
-        <button type="button" disabled={busy} onClick={actions.save}>{draft.dirty ? 'Lưu nháp trên máy' : 'Đã lưu'}</button>
-        <button
-          type="button"
-          onClick={() =>
-            updateSections((ss) => [...ss, { id: crypto.randomUUID(), title: 'Section ' + (ss.length + 1), tasks: [newTask(1)] }])
-          }
-        >
-          + Section
-        </button>
       </nav>
 
       <IssueBar
@@ -1525,12 +1632,15 @@ export default function ImportReviewWorkspace({
       )}
       {exit && (
         <ExitDialog
-          stay={() => setExit(false)}
+          stay={() => { setExit(false); onCancelLeave?.(); }}
+          busy={busy}
+          error={error}
           discard={() => { draft.discard(); onClose(); }}
-          save={() => { setExit(false); return run(async () => { if (await draft.save()) onClose(); }); }}
+          save={() => run((source) => saveDraft(source, true))}
         />
       )}
 
+      {savedNotice && !draft.dirty && <p role="status" className="bg-emerald-50 px-4 py-1 text-xs text-emerald-800">Đã lưu vào Kho đề → Đề đang thiết kế.</p>}
       {/* HEADER TỔNG QUAN & XÁC NHẬN */}
       <header className="max-h-[20dvh] overflow-y-auto bg-white border-b border-slate-200 px-4 sm:px-5 py-2.5 shadow-sm shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1552,7 +1662,7 @@ export default function ImportReviewWorkspace({
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
                   budget.safe ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-800 border-amber-300'
                 }`}
-                title="Ảnh toàn trang PDF và cấu trúc trang DOCX chỉ giữ cục bộ, không lưu vào Firestore"
+                title="Dung lượng ước tính khi xuất bản. Bản nháp lưu riêng cả trang đề gốc."
               >
                 Firestore: {formatBytes(budget.bytes)} / 850 KB
               </span>
@@ -1638,9 +1748,6 @@ export default function ImportReviewWorkspace({
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] font-medium text-slate-400 hidden sm:inline">
-                Tự căn theo khung
-              </span>
             </div>
 
             {cropTarget && (
@@ -1801,13 +1908,10 @@ export default function ImportReviewWorkspace({
         {/* KHUNG PHẢI: BIÊN TẬP CẤU TRÚC & NỘI DUNG CÂU HỎI */}
         <section aria-label="Khung biên tập đề" className="flex-1 min-w-0 min-h-0 flex flex-col bg-slate-50 overflow-hidden">
           <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-extrabold text-slate-800">
-              Biên tập câu hỏi <span className="font-normal text-slate-500">· Kéo khung để đổi thứ tự · Ctrl+B/I/U định dạng chữ</span>
-            </span>
             <Scores doc={importDoc} summary={summary} change={onChangeDoc} />
           </div>
 
-          <div className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 space-y-3.5">
+          <div data-studio-editor-scroll className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 space-y-3.5">
             {importNotice && <div role="status" className="text-xs text-amber-800 p-2 rounded bg-amber-50">{importNotice}</div>}
             {importDoc.aiReview && (
               <p role="alert" className="rounded bg-amber-50 p-3 text-xs">
@@ -1826,6 +1930,7 @@ export default function ImportReviewWorkspace({
             />
             <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
 
+            {!importDoc.sections.length && <button type="button" onClick={() => addSection()}>+ Section</button>}
             {importDoc.sections.map((sec, si) => (
               <DraggableSectionCard
                 key={sec.id}
@@ -1842,6 +1947,7 @@ export default function ImportReviewWorkspace({
                 onBusy={(n) => setUploads((v) => v + n)}
                 updateSections={updateSections}
                 addQuestionToTask={addQuestionToTask}
+                addSection={addSection}
                 deleteQuestion={deleteQuestion}
                 duplicateQuestion={duplicateQuestion}
                 updateTask={updateTask}

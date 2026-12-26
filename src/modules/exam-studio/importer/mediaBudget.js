@@ -68,17 +68,19 @@ export function compressDataUrlImage(dataUrl, maxWidth = 760, quality = 0.72) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const ratio = img.width > maxWidth ? maxWidth / img.width : 1;
+      const ratio = Math.min(1, maxWidth / Math.max(img.width, img.height));
       const w = Math.max(1, Math.round(img.width * ratio));
       const h = Math.max(1, Math.round(img.height * ratio));
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(dataUrl);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', quality));
+      try { resolve(canvas.toDataURL('image/jpeg', quality)); }
+      catch { resolve(dataUrl); }
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;

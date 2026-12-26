@@ -10,8 +10,8 @@ async function verifyFile(blob,checksum) {
   return true;
 }
 
-export default function Materials({account,onUse}) {
-  const [open,show]=useState(false), [files,setFiles]=useState([]);
+export default function Materials({account,onUse,embedded=false}) {
+  const [open,show]=useState(embedded), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
   const [search,setSearch]=useState(''), [kind,setKind]=useState(''), [order,setOrder]=useState('new');
   const [paused,setPaused]=useState(false), pause=useRef(false);
@@ -88,6 +88,15 @@ export default function Materials({account,onUse}) {
     catch { return 'Đã lưu lên Drive. Hãy làm mới danh sách, không cần tải lên lần nữa.'; }
     return verified ? 'Đã lưu và đối chiếu nội dung với Drive.' : 'Đã lưu. Drive chưa cung cấp mã đối chiếu.';
   }
+  function trash(file) {
+    if (!window.confirm('Chuyển “'+file.name+'” vào Thùng rác Google Drive?')) return;
+    run(async () => {
+      await call({action:'trash',remoteId:file.id});
+      setFiles(previous=>previous.filter(item=>item.id!==file.id));
+      setPreview(previous=>previous?.id===file.id ? null : previous);
+      return 'Đã chuyển tệp vào Thùng rác Google Drive.';
+    });
+  }
   async function download(file,action){
     setMoving(true);
     const parts=[];
@@ -112,9 +121,9 @@ export default function Materials({account,onUse}) {
       if(category(file.name)==='Word') {
         const mammoth=await import('mammoth');
         const text=await mammoth.extractRawText({arrayBuffer:await blob.arrayBuffer()});
-        setPreview({name:file.name,text:text.value});
+        setPreview({id:file.id,name:file.name,text:text.value});
       } else {
-        setPreview({name:file.name,url:URL.createObjectURL(blob),image:category(file.name)==='Ảnh'});
+        setPreview({id:file.id,name:file.name,url:URL.createObjectURL(blob),image:category(file.name)==='Ảnh'});
       }
       return '';
     }
@@ -123,9 +132,12 @@ export default function Materials({account,onUse}) {
     a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     return verified ? 'Đã đối chiếu nội dung và gửi tệp cho trình duyệt.' : 'Đã gửi tệp cho trình duyệt. Drive chưa cung cấp mã đối chiếu.';
   }
-  return <section className="m-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700">
-    <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
-      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>
+  useEffect(() => {
+    if (embedded) run(list);
+  }, [embedded]);
+  return <section className={embedded ? 'text-sm text-slate-700' : 'm-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700'}>
+    {embedded ? <h3 className="font-bold text-slate-900">Học liệu Google Drive</h3> : <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
+      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>}
     {open && <div className="mt-3 space-y-3">
       <p>Kho cá nhân trên Drive của hệ thống · PDF, DOCX, PNG, JPG, MP3 · Tối đa 50 MiB/tệp</p>
       <input type="file" aria-label="Tải học liệu lên" disabled={busy} accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
@@ -179,7 +191,9 @@ export default function Materials({account,onUse}) {
         }}>
           <option value="">Chưa phân thư mục</option>{folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}
         </select>
-        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button></div>
+        <button type="button" disabled={busy} className="shrink-0 text-indigo-700" onClick={()=>run(()=>download(f))}>Tải về</button>
+        <button type="button" disabled={busy} aria-label={'Xóa '+f.name} className="rounded-lg px-2 py-1 font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50" onClick={()=>trash(f)}>Xóa</button>
+        </div>
       </div>)}
 
     </div>}

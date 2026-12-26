@@ -45,7 +45,7 @@ export function IssueBar({doc,validation,dismiss,expand,external}){
   if(!validation||!current||(!current.issues.length&&!current.error))return null;
   return <div role="alert" className="shrink-0 max-h-[15dvh] overflow-y-auto bg-amber-50 text-amber-950 text-sm p-2">
     <button type="button" className="float-right px-2" onClick={dismiss} aria-label="Đóng cảnh báo">×</button>
-    {current.error||'Kiểm tra đáp án hoặc nội dung trước khi lưu'}
+    {current.error||'Kiểm tra đáp án hoặc nội dung trước khi xuất bản'}
     {current.issues.map(issue=><button type="button" key={JSON.stringify([issue.id,issue.part])}
       className="m-1 bg-white text-blue-800 underline border rounded-lg px-2 py-1 font-semibold"
       onClick={()=>go(issue)}>Câu {issue.ref}{issue.label?' · '+issue.label:''}</button>)}

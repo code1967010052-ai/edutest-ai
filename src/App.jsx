@@ -1,3 +1,5 @@
+import ListeningPictureBoard from './ListeningPictureBoard';
+import {LISTENING_PICTURE_TEMPLATES, createListeningPictureQuestions} from './listeningPictureTemplates';
 import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -39,11 +41,11 @@ import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/document
 import {indices,canonical,selectChoice,describeChoices} from './modules/exam-studio/importer/choices.js';
 import {importStudio,hasTasks} from './modules/exam-studio/importer/studioImport';
 import {mergeMaterial,splitMaterial} from './modules/exam-studio/importer/teacherMaterial';
-import { fromQuestions, projectStudio, prepareForStorage, packStudio, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
+import { fromQuestions, projectStudio, prepareStudioPublication, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
 import { StudioTracks } from './modules/exam-studio/importer/StudioAudio';
 import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
-import { useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
+import { serializeReviewDraft, useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
 import ImportReviewWorkspace from './modules/exam-studio/importer/ImportReviewWorkspace';
 import { sanitizeFormattedHtml } from './modules/exam-studio/importer/richText.js';
 
@@ -1633,7 +1635,7 @@ function mapExamChoices(questions,answers,restore=false){
 function buildStudentExamQuestions(rawQs, shuffleMode = 'none', selectedShuffleIds = []) {
   if (!Array.isArray(rawQs) || rawQs.length === 0) return [];
   const cloneWithShuffledOptions = (q) => {
-    if (q.type !== 'mcq' || !Array.isArray(q.options) || q.options.length < 2) return { ...q };
+    if (q.fixedOrder || q.type !== 'mcq' || !Array.isArray(q.options) || q.options.length < 2) return { ...q };
     const indexed = q.options.map((opt, idx) => ({ opt, origIdx: idx }));
     const shuffled = shuffleArray(indexed);
     const newAnswerIdx = shuffled.findIndex(item => String(item.origIdx) === String(q.answer));
@@ -1741,6 +1743,7 @@ const SUBMISSIONS_COL = () => collection(db, 'artifacts', appId, 'public', 'data
 
 const DEFAULT_FOLDER_ID = 'default_general';
 const DRAFTS_FOLDER_ID = 'system_drafts_folder';
+const MATERIALS_FOLDER_ID = 'system_materials_folder';
 const SHARED_BANK_FOLDER_ID = 'system_shared_bank';
 
 const QUESTION_TYPE_LABELS = {
@@ -1885,6 +1888,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
               </span>
             </div>
             {q.groupStem && <EduMathText content={q.groupStem} className="text-xs text-slate-700 whitespace-pre-wrap" />}
+            {q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
             {q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
             {q.type==='matching'?<>
@@ -2180,6 +2184,9 @@ export default function App() {
   const [sourceOpen,setSourceOpen]=useState(false);
   const [sourceChanged,setSourceChanged]=useState(false);
   const [primaryImportReviewOpen, setPrimaryImportReviewOpen] = useState(false);
+  const [studioDraftId, setStudioDraftId] = useState('');
+  const [studioDestination, setStudioDestination] = useState('');
+
   const [primaryGeminiEnhancing, setPrimaryGeminiEnhancing] = useState(false);
   const [primaryGeminiError, setPrimaryGeminiError] = useState('');
   const primaryPreviewAudioRefs = useRef({});
@@ -3256,6 +3263,21 @@ export default function App() {
     points: 1
   });
 
+  const addListeningPictureTemplate = kind => {
+    const items = createListeningPictureQuestions(kind, buildNewQuestion);
+    setQuestions(previous => [...previous, ...items]);
+    setCreateStep('editor');
+  };
+
+  const listeningPictureButtons = (
+    <div className="flex flex-wrap gap-2" aria-label="Mẫu câu hỏi Listening">
+      {Object.entries(LISTENING_PICTURE_TEMPLATES).filter(([kind])=>kind!=='number').map(([kind, template]) => (
+        <button key={kind} type="button" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-800"
+          onClick={() => addListeningPictureTemplate(kind)}>+ {template.title}</button>
+      ))}
+    </div>
+  );
+
   const insertQuestionAt = (index, type = 'mcq') => {
     const newQ = buildNewQuestion(type);
     const copy = [...questions];
@@ -3956,6 +3978,7 @@ export default function App() {
         }
         setEditingExamId('');
         for(const asset of [...primaryAttachments,...addedImages]) studioDoc.mediaMap[asset.id]=asset;
+        setStudioDraftId('');
         reviewDraft.reset(studioDoc);
         setPrimaryImportReviewOpen(true);
 
@@ -4026,6 +4049,7 @@ export default function App() {
     }
     setPrimaryExtractedRaw(null);
     setSourceOpen(false);setSourceChanged(false);setPrimaryRawText(doc.sourceText||'');
+    setStudioDraftId('');
     reviewDraft.reset(mergeMaterial(doc,splitMaterial(doc.sourceText||'').teacher));
     setPrimaryImportReviewOpen(true);
   };
@@ -4035,15 +4059,55 @@ export default function App() {
     startTakingExam({...exam,id:'studio',duration:exam.duration || 45},true);
   };
 
+  const studioDraftRef = id => doc(DRAFTS_COL(), id);
+  const studioPartRef = (ref, index) => doc(ref, 'parts', String(index));
+
+  const saveStudioDraft = async source => {
+    if (!selectedWorkspaceId || !currentUser) throw Error('Hãy chọn đơn vị trước khi lưu.');
+    const id = studioDraftId || crypto.randomUUID();
+    const ref = studioDraftRef(id);
+    const previous = studioDraftId ? (await getDoc(ref)).data() : null;
+    if (studioDraftId && previous?.workspaceId !== selectedWorkspaceId)
+      throw Error('Không tìm thấy bản nháp trong đơn vị đang chọn.');
+    const json = await serializeReviewDraft(source);
+    const parts = json.match(/[\s\S]{1,160000}/gu) || [];
+    if (new TextEncoder().encode(json).length > 8_000_000)
+      throw Error('Bản nháp vượt 8 MB. Hãy giảm dung lượng ảnh hoặc âm thanh.');
+    const now = new Date().toISOString();
+    const batch = writeBatch(db);
+    batch.set(ref, {
+      workspaceId: selectedWorkspaceId,
+      ownerId: previous?.ownerId || currentUser.id,
+      ownerName: previous?.ownerName || currentUser.name || 'Giáo viên',
+      title: source.title?.trim() || 'Đề chưa đặt tên (Bản nháp)',
+      subject: source.subject || 'Tiếng Anh',
+      questionCount: source.sections.flatMap(section => section.tasks)
+        .flatMap(task => task.questions).filter(question => !question.isExample).length,
+      studioParts: parts.length,
+      createdAt: previous?.createdAt || now,
+      updatedAt: now,
+    });
+    parts.forEach((content, index) => batch.set(studioPartRef(ref, index), {content}));
+    for (let index = parts.length; index < (previous?.studioParts || 0); index++)
+      batch.delete(studioPartRef(ref, index));
+    await batch.commit();
+    setStudioDraftId(id);
+  };
+
+  const closeStudio = () => {
+    setPrimaryImportReviewOpen(false);
+    if (!studioDestination) return;
+    if (studioDestination === 'exams') setSelectedFolderId(DRAFTS_FOLDER_ID);
+    setActiveTab(studioDestination);
+    setStudioDestination('');
+  };
+
   const publishStudio = async doc => {
     if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
     if(doc.aiReview&&!window.confirm('Đề có nội dung AI đề xuất. Thầy cô đã kiểm tra đáp án và lời giải trước khi lưu?'))return;
     const original=doc;
-    doc=await prepareForStorage({...doc,aiReview:false});
-    const exam=await projectStudio(doc);
-    validateStudio(exam);
-    await handleSaveExam(null,packStudio(doc,exam));
-    setSetup(prev=>({...prev,source:original}));
+    await handleSaveExam(null, await prepareStudioPublication({...doc,aiReview:false}));
+    setSetup(prev=>({...prev,source:original,fromStudioDraftId:studioDraftId || prev?.fromStudioDraftId}));
     reviewDraft.reset(null);
     setPrimaryImportReviewOpen(false);
   };
@@ -4051,6 +4115,7 @@ export default function App() {
   const restoreStudio = async () => {
     const restored=await reviewDraft.restore();
     if(!restored)return;
+    setStudioDraftId('');
     setEditingExamId('');
     setPrimaryExtractedRaw(null);
     setPrimaryUploadedFileName(restored.fileName);
@@ -4415,7 +4480,31 @@ export default function App() {
     setActiveTab('create_exam');
   };
 
-  const openResumeDraft = (draft) => {
+  const openResumeDraft = async (draft) => {
+    if (draft.studioParts) {
+      try {
+        const ref = studioDraftRef(draft.id);
+        const parts = await getDocs(collection(ref, 'parts'));
+        const byIndex = new Map(parts.docs.map(part => [part.id, part.data().content]));
+        const ordered = Array.from({length: draft.studioParts}, (_, index) => byIndex.get(String(index)));
+        if (ordered.some(part => typeof part !== 'string')) throw Error('Dữ liệu bản nháp chưa đầy đủ.');
+        const source = JSON.parse(ordered.join(''));
+        setStudioDraftId(draft.id);
+        setEditingExamId('');
+        setActiveDraftId('');
+        setSetup(null);
+        setPrimaryExtractedRaw(null);
+        setPrimaryUploadedFileName(source.fileName || '');
+        setCreateMode('primary');
+        reviewDraft.reset(source, true);
+        setPrimaryImportReviewOpen(true);
+        setActiveTab('create_exam');
+      } catch (error) {
+        alert('Không mở được bản nháp. ' + error.message);
+      }
+      return;
+    }
+
     setEditingExamId('');
     setActiveDraftId(draft.id);
     setAutoSaveStatus('Đã khôi phục bản nháp');
@@ -4434,10 +4523,17 @@ export default function App() {
   };
 
   const handleDeleteDraft = async (draftId) => {
-    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_drafts', draftId));
+    const ref = studioDraftRef(draftId);
+    const stored = drafts.find(draft => draft.id === draftId);
+    const batch = writeBatch(db);
+    for (let index = 0; index < (stored?.studioParts || 0); index++)
+      batch.delete(studioPartRef(ref, index));
+    batch.delete(ref);
+    await batch.commit();
   };
 
   const openEditExistingExam = (exam,keepSetup=false) => {
+    if (!keepSetup) setStudioDraftId('');
     if(!keepSetup&&exam.hasWorkingCopy)return openSetup(exam);
     if(!keepSetup)setSetup(null);
     setEditingExamId(exam.id);
@@ -4542,7 +4638,7 @@ export default function App() {
     }catch(e){alert('Không mở được thiết lập. '+e.message)}
   };
   const saveSetup=async publish=>{
-    const {id,password,targetLabel,source,liveOnly,...data}=setup;
+    const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,...data}=setup;
     if(data.workspaceId!==selectedWorkspaceId||!exams.some(x=>x.id===id))
       throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
     const c={...data.settings};
@@ -4554,7 +4650,7 @@ export default function App() {
     const next={...data,settings:c,title:c.title,grade:c.grade,subject:c.subject,duration:c.duration,updatedAt:new Date().toISOString()};
     if(!publish){
       await saveWorkingCopy({...next,id});
-      setSetup({...next,id,source});
+      setSetup({...next,id,source,fromStudioDraftId});
       return;
     }
     if(next.studioV2)validateStudio(next);
@@ -4579,7 +4675,16 @@ export default function App() {
     if(previous?.hasWorkingCopy&&!liveOnly)batch.delete(workingRef(id));
     const prior=assignments.find(a=>a.id===id);
     batch.set(doc(ASSIGNMENTS_COL(),id),{...assignment,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
+    if (fromStudioDraftId) {
+      const ref = studioDraftRef(fromStudioDraftId);
+      const draft = (await getDoc(ref)).data();
+      if (draft?.workspaceId === selectedWorkspaceId) {
+        for (let index = 0; index < draft.studioParts; index++) batch.delete(studioPartRef(ref, index));
+        batch.delete(ref);
+      }
+    }
     await batch.commit();
+    setStudioDraftId('');
     setSetup({...next,id,source,liveOnly,targetLabel:assignment.className});
     setPublished(true);
   };
@@ -5846,6 +5951,13 @@ useEffect(() => {
   // GIAO DIỆN LÀM BÀI THI (2 CỘT CUỘN ĐỘC LẬP + GIÁM SÁT CHỐNG GIAN LẬN + TOÁN HỌC)
   if (takingAssignment) {
     const qs = takingAssignment.exam.questions || [];
+    const pictureParts = q => q.listeningPictureKind && q.groupId
+      ? qs.filter(item => item.groupId === q.groupId && item.listeningPictureKind === q.listeningPictureKind)
+      : [];
+    const visibleCards = qs.filter(q => {
+      const parts = pictureParts(q);
+      return !parts.length || parts[0] === q;
+    });
     const answeredCount = qs.filter(q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
@@ -6071,7 +6183,7 @@ useEffect(() => {
           <div className="min-w-0">
             <h1 className="font-bold text-slate-900 text-sm md:text-lg truncate">{takingAssignment.examTitle}</h1>
             <div className="text-xs text-slate-500 truncate">
-              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> thẻ • {currentUser.name}
+              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> ý • {currentUser.name}
             </div>
           </div>
 
@@ -6101,7 +6213,9 @@ useEffect(() => {
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-tight text-center py-1">
               Câu hỏi
             </div>
-            {qs.map((q, idx) => {
+            {visibleCards.map((q, cardIndex) => {
+              const idx = qs.indexOf(q);
+              const parts = pictureParts(q);
               const val = studentAnswers[q.id];
               const img = studentAnswerImages[q.id];
               const hasAns = isBuilder(q)?filled(q.builder,val):q.type==='matching'?complete(q,val):q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
@@ -6116,12 +6230,12 @@ useEffect(() => {
                   className={`w-10 h-10 md:w-14 md:h-10 rounded-xl text-xs md:text-sm font-bold border transition shrink-0 ${
                     isFlagged
                       ? 'bg-amber-100 border-amber-400 text-amber-800'
-                      : hasAns
+                      : (parts.length ? parts.every(item => String(studentAnswers[item.id] ?? '') !== '') : hasAns)
                       ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                       : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  {idx + 1}
+                  {cardIndex + 1}
                 </button>
               );
             })}
@@ -6130,6 +6244,9 @@ useEffect(() => {
           <div className="flex-1 min-w-0 break-words overflow-y-auto p-3 md:p-5 space-y-4">
             <div className="max-w-4xl mx-auto space-y-4 pb-16">
               {qs.map((q, idx) => {
+                const pictureItems = pictureParts(q);
+                if (pictureItems.length && pictureItems[0] !== q) return null;
+                const cardNumber = visibleCards.indexOf(q) + 1;
                 const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
                 const playCount = audioPlayCounts[q.id] || 0;
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
@@ -6150,6 +6267,8 @@ useEffect(() => {
                           <div className="font-extrabold text-blue-800">{title} · {related.length} thẻ · {related.reduce((n,item)=>n+(item.matchKey?.length||1),0)} ý · Tổng điểm: {Number(total.toFixed(2))}</div>
                           {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
+                          {q.studioExampleImage && <img src={q.studioExampleImage} alt="Ảnh ví dụ" className="max-h-32 max-w-full object-contain" />}
+                          {!pictureItems.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
                         </div>
                       );
                     })()}
@@ -6163,8 +6282,8 @@ useEffect(() => {
                     <div id={`q-card-${idx}`} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${idx + 1}`}</span>
-                          <span className="text-xs text-slate-500">({q.points} điểm)</span>
+                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId && !pictureItems.length ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${cardNumber}`}</span>
+                          <span className="text-xs text-slate-500">({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>
                         </div>
                         <button
                           type="button"
@@ -6217,6 +6336,7 @@ useEffect(() => {
                         </div>
                       )}
 
+                      {pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
                       {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
                       {q.type!=='true_false' && q.imageUrl && (
                         <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
@@ -6409,6 +6529,7 @@ useEffect(() => {
                           )}
                         </div>
                       )}
+                      </>}
                     </div>
                   </React.Fragment>
                 );
@@ -6465,7 +6586,7 @@ useEffect(() => {
                 {isTeacherPreview ? 'Xác nhận chấm thử?' : 'Xác nhận nộp bài?'}
               </h3>
               <p className="text-sm text-slate-600">
-                Bạn đã hoàn thành <strong>{answeredCount}/{qs.length}</strong> câu hỏi.
+                Bạn đã hoàn thành <strong>{answeredCount}/{qs.length}</strong> ý trả lời.
               </p>
               <div className="flex gap-3">
                 <button
@@ -6564,6 +6685,11 @@ useEffect(() => {
                 key={item.id}
                 type="button"
                 onClick={() => {
+                  if (activeTab === 'create_exam' && primaryImportReviewOpen && item.id !== 'create_exam') {
+                    setStudioDestination(item.id);
+                    setSidebarOpen(false);
+                    return;
+                  }
                   setActiveTab(item.id);
                   if (item.id === 'exams') setInspectingExamId('');
                   if (item.id === 'classes') { setViewingClassId(''); setInspectingStudentId(''); }
@@ -6622,7 +6748,10 @@ useEffect(() => {
             upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
             onPreview={previewStudio}
             onPublish={publishStudio}
-            onClose={() => setPrimaryImportReviewOpen(false)}
+            onSaveDraft={saveStudioDraft}
+            leaveRequested={studioDestination}
+            onCancelLeave={() => setStudioDestination('')}
+            onClose={closeStudio}
             onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
             geminiEnhancing={primaryGeminiEnhancing}
             geminiError={primaryGeminiError}
@@ -7684,13 +7813,12 @@ useEffect(() => {
           {/* TAB: KHO ĐỀ DẠNG CÂY THƯ MỤC */}
           {activeTab === 'exams' && !inspectedExam && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-              {staff && <Materials key={currentUser.id} account={currentUser.id} />}
               <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">Kho đề kiểm tra</h2>
+                  <h2 className="text-lg font-bold text-slate-900">Kho của tôi</h2>
                   <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-full">{myPrivateExams.length} đề riêng</span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                {selectedFolderId !== MATERIALS_FOLDER_ID && <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
                     <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn nhiều đề'}
                   </button>
@@ -7708,7 +7836,7 @@ useEffect(() => {
                   >
                     <Sparkles className="w-4 h-4" /> + Tạo đề mới
                   </button>
-                </div>
+                </div>}
               </div>
 
               {creatingFolder && (
@@ -7731,6 +7859,12 @@ useEffect(() => {
               <div className="grid grid-cols-1 md:grid-cols-12 min-h-[460px]">
                 <div className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/70 p-3 space-y-1">
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 py-1">Thư mục lưu trữ</div>
+                  {staff && <button type="button" aria-pressed={selectedFolderId === MATERIALS_FOLDER_ID}
+                    onClick={() => { setSelectedFolderId(MATERIALS_FOLDER_ID); setCreatingFolder(false); }}
+                    className={`w-full flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${selectedFolderId === MATERIALS_FOLDER_ID ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-200/70'}`}>
+                    <Folder className="w-4 h-4" /> Học liệu
+                  </button>}
+
 
                   <button
                     type="button"
@@ -7810,10 +7944,12 @@ useEffect(() => {
                 </div>
 
                 <div className="md:col-span-8 lg:col-span-9 p-4 space-y-4">
-                  {selectedFolderId === DRAFTS_FOLDER_ID ? (
+                  {selectedFolderId === MATERIALS_FOLDER_ID && staff ? (
+                    <Materials key={currentUser.id} account={currentUser.id} embedded />
+                  ) : selectedFolderId === DRAFTS_FOLDER_ID ? (
                     <div className="space-y-3">
                       <div className="text-sm font-bold text-amber-800">
-                        Đề đang thiết kế dở (Tự động lưu mỗi 3 giây khi thầy cô soạn bài)
+                        Đề đang thiết kế
                       </div>
                       {wsDrafts.length === 0 ? (
                         <div className="text-center py-14 text-slate-400 text-sm">
@@ -7826,7 +7962,7 @@ useEffect(() => {
                               <div>
                                 <div className="font-bold text-slate-900">{dr.title}</div>
                                 <div className="text-xs text-slate-500 mt-1">
-                                  Môn: {dr.subject} • {dr.questions?.length || 0} câu • Lưu lần cuối: {new Date(dr.updatedAt).toLocaleString('vi-VN')}
+                                  Môn: {dr.subject} • {dr.questionCount ?? dr.questions?.length ?? 0} câu • Lưu lần cuối: {new Date(dr.updatedAt).toLocaleString('vi-VN')}
                                 </div>
                               </div>
                               <div className="flex items-center gap-2">
@@ -8903,8 +9039,8 @@ useEffect(() => {
                         <ImageIcon className="w-4 h-4" />
                       </div>
                       <div>
-                        <div className="font-bold text-slate-900 text-xs">Soạn tay / Dán ảnh đề</div>
-                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Tự nhập từng câu hỏi hoặc dán trực tiếp ảnh chụp đề toán/hình.</div>
+                        <div className="font-bold text-slate-900 text-xs">Sửa câu hỏi và dán ảnh</div>
+                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Dùng khi cần bổ sung câu hoặc ảnh còn thiếu.</div>
                       </div>
                     </button>
                   </div>
@@ -8958,6 +9094,7 @@ useEffect(() => {
                   </div>
                   <textarea aria-label="Mô tả đề" className="w-full border rounded-xl p-2" placeholder="Mô tả (nếu có)" value={examDescription} onChange={e=>setExamDescription(e.target.value)}/>
                   <div className="space-y-4 min-w-0">
+                    {listeningPictureButtons}
                     <div>
                       <button type="button" onClick={() => setInsertPickerAt(insertPickerAt === 0 ? null : 0)}
                         className="px-3 py-1 bg-white hover:bg-blue-50 border border-dashed border-blue-300 text-blue-600 rounded-full text-xs font-bold flex items-center gap-1 shadow-sm transition"
@@ -9085,6 +9222,23 @@ useEffect(() => {
                             )}
                           </div>
 
+                          {q.groupExample && <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-3 space-y-2">
+                            {q.groupExample && <figure className="font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
+                            <label className="block text-xs">Ảnh ví dụ (0 điểm)
+                              <input type="file" accept="image/png,image/jpeg,image/webp" className="block" onChange={async e => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                try {
+                                  const image = await compressImageToDataUrl(file, 600, 0.72);
+                                  setQuestions(old => old.map(part => part.id === q.id ? {...part, groupExampleImage:image} : part));
+                                } catch {
+                                  window.alert('Không mở được ảnh ví dụ.');
+                                }
+                              }}/>
+                            </label>
+                            {q.groupExampleImage && <button type="button" onClick={() => setQuestions(old => old.map(part => part.id === q.id ? {...part, groupExampleImage:''} : part))}>Bỏ ảnh ví dụ</button>}
+                            <p className="text-xs">Gắn bài nghe của nhóm ở ý đầu. Gắn từng ảnh vào ô ảnh câu hỏi và chọn đáp án cho từng ý.</p>
+                          </div>}
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-semibold text-slate-600">Âm thanh bài nghe:</span>
                             {staffSessionError && <span className="text-amber-800">{staffSessionError}</span>}

@@ -55,7 +55,7 @@ function DraggablePairRow({q,p,i,mode,media,change,patch,side,upload,onBusy}){
   </section>;
 }
 
-export function MatchingEditor({q,media,mediaList,change,patch,crop,remove,upload,onBusy}){
+export function MatchingEditor({q,media,mediaList,change,patch,crop,upload,onBusy}){
   const [trial,setTrial]=useState({});
   const mode=q.matchMode||'mixed';
   const projected=projectMatch(q,media);
@@ -106,7 +106,6 @@ export function MatchingEditor({q,media,mediaList,change,patch,crop,remove,uploa
     {q.pairs.map((p,i)=><DraggablePairRow key={p.id} q={q} p={p} i={i} mode={mode} media={media} change={change} patch={patch} side={side} upload={upload} onBusy={onBusy}/>)}
     <div className="flex flex-wrap items-center gap-2 pt-1">
       <button type="button" onClick={()=>patch({pairs:[...q.pairs,newPair()]})}>+ Thêm cặp nối</button>
-      <button type="button" className="text-red-600" onClick={remove}>Xóa nhóm nối</button>
     </div>
     <details key={q.pairs.length}><summary className="cursor-pointer">Thử ghép · {q.pairs.length} cặp</summary>
       <MatchingBoard key={JSON.stringify([q.pairs.map(p=>p.id),q.shuffleLeft,q.shuffleRight])} matching={projected.matching} feedback={solution(projected)} value={Object.fromEntries(Object.entries(trial).filter(([l,r])=>q.pairs.some(p=>p.left.id===l)&&q.pairs.some(p=>p.right.id===r)))} onChange={setTrial}/>

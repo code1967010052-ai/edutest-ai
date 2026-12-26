@@ -17,7 +17,7 @@ export function groupTask(task){
     const both=!!(old.rightMediaId||option?.text);
     const text=old.leftText||q.prompt||'';
     return {id:q.id,points:q.points??.25,
-      left:{id:'L-'+q.id,text:/^(?:Mục(?: nối)?|Cặp nối) \d+$/i.test(text)?String(i+1):text,mediaId:both?image:''},
+      left:{id:'L-'+q.id,text:/^(?:Mục(?: nối)?|Cặp nối) \d+$/i.test(text)?String(i+1):text,mediaId:old.numberedPicture?'':both?image:''},
       right:{id:'R-'+q.id,text:option?.text||'',mediaId:old.rightMediaId||(both?'':image)},
       ...(q.audioUrl&&q.audioUrl!==groupSound?.audioUrl?{pairAudio:{id:q.id,audioUrl:q.audioUrl,audioName:q.audioName,maxPlays:q.maxPlays,allowSeek:q.allowSeek}}:{}),
       ...(q.pair?{source:q}:{})};
@@ -25,7 +25,9 @@ export function groupTask(task){
   rows.forEach((q,i)=>{
     const key=String(q.answer??'').trim().toUpperCase();
     const j=options.findIndex(o=>key&&String(o.label).toUpperCase()===key);
-    if(pairs[j])links[pairs[i].left.id]=pairs[j].right.id;
+    if (q.pair?.numberedPicture) {
+      if (pairs[j]) links[pairs[j].left.id] = pairs[i].right.id;
+    } else if (pairs[j]) links[pairs[i].left.id] = pairs[j].right.id;
   });
   if(existing)return {...task,questions:task.questions.filter(q=>!rows.includes(q)).map(q=>q===existing?
     {...q,pairs:[...q.pairs,...pairs],links:{...q.links,...links}}:q)};

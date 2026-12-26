@@ -61,6 +61,15 @@ export default async function materials(req,res) {
       }));
       return res.status(200).json(await result.json());
     }
+    if(action==='trash'){
+      const meta=await store.getMetadata({remoteId});
+      if(!matchesScope(meta)) throw problem(403,'Bạn chỉ có thể xóa tệp trong kho của mình.');
+      await withDriveToken(token=>googleApi(driveFiles+'/'+encodeURIComponent(meta.remoteId)+'?fields=id,trashed',token,{
+        method:'PATCH',headers:{'content-type':'application/json'},
+        body:JSON.stringify({trashed:true})
+      }));
+      return res.status(200).json({ok:true});
+    }
     if(action==='move'){
       const meta=await store.getMetadata({remoteId});
       if(!matchesScope(meta)) throw problem(403,'Không có quyền sửa tệp.');

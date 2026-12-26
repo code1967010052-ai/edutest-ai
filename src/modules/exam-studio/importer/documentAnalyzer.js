@@ -113,7 +113,10 @@ export function classifyPrimaryTaskType(titleAndInstruction, sectionSkill = 'gen
     return { taskType: 'listen_and_match', questionType: 'matching_pair', isListening: true };
   }
   if (isListening && /\bnumber\b|đánh\s*số/i.test(txt)) {
-    return { taskType: 'listen_and_number', questionType: 'listen_and_number', isListening: true };
+    return { taskType: 'listen_and_match', questionType: 'matching_pair', isListening: true };
+  }
+  if (isListening && /\btick\b[^.\n]{0,40}\bcross\b/i.test(txt)) {
+    return { taskType:'listen_tick_cross', questionType:'listen_tick_cross', isListening:true };
   }
   if (/[✓✔].*[✗✘×]|\btrue\s*(?:\(t\))?\s*(?:or|\/)\s*false\b|\bt\s*(?:or|\/)\s*f\b|\byes\s*(?:or|\/)\s*no\b|\btick\s*(?:✓|v)?\s*or\s*cross\b|đúng\s*(?:hay|\/)\s*sai/i.test(txt)) {
     return { taskType: 'true_false', questionType: 'true_false', isListening };
@@ -362,6 +365,32 @@ function extractOptionsFromRowCells(rowCells, qType, startCellIdx = 0) {
   return null;
 }
 
+// A Word picture grid has one picture per cell and labels in the row below.
+function listeningPictureRows(lines, taskType, instruction) {
+  const number = taskType === 'listen_and_match' && /\bnumber\b|đánh\s*số/i.test(instruction);
+  if (!number && taskType !== 'listen_tick_cross') return null;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const imageRow = lines[i];
+    const labelRow = lines[i + 1];
+    const images = imageRow.rowCells;
+    const labels = labelRow.rowCells;
+    if (!imageRow.tableId || imageRow.tableId !== labelRow.tableId || !images || !labels ||
+        images.length < 2 || labels.length !== images.length ||
+        images.some(cell => cell.mediaIds?.length !== 1 || cell.text?.trim()) ||
+        labels.some(cell => cell.mediaIds?.length)) continue;
+    const tokens = labels.map(cell => cell.text.trim());
+    if (!/^0(?:[.)]|\s|$)/.test(tokens[0])) continue;
+    const validLabels = tokens.slice(1).every((token, index) => number
+      ? new RegExp('^' + String.fromCharCode(65 + index) + '(?:[.\\)\\[\\s]|$)', 'i').test(token)
+      : new RegExp('^' + (index + 1) + '(?:[.\\)\\[\\s]|$)').test(token));
+    if (!validLabels) continue;
+    const mark = /[✓✔√]/.test(tokens[0]) ? '0' : /[✗✘×Xx]/.test(tokens[0]) ? '1' : '';
+    if (!number && !mark) continue;
+    return {number, images: images.map(cell => cell.mediaIds[0]), mark, pageNumber: imageRow.pageNumber};
+  }
+  return null;
+}
+
 // Trích xuất các câu hỏi / cặp nối con bên trong 1 Task đã khoanh vùng
 function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoints) {
   const lines = rawTask.lines || [];
@@ -416,6 +445,35 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
       reviewReason: (overrides.type || defaultQType) === 'needs_review' ? 'Chưa xác định chắc chắn dạng câu hỏi' : '',
     };
   };
+
+  const pictureGrid = listeningPictureRows(lines, taskType, rawTask.instruction);
+  if (pictureGrid) {
+    const [exampleImage, ...images] = pictureGrid.images;
+    if (pictureGrid.number) {
+      exampleObj = {id: taskId + '-example', text: '0', points: 0, mediaIds: [exampleImage], matchNumber: true};
+      const rightOptions = images.map((_, i) => ({label: String(i + 1)}));
+      for (const [i, image] of images.entries()) {
+        questions.push(makeQuestion(String.fromCharCode(65 + i), {
+          type: 'matching_pair',
+          mediaIds: [image],
+          pageNumber: pictureGrid.pageNumber,
+          pair: {leftText: String(i + 1), rightMediaId: image, rightOptions, numberedPicture: true},
+        }));
+      }
+    } else {
+      const type = 'listen_tick_cross';
+      const example = makeQuestion('0', {type, mediaIds: [exampleImage], pageNumber: pictureGrid.pageNumber});
+      questions.push({...example, isExample: true, points: 0, answer: pictureGrid.mark, answerStatus: 'matched'});
+      for (const [i, image] of images.entries())
+        questions.push(makeQuestion(i + 1, {type, mediaIds: [image], pageNumber: pictureGrid.pageNumber}));
+    }
+    return {
+      id: taskId, title: rawTask.title, instruction: rawTask.instruction,
+      taskType, isListening: true, missingAudio: true, audioUrl: '', audioName: '',
+      passage: '', example: exampleObj, mediaIds: pictureGrid.images,
+      pageNumber: rawTask.startPage || 1, questions,
+    };
+  }
 
   // --- ĐẶC THÙ 1: Dạng Nối cặp (Listen and match / Read and match) ---
   if (taskType === 'listen_and_match' || taskType === 'read_and_match') {
@@ -890,7 +948,12 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
   }
 
   // Nếu Task là Listen & Tick / Listen & Choose (chọn hình) mà chỉ có hình ảnh không có số dòng text
-  if (questions.length === 0 && (taskType === 'listen_and_tick' || taskType === 'listen_and_number' || taskType === 'writing_paragraph' || taskType === 'speaking')) {
+  if (taskType === 'listen_tick_cross' && questions.length === 0 && taskMedia.length) {
+    taskMedia.forEach((media,index)=>questions.push(makeQuestion(index+1,{
+      type:'listen_tick_cross',mediaIds:[media.id],pageNumber:media.pageNumber || rawTask.startPage || 1,
+    })));
+  }
+  if (questions.length === 0 && (taskType === 'listen_and_tick' || taskType === 'writing_paragraph' || taskType === 'speaking')) {
     if (taskType === 'writing_paragraph' || taskType === 'speaking') {
       questions.push(
         makeQuestion(1, {
@@ -913,7 +976,7 @@ function buildQuestionsForTask(rawTask, secIdx, taskIdx, taskMedia, defaultPoint
         r.items.sort((a, b) => (a.bbox?.x ?? 0) - (b.bbox?.x ?? 0));
         questions.push(
           makeQuestion(idx + 1, {
-            type: taskType === 'listen_and_number' ? 'listen_and_number' : 'image_choice',
+            type: 'image_choice',
             prompt: `Câu ${idx + 1} (${PRIMARY_TASK_TYPES[taskType]?.shortLabel || taskType})`,
             options:
               taskType === 'listen_and_tick'
@@ -1363,7 +1426,7 @@ Dựa trên CẢ hình ảnh từng trang PDF VÀ văn bản có tọa độ dư
         {
           "title": "Task 1",
           "instruction": string,
-          "taskType": "listen_and_match"|"listen_and_choose"|"listen_and_tick"|"listen_and_circle"|"listen_and_number"|"listen_and_complete"|"listen_and_answer"|"read_and_match"|"read_and_tick"|"true_false"|"look_and_write"|"unscramble_letters"|"reading_passage"|"writing_paragraph"|"speaking"|"needs_review",
+          "taskType": "listen_and_match"|"listen_and_choose"|"listen_and_tick"|"listen_and_circle"|"listen_and_complete"|"listen_and_answer"|"read_and_match"|"read_and_tick"|"true_false"|"look_and_write"|"unscramble_letters"|"reading_passage"|"writing_paragraph"|"speaking"|"needs_review",
           "isListening": boolean,
           "passage": string,
           "example": { "text": string } | null,
@@ -1371,7 +1434,7 @@ Dựa trên CẢ hình ảnh từng trang PDF VÀ văn bản có tọa độ dư
           "questions": [
             {
               "questionRef": string,
-              "type": "matching_pair"|"image_choice"|"true_false"|"single_choice"|"listen_and_number"|"fill_in_blanks"|"look_and_write"|"unscramble_letters"|"short_answer"|"writing_paragraph"|"speaking"|"needs_review",
+              "type": "matching_pair"|"image_choice"|"true_false"|"single_choice"|"fill_in_blanks"|"look_and_write"|"unscramble_letters"|"short_answer"|"writing_paragraph"|"speaking"|"needs_review",
               "prompt": string,
               "options": [{ "label": "A", "text": string, "mediaId": string }],
               "pair": { "leftText": string, "rightOptions": [{ "label": "A", "text": string }] } | null,

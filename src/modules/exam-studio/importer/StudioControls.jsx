@@ -22,18 +22,18 @@ export function StudioActions({busy,save,preview,publish,leave}) {
     <button type="button" disabled={busy} onClick={leave}>← Quay lại</button>
     <button type="button" disabled={busy} onClick={save}>Lưu bản nháp</button>
     <button type="button" disabled={busy} onClick={preview}>Xác nhận &amp; Xem trước</button>
-    <button type="button" disabled={busy} onClick={publish}>Lưu vào kho đề</button>
+    <button type="button" disabled={busy} onClick={publish}>Lưu và Xuất bản</button>
   </div>;
 }
 
-export function ExitDialog({stay,save,discard}) {
+export function ExitDialog({stay,save,discard,busy,error}) {
   return <div className="fixed inset-0 z-[130] bg-slate-950/50 grid place-items-center p-4">
-    <div role="dialog" aria-modal="true" aria-label="Rời Exam Studio" className="rounded-xl p-5 bg-white shadow-xl space-y-4">
-      <h2 className="font-bold">Lưu thay đổi trước khi rời Exam Studio?</h2>
+    <div role="dialog" aria-modal="true" aria-labelledby="studio-exit-title" onKeyDown={e => { if (e.key === "Escape" && !busy) stay(); }} className="rounded-xl p-5 bg-white shadow-xl space-y-4">
+      <h2 id="studio-exit-title" className="font-bold">Đề chưa thiết kế xong. Bạn có muốn lưu không?</h2>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <div className="studio-actions flex flex-wrap gap-2 text-sm">
-        <button type="button" onClick={discard}>Rời trang không lưu</button>
-        <button type="button" onClick={stay}>Tiếp tục chỉnh sửa</button>
-        <button type="button" onClick={save}>Lưu và rời trang</button>
+        <button type="button" autoFocus disabled={busy} onClick={save}>Có, lưu bản nháp</button>
+        <button type="button" disabled={busy} onClick={discard}>Không, thoát</button>
       </div>
     </div>
   </div>;
@@ -142,7 +142,7 @@ export function QuestionSupplementary({ q, patch }) {
     <details className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
       <summary className="cursor-pointer font-semibold text-slate-700 select-none flex items-center justify-between gap-2">
         <span>
-          Lời giải và nội dung bổ sung
+          Lời giải
           {hasExtra && <span className="ml-1.5 inline-block w-2 h-2 rounded-full bg-blue-500 align-middle" title="Đã có nội dung bổ sung" />}
         </span>
       </summary>
