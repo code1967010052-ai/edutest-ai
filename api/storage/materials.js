@@ -61,6 +61,20 @@ export default async function materials(req,res) {
       }));
       return res.status(200).json(await result.json());
     }
+    if(action==='trashFolder') {
+      if(typeof remoteId!=='string' || !remoteId) throw problem(400,'Thiếu mã thư mục.');
+      await checkFolder(remoteId);
+      const q=['trashed=false', "appProperties has { key='materialFolder' and value='"+remoteId+"' }",
+        ...Object.entries(scope).map(([key,value])=>"appProperties has { key='"+key+"' and value='"+value+"' }")].join(' and ');
+      const params=new URLSearchParams({q,fields:'files(id),nextPageToken',pageSize:'1'});
+      const result=await withDriveToken(token=>googleApi(driveFiles+'?'+params,token));
+      const contents=await result.json();
+      if(contents.files?.length || contents.nextPageToken) throw problem(409,'Hãy chuyển các tệp ra ngoài trước khi xóa thư mục.');
+      await withDriveToken(token=>googleApi(driveFiles+'/'+encodeURIComponent(remoteId),token,{
+        method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({trashed:true})
+      }));
+      return res.status(200).json({ok:true});
+    }
     if(action==='trash'){
       const meta=await store.getMetadata({remoteId});
       if(!matchesScope(meta)) throw problem(403,'Bạn chỉ có thể xóa tệp trong kho của mình.');
