@@ -239,7 +239,7 @@ export default function Materials({account,onUse,embedded=false}) {
       return [removed.length ? 'Đã chuyển '+removed.length+' mục vào Thùng rác.' : '', ...errors].filter(Boolean).join(' ');
     });
   }
-  async function download(file,action){
+  async function download(file,action,withImages){
     setMoving(true);
     const parts=[];
     for(let offset=0;offset<Number(file.size);){
@@ -256,7 +256,7 @@ export default function Materials({account,onUse,embedded=false}) {
     const blob=new Blob(parts,{type:file.mimeType || 'application/octet-stream'});
     const verified=await verifyFile(blob,file.sha256Checksum);
     if(action==='use') {
-      await onUse(new File([blob],file.name,{type:blob.type}));
+      await onUse(new File([blob],file.name,{type:blob.type}), withImages);
       return 'Đã chuyển học liệu sang trình soạn đề.';
     }
     if(action==='preview') {
@@ -365,8 +365,16 @@ export default function Materials({account,onUse,embedded=false}) {
             {!isFolder && <details className="px-2 text-xs">
               <summary className="cursor-pointer text-slate-600">Tùy chọn</summary>
               <div className="mt-2 flex flex-col items-start gap-2">
-                <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'preview'))}>Xem trong EduTestAI</button>
-                {onUse && type!=='Âm thanh' && <button type="button" disabled={busy} className="font-semibold text-indigo-700" onClick={()=>run(()=>download(item,'use'))}>Dùng khi soạn đề</button>}
+                {onUse && (type==='Word' || type==='PDF') && <details>
+                  <summary className="cursor-pointer font-semibold text-indigo-700">Chỉnh sửa bài thi</summary>
+                  <div className="mt-2 flex flex-col items-start gap-2 pl-3">
+                    <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'use',true))}>Đề có hình ảnh</button>
+                    <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'use',false))}>Đề không có hình ảnh</button>
+                  </div>
+                </details>}
+                {type==='Âm thanh' && <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'preview'))}>Nghe</button>}
+                {type==='Ảnh' && <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'preview'))}>Xem ảnh</button>}
+                {onUse && !embedded && type==='Ảnh' && <button type="button" disabled={busy} onClick={()=>run(()=>download(item,'use'))}>Thêm ảnh vào đề</button>}
                 <button type="button" disabled={busy} onClick={()=>run(()=>download(item))}>Tải về</button>
               </div>
             </details>}
@@ -383,7 +391,7 @@ export default function Materials({account,onUse,embedded=false}) {
         style={{left:drag.x+14,top:drag.y+14}}>
         <FileText aria-hidden="true" size={20} className="shrink-0"/><span className="truncate">{drag.item.name}</span>
       </div>}
-      <p className="border-t border-slate-200 pt-3 text-sm text-slate-600">Học liệu lưu tệp nguồn để dùng lại khi soạn đề, như Word, PDF, ảnh và MP3. Đề đã xuất bản để giao cho học sinh nằm trong Kho đề. Nếu Google yêu cầu quyền truy cập, chọn <strong>Tùy chọn → Xem trong EduTestAI</strong>.</p>
+      <p className="border-t border-slate-200 pt-3 text-sm text-slate-600">Học liệu lưu tệp nguồn riêng của tài khoản để dùng lại khi soạn đề. Giáo viên có thể dùng lại các đề đã xuất bản được chia sẻ trong Kho đề chung.</p>
     </div>}
   </section>;
 }
