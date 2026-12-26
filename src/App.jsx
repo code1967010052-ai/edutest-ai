@@ -2,6 +2,8 @@ import ListeningPictureBoard from './ListeningPictureBoard';
 import {LISTENING_PICTURE_TEMPLATES, createListeningPictureQuestions} from './listeningPictureTemplates';
 import {snapshotRows} from './snapshotRows';
 import Materials from './components/Materials';
+import AnswerSheetDialog from './modules/exam-studio/AnswerSheetDialog.jsx';
+import AnswerSheetGrading from './modules/exam-studio/AnswerSheetGrading.jsx';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   LayoutDashboard, Home, GraduationCap, Database, Users, BookOpen, Send,
@@ -2108,6 +2110,8 @@ export default function App() {
   const [inspectingStudentId, setInspectingStudentId] = useState(''); // Đang xem hồ sơ chi tiết của HS nào
   const [selectedAttemptIdx, setSelectedAttemptIdx] = useState(0); // Đang xem lần thi thứ mấy của HS đó
 
+  const [answerSheetExamId, setAnswerSheetExamId] = useState('');
+  const [gradingSheetExamId, setGradingSheetExamId] = useState('');
   // State Kho đề & Cây thư mục
   const [selectedFolderId, setSelectedFolderId] = useState(DEFAULT_FOLDER_ID);
   const [newFolderName, setNewFolderName] = useState('');
@@ -8089,6 +8093,12 @@ useEffect(() => {
           {/* MÀN HÌNH CHI TIẾT 1 ĐỀ TRONG KHO */}
           {activeTab === 'exams' && inspectedExam && (
             <div className="space-y-4">
+              {answerSheetExamId === inspectedExam.id && (
+                <AnswerSheetDialog exam={inspectedExam} onClose={() => setAnswerSheetExamId('')} />
+              )}
+              {gradingSheetExamId === inspectedExam.id && (
+                <AnswerSheetGrading exam={inspectedExam} onClose={() => setGradingSheetExamId('')} />
+              )}
               <button
                 type="button"
                 onClick={() => setInspectingExamId('')}
@@ -8113,6 +8123,21 @@ useEffect(() => {
 
                   <div className="space-y-1.5">
                     <div className="text-xs font-bold uppercase text-slate-400 px-2">Menu thao tác</div>
+                    {inspectedExam.questions?.some(q => !q.isExample) && (
+                      <button
+                        type="button"
+                        onClick={() => setAnswerSheetExamId(inspectedExam.id)}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-blue-50 text-blue-800 font-semibold text-sm rounded-xl transition"
+                      >
+                        <FileText className="w-4 h-4" /> Tạo phiếu trả lời
+                      </button>
+                    )}
+                    {inspectedExam.questions?.some(q => !q.isExample && ['mcq', 'true_false'].includes(q.type)) && (
+                      <button type="button" onClick={() => setGradingSheetExamId(inspectedExam.id)}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-emerald-50 text-emerald-800 font-semibold text-sm rounded-xl transition">
+                        <Camera className="w-4 h-4" /> Chấm bài
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => startTakingExam(inspectedExam, true)}
