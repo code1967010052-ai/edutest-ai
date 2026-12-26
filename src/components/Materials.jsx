@@ -13,6 +13,7 @@ async function verifyFile(blob,checksum) {
 export default function Materials({account,onUse,embedded=false}) {
   const [open,show]=useState(embedded), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
+  const [pendingUpload,setPendingUpload]=useState(null), uploadInput=useRef(null);
   const [search,setSearch]=useState(''), [kind,setKind]=useState(''), [order,setOrder]=useState('new');
   const [paused,setPaused]=useState(false), pause=useRef(false);
   const [moving,setMoving]=useState(false);
@@ -67,6 +68,20 @@ export default function Materials({account,onUse,embedded=false}) {
       cursor=result.nextPageToken;
     } while(cursor);
     setFiles(items);
+  }
+  function chooseUpload(selection) {
+    if (!selection.length) return;
+    if (selection.length !== 1) {
+      status('Vui lòng chọn một tệp mỗi lần.');
+      return;
+    }
+    const file=selection[0];
+    if (!/\.(pdf|docx|png|jpe?g|mp3)$/i.test(file.name)) {
+      status('Chỉ hỗ trợ PDF, DOCX, PNG, JPG và MP3.');
+      return;
+    }
+    setPendingUpload(file);
+    status('');
   }
   async function upload(file) {
     if(!file.size || file.size>50*1024*1024) throw Error('Chọn tệp có nội dung và không vượt quá 50 MiB.');
@@ -140,8 +155,21 @@ export default function Materials({account,onUse,embedded=false}) {
       onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>}
     {open && <div className="mt-3 space-y-3">
       <p>Kho cá nhân trên Drive của hệ thống · PDF, DOCX, PNG, JPG, MP3 · Tối đa 50 MiB/tệp</p>
-      <input type="file" aria-label="Tải học liệu lên" disabled={busy} accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
-        onChange={e=>{const file=e.target.files[0];e.target.value='';if(file)run(()=>upload(file));}}/>
+      <div className="space-y-2 rounded-lg border-2 border-dashed border-indigo-200 p-4 text-center"
+        onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect=busy?'none':'copy';}}
+        onDrop={event=>{event.preventDefault();if(!busy)chooseUpload(event.dataTransfer.files);}}>
+        <p>Kéo thả tệp đề hoặc học liệu vào đây</p>
+        <input ref={uploadInput} type="file" hidden accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
+          onChange={event=>{chooseUpload(event.target.files);event.target.value='';}}/>
+        <button type="button" disabled={busy} className="font-medium text-indigo-700 underline"
+          onClick={()=>uploadInput.current.click()}>Chọn tệp từ máy</button>
+        {pendingUpload && <div className="flex flex-wrap items-center justify-center gap-3">
+          <span className="break-all">{pendingUpload.name}</span>
+          <button type="button" disabled={busy} className="rounded-lg bg-indigo-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
+            onClick={()=>run(async()=>{const result=await upload(pendingUpload);setPendingUpload(null);return result;})}>Lưu</button>
+          <button type="button" disabled={busy} onClick={()=>setPendingUpload(null)}>Bỏ chọn</button>
+        </div>}
+      </div>
       <button type="button" disabled={busy} onClick={()=>run(()=>list())}>Làm mới</button>
       {moving && <button type="button" className="ml-3 rounded-lg bg-indigo-50 px-3 py-2 text-indigo-800" onClick={()=>{
         pause.current=!pause.current;setPaused(pause.current);
