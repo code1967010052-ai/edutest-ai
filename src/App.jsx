@@ -1,4 +1,5 @@
 import ExamResults from './components/ExamResults.jsx';
+import {changes, gradeUpdate, refreshKeys} from './regrade.js';
 import StudentDesk,{BrowserGuide} from './components/StudentDesk.jsx';
 import {beginGuest,fullName,guestKey,stored,hasProgress} from './studentAccess.js';
 import ListeningPictureBoard from './ListeningPictureBoard';
@@ -2137,6 +2138,8 @@ export default function App() {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [examSearchQuery, setExamSearchQuery] = useState('');
   const [inspectingExamId, setInspectingExamId] = useState('');
+  const [keyHistory,setKeyHistory]=useState(null);
+  const [correcting,setCorrecting]=useState(false);
   const [examSelectMode, setExamSelectMode] = useState(false);
   const [selectedExamIds, setSelectedExamIds] = useState([]);
   const [bulkExamFolderId, setBulkExamFolderId] = useState(DEFAULT_FOLDER_ID);
@@ -4755,6 +4758,56 @@ export default function App() {
       setActiveTab('publishing');
     }catch(e){alert('Không mở được thiết lập. '+e.message)}
   };
+  const historyCollection=id=>collection(examRef(id),'answerHistory');
+  // Reading this marker makes a concurrent submission retry the regrade transaction.
+  const submissionMarker=id=>doc(examRef(id),'grading','lastSubmission');
+  async function openKeyHistory(exam){
+    try{
+      const snap=await getDocs(historyCollection(exam.id));
+      setKeyHistory({id:exam.id,rows:snap.docs.map(row=>({...row.data(),id:row.id}))
+        .sort((a,b)=>b.changedAt.localeCompare(a.changedAt))});
+    }catch{window.alert('Chưa tải được lịch sử đáp án. Hãy kiểm tra kết nối và quyền truy cập.')}
+  }
+
+  async function correctAnswers(previous,next,changed,restore=false){
+    if(correcting)return false;
+    const id=previous.id;
+    const count=submissions.filter(s=>s.examId===id).length;
+    if(!window.confirm(`${restore?'Khôi phục':'Cập nhật'} đáp án câu ${changed.join(', ')}?\n${previous.title}\nChấm lại ${count} bài đã nộp và giữ điểm chấm tay. Các thiết lập giao bài đang dùng được giữ nguyên.`))return false;
+    setCorrecting(true);
+    try{
+      const revision=crypto.randomUUID();
+      const changedAt=new Date().toISOString();
+      const historyRef=doc(historyCollection(id),revision);
+      const results=query(SUBMISSIONS_COL(),where('examId','==',id));
+      await runTransaction(db,async tx=>{
+        const live=(await tx.get(examRef(id))).data();
+        if(!live||live.workspaceId!==selectedWorkspaceId||
+          (live.ownerId&&live.ownerId!==currentUser.id&&currentUser.role!=='admin')||
+          live.answerRevision!==previous.answerRevision||changes(live.questions,previous.questions)?.length!==0)
+          throw Error('Đề đã thay đổi. Hãy mở lại trước khi sửa đáp án.');
+        await tx.get(submissionMarker(id));
+        const snapshot=await getDocs(results);
+        if(snapshot.size>490)throw Error('Đợt này có hơn 490 bài. Chưa thể chấm lại trong một lần lưu.');
+        const rows=await Promise.all(snapshot.docs.map(row=>tx.get(row.ref)));
+        const version={questions:live.questions,studioV2:live.studioV2||null,changed,changedAt,teacher:currentUser.name};
+        tx.set(historyRef,version);
+        const patch={questions:next.questions,answerRevision:revision,updatedAt:changedAt};
+        if(next.studioV2)patch.studioV2=next.studioV2;
+        if(!restore&&live.hasWorkingCopy){
+          tx.delete(workingRef(id));
+          patch.hasWorkingCopy=false;
+        }
+        tx.update(examRef(id),patch);
+        for(const row of rows){
+          if(row.exists())tx.update(row.ref,gradeUpdate(next.questions,row.data(),evaluateSubmission,revision));
+        }
+      });
+      setKeyHistory(null);
+      return true;
+    }finally{setCorrecting(false)}
+  }
+
   const saveSetup=async publish=>{
     const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,...data}=setup;
     if(data.workspaceId!==selectedWorkspaceId||!exams.some(x=>x.id===id))
@@ -4784,8 +4837,20 @@ export default function App() {
     }
     const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
     const previous=exams.find(x=>x.id===id);
-    if(submissions.some(x=>x.examId===id)&&JSON.stringify(previous?.questions)!==JSON.stringify(next.questions))
-      throw Error('Đề đã có bài nộp. Hãy giữ nội dung cũ khi cập nhật thiết lập để bảo toàn kết quả.');
+    const changed=changes(previous.questions,next.questions);
+    if(previous.answerRevision!==data.answerRevision)
+      throw Error('Đáp án đã thay đổi. Hãy mở lại bản đang thi trước khi lưu.');
+    if(changed===null && submissions.some(x=>x.examId===id))
+      throw Error('Đề đã có bài nộp. Chỉ có thể sửa đáp án. Hãy tạo bản sao để thay đổi câu hỏi hoặc điểm.');
+    if(changed?.length && assignments.some(a=>a.examId===id)){
+      if(await correctAnswers(previous,next,changed)){
+        setSetup(null);
+        setEditingExamId('');
+        setInspectingExamId(id);
+        setActiveTab('exams');
+      }
+      return;
+    }
     const batch=writeBatch(db);
     next.status='published';
     next.hasWorkingCopy=Boolean(previous?.hasWorkingCopy&&liveOnly);
@@ -5217,17 +5282,25 @@ export default function App() {
     if(window.navigator?.onLine===false){submitting.current=false;setNetworkUp(false);return}
     setSending(true);
     try{
-      if(!takingAssignment.v3&&takingAssignment.targetType!=='public')await addDoc(SUBMISSIONS_COL(),submission);
-      else await runTransaction(db,async tx=>{
+      await runTransaction(db,async tx=>{
         const ref=doc(SUBMISSIONS_COL(),[takingAssignment.id,currentUser.id,takingAssignment.attempt].join('_'));
         const existing=await tx.get(ref);
-        if(existing.exists()&&existing.data().receiptCode===submission.receiptCode&&existing.data().submittedAt===submission.submittedAt)return;
+        if(existing.exists()&&existing.data().receiptCode===submission.receiptCode&&existing.data().submittedAt===submission.submittedAt)
+          return (await tx.get(examRef(takingAssignment.examId))).data();
         const active=(await tx.get(doc(ASSIGNMENTS_COL(),takingAssignment.id))).data();
         const student=currentUser.guest?currentUser:(await tx.get(doc(STUDENTS_COL(),currentUser.id))).data();
         if(!active||!student||!eligible({...active,id:takingAssignment.id},{...student,id:currentUser.id})||
           active.maxAttempts>0&&takingAssignment.attempt>active.maxAttempts||
           existing.exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
-        tx.set(ref,{...submission,attempt:takingAssignment.attempt});
+        const latest=(await tx.get(examRef(takingAssignment.examId))).data();
+        const updated=latest?.answerRevision
+          ? gradeUpdate(latest.questions,submission,evaluateSubmission,latest.answerRevision) : {};
+        tx.set(ref,{...submission,...updated,attempt:takingAssignment.attempt});
+        tx.set(submissionMarker(takingAssignment.examId),{receipt:submission.receiptCode});
+        return latest;
+      }).then(latest=>{
+        if(latest?.answerRevision)setTakingAssignment(prev=>prev&&({...prev,exam:{...prev.exam,
+          questions:refreshKeys(prev.exam.questions,latest.questions)}}));
       });
     }catch(e){
       setSendError('Chưa nhận được xác nhận. Hãy thử nộp lại.');
@@ -5279,17 +5352,20 @@ export default function App() {
       }
     }
     const extraScore = essayQuestions.reduce((sum, q) => sum + Number(manualEssayScores[q.id] ?? 0), 0);
-    const totalFinal = Number((Number(targetSub.autoScore || 0) + extraScore).toFixed(2));
     setGradingError('');
     setGradingSaving(true);
     try {
-      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', targetSub.id), {
-        essayScores: Object.fromEntries(essayQuestions.map(q => [q.id, Number(manualEssayScores[q.id] ?? 0)])),
-        essayScore: Number(extraScore.toFixed(2)),
-        finalScore: totalFinal,
-        teacherComment: teacherComment.trim(),
-        status: 'graded',
-        gradedAt: new Date().toISOString()
+      await runTransaction(db,async tx=>{
+        const ref=doc(SUBMISSIONS_COL(),targetSub.id);
+        const latest=(await tx.get(ref)).data();
+        tx.update(ref,{
+          essayScores: Object.fromEntries(essayQuestions.map(q => [q.id, Number(manualEssayScores[q.id] ?? 0)])),
+          essayScore: Number(extraScore.toFixed(2)),
+          finalScore: Number((Number(latest.autoScore || 0) + extraScore).toFixed(2)),
+          teacherComment: teacherComment.trim(),
+          status: 'graded',
+          gradedAt: new Date().toISOString()
+        });
       });
       setGradingSubmission(null);
     } catch (error) {
@@ -5417,6 +5493,7 @@ export default function App() {
       }
       const student = snapshot ? { ...snapshot.data(), id: studentId } : null;
       tx.set(ref, paperSubmission(exam, { ...assignment, id: assignmentId }, student, input, currentUser.id));
+      tx.set(submissionMarker(exam.id),{receipt:docId});
     });
   }
 
@@ -8295,6 +8372,21 @@ useEffect(() => {
                 <ArrowLeft className="w-4 h-4" /> Quay lại Kho đề
               </button>
 
+              {canManageInspectedExam && keyHistory?.id===inspectedExam.id &&
+                <div className="rounded-xl border bg-white p-4 space-y-3">
+                  <button className="float-right text-blue-700" onClick={()=>setKeyHistory(null)}>Đóng</button>
+                  <h3 className="font-bold">Lịch sử đáp án</h3>
+                  {!keyHistory.rows.length&&<p>Đề chưa có lần sửa đáp án nào.</p>}
+                  {keyHistory.rows.map(row=><div key={row.id} className="flex flex-wrap justify-between gap-2 text-sm">
+                    <span>{new Date(row.changedAt).toLocaleString('vi-VN')} · {row.teacher} · Câu {row.changed.join(', ')}</span>
+                    <button className="font-bold text-blue-700" disabled={correcting} onClick={async()=>{
+                      const changed=changes(inspectedExam.questions,row.questions);
+                      if(!changed)return window.alert('Nội dung đề đã thay đổi.');
+                      if(!changed.length)return window.alert('Đáp án hiện tại trùng với phiên bản này.');
+                      try{await correctAnswers(inspectedExam,row,changed,true)}catch(e){window.alert(e.message)}
+                    }}>Khôi phục bản trước lần sửa này</button>
+                  </div>)}
+                </div>}
               <ExamResults key={inspectedExam.id} exam={inspectedExam} manage={canManageInspectedExam}
                 classes={wsClasses} submissions={wsSubmissions} assignments={wsAssignments}
                 onDelete={()=>handleDeleteExam(inspectedExam.id)}
@@ -8333,6 +8425,7 @@ useEffect(() => {
                         >
                           <Edit3 className="w-4 h-4 text-blue-600" /> Chỉnh sửa câu hỏi & đáp án
                         </button>
+                        {inspectedExam.answerRevision&&<button className="text-sm font-bold text-blue-700 px-3 py-2" onClick={()=>openKeyHistory(inspectedExam)}>Lịch sử đáp án</button>}
                         {(!inspectedExam.status || inspectedExam.status === 'published' || inspectedExam.isShared) && <button
                           type="button"
                           onClick={() => handleToggleShareExam(inspectedExam)}

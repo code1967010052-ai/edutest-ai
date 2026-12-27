@@ -33,8 +33,8 @@ const firestore={collection:ref,doc:ref,where:(k,op,v)=>({k,v}),query:(name,cond
     }
     return ()=>{};
   },
-  runTransaction:async(_,fn)=>fn({get:async id=>doc(id,id==='task'?task:id==='me'?student:null),
-    set:(id,data)=>{submitted.push(data);notify()}})
+  runTransaction:async(_,fn)=>fn({get:async id=>doc(id,id==='task'?task:id==='me'?student:id==='exam'?exam:null),
+    set:(id,data)=>{if(id!=='lastSubmission'){submitted.push(data);notify()}}})
 };
 const mocks={memory:{ensureAuth:async()=>({})},'firebase/firestore':firestore,'firebase/auth':{},mammoth:{}};
 new Function('module','require',out.outputFiles[0].text)(mod,key=>mocks[key]||req(key));
@@ -67,11 +67,15 @@ try{
   await click('Tiếp tục làm bài');
   assert.equal(JSON.parse(store.get(key)).deadline,first.deadline);
   assert(radio().props.checked);
+  exam.answerRevision='corrected';
+  exam.questions=[{...exam.questions[0],answer:'1'}];
   await click('Nộp bài');await click('Nộp ngay');
   assert.equal(submitted.length,1);
   assert.equal(submitted[0].studentName,'Lê Đức An');
   assert.equal(submitted[0].onlineGuest,true);
-  assert.equal(submitted[0].finalScore,10);
+  assert.equal(submitted[0].finalScore,0);
+  assert.equal(submitted[0].answerRevision,'corrected');
+  assert(text(tree.root).includes('Tổng điểm: 0 / 10'));
   assert(!store.has(key));
   assert(!store.has('edutest_session_user_v1'));
   await click('Quay lại thông tin đề');

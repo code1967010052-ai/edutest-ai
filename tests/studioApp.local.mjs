@@ -27,7 +27,7 @@ const firestore={
   query:(ref)=>ref,
   runTransaction:async (db,fn)=>{
     if(failSubmit)throw Error('offline');
-    await fn({get:async key=>({data:()=>key==='task'?assignment:user,exists:()=>false}),set:(key,data)=>submitted.push(data)});
+    await fn({get:async key=>({data:()=>key==='task'?assignment:user,exists:()=>false}),set:(key,data)=>{if(key!=='lastSubmission')submitted.push(data)}});
   },
   setDoc:async(id,data)=>{assert.equal(id,'exam');saved=structuredClone(data);notify({docs:[{id,data:()=>saved}]})},
   writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
