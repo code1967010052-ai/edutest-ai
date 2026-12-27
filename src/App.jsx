@@ -2292,6 +2292,8 @@ export default function App() {
   const [manualEssayScores, setManualEssayScores] = useState({});
   const [teacherComment, setTeacherComment] = useState('');
   const [gradingSaving, setGradingSaving] = useState(false);
+  const [deletingSubmission, setDeletingSubmission] = useState(false);
+  const deletingSubmissionRef = useRef(false);
   const [gradingError, setGradingError] = useState('');
 
   // State Quản lý tạo tài khoản Giáo viên & Quản trị viên từ bánh răng
@@ -3223,9 +3225,37 @@ export default function App() {
   };
 
   // Xóa riêng 1 lần làm bài cụ thể của học sinh (giữ nguyên các lần khác)
-  const handleDeleteSingleSubmission = async (subId) => {
-    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', subId));
-    setSelectedAttemptIdx(0);
+  const handleDeleteSingleSubmission = async (submission, fromGrading = false) => {
+    if (!staff || gradingSaving || deletingSubmissionRef.current) return;
+    const saved = wsSubmissions.find(row => row.id === submission.id);
+    if (!saved) return;
+
+    const attempts = wsSubmissions.filter(row =>
+      row.assignmentId === saved.assignmentId && row.studentId === saved.studentId && row.source !== 'paper'
+    ).sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt));
+    const attempt = saved.attempt || attempts.findIndex(row => row.id === saved.id) + 1;
+    const date = new Date(saved.submittedAt).toLocaleString('vi-VN');
+    const label = saved.source === 'paper' ? 'Phiếu chấm trên giấy' : `Lần thi ${attempt}`;
+    const confirmed = window.confirm(
+      `Xóa bài làm của ${saved.studentName}?\n${saved.examTitle} · ${label}\nNộp lúc ${date}\n\nBài làm và điểm của lượt này sẽ bị xóa vĩnh viễn.`
+    );
+    if (!confirmed) return;
+
+    deletingSubmissionRef.current = true;
+    setDeletingSubmission(true);
+    setGradingError('');
+    try {
+      await deleteDoc(doc(SUBMISSIONS_COL(), saved.id));
+      setSelectedAttemptIdx(0);
+      if (fromGrading) setGradingSubmission(null);
+    } catch {
+      const message = 'Chưa xóa được lượt thi. Hãy thử lại.';
+      if (fromGrading) setGradingError(message);
+      else window.alert(message);
+    } finally {
+      deletingSubmissionRef.current = false;
+      setDeletingSubmission(false);
+    }
   };
 
   const handleCreateFolder = async (e) => {
@@ -7588,7 +7618,8 @@ useEffect(() => {
                             {/* Xóa lần làm bài này (giữ lại các lần khác) */}
                             <button
                               type="button"
-                              onClick={() => handleDeleteSingleSubmission(activeSub.id)}
+                              disabled={deletingSubmission}
+                              onClick={() => handleDeleteSingleSubmission(activeSub)}
                               className="w-full py-2 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5"
                             >
                               <Trash2 className="w-3.5 h-3.5" /> Xóa riêng lần làm bài này
@@ -12464,7 +12495,7 @@ useEffect(() => {
           )}
           {/* V23 – Chi tiết bài làm từ bảng thống kê: kiểm tra bài nộp và chấm tay tự luận. */}
           {gradingSubmission && currentUser.role !== 'student' && (
-            <div className="fixed inset-0 z-[100] bg-slate-950/60 p-3 sm:p-6 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget && !gradingSaving) setGradingSubmission(null); }}>
+            <div className="fixed inset-0 z-[100] bg-slate-950/60 p-3 sm:p-6 flex items-center justify-center" onMouseDown={e => { if (e.target === e.currentTarget && !gradingSaving && !deletingSubmission) setGradingSubmission(null); }}>
               <div role="dialog" aria-modal="true" aria-label="Xem bài làm và chấm điểm" className="bg-white w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
                 <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-3">
                   <div className="space-y-1">
@@ -12472,7 +12503,7 @@ useEffect(() => {
                     <div className="text-sm text-slate-600">{gradingSubmission.studentName} · {gradingSubmission.studentCode} · {gradingSubmission.examTitle}</div>
                     <div className="text-xs text-blue-700">Điểm tự động: {gradingSubmission.autoScore ?? 0} · Trạng thái: {gradingSubmission.status === 'graded' ? 'Đã chấm' : 'Chờ giáo viên chấm'}</div>
                   </div>
-                  <button type="button" aria-label="Đóng chi tiết bài làm" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+                  <button type="button" aria-label="Đóng chi tiết bài làm" disabled={gradingSaving || deletingSubmission} onClick={() => setGradingSubmission(null)} className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
                 </div>
                 <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
                   {gradingQs.length === 0 && <p className="p-3 rounded-xl bg-amber-50 text-amber-900 text-sm">Không tìm thấy đề gốc tương ứng. Chưa thể hiển thị từng câu để chấm. Vui lòng kiểm tra kho đề.</p>}
@@ -12526,9 +12557,14 @@ useEffect(() => {
                   <div className="p-3 rounded-xl bg-blue-50 text-xs text-blue-900">Chấm tự luận thủ công. AI chấm theo band IELTS Writing/Speaking chưa được tích hợp; giáo viên xác nhận điểm chính thức.</div>
                   {gradingError && <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-700">{gradingError}</div>}
                 </div>
-                <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
-                  <button type="button" disabled={gradingSaving} onClick={() => setGradingSubmission(null)} className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-semibold">Đóng</button>
-                  <button type="button" disabled={gradingSaving || gradingQs.length === 0} onClick={() => handleSaveManualGrading()}
+                <div className="p-4 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+                  <button type="button" disabled={gradingSaving || deletingSubmission}
+                    onClick={() => handleDeleteSingleSubmission(gradingSubmission, true)}
+                    className="sm:mr-auto px-4 py-2 border border-red-200 text-red-700 rounded-xl text-sm font-semibold hover:bg-red-50 disabled:opacity-50">
+                    {deletingSubmission ? 'Đang xóa…' : 'Xóa riêng lần làm bài này'}
+                  </button>
+                  <button type="button" disabled={gradingSaving || deletingSubmission} onClick={() => setGradingSubmission(null)} className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-semibold">Đóng</button>
+                  <button type="button" disabled={gradingSaving || deletingSubmission || gradingQs.length === 0} onClick={() => handleSaveManualGrading()}
                     className="px-4 py-2 bg-blue-600 disabled:opacity-50 hover:bg-blue-700 text-white rounded-xl text-sm font-bold">{gradingSaving ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}</button>
                 </div>
               </div>
