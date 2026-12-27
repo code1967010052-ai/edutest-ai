@@ -3194,6 +3194,7 @@ export default function App() {
   };
 
   const handleToggleShareExam = async (exam) => {
+    if (!exam.isShared && exam.status && exam.status !== 'published') return;
     await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exams', exam.id), {
       isShared: !exam.isShared,
       ownerName: exam.ownerName || currentUser?.name || 'Giáo viên'
@@ -3201,23 +3202,32 @@ export default function App() {
   };
 
   const handleCloneSharedExamToPrivate = async (exam) => {
-    const ref = await addDoc(EXAMS_COL(), {
-      workspaceId: selectedWorkspaceId,
-      ownerId: currentUser?.id || 'admin-root',
-      ownerName: currentUser?.name || 'Giáo viên',
-      folderId: DEFAULT_FOLDER_ID,
-      title: `${exam.title} (Bản sao)`,
-      subject: exam.subject,
-      duration: exam.duration,
-      totalScore: exam.totalScore,
-      questions: exam.questions || [],
-      ...(exam.studioV2 ? {studioV2:exam.studioV2} : {}),
-      isShared: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    });
-    setSelectedFolderId(DEFAULT_FOLDER_ID);
-    setInspectingExamId(ref.id);
+    if (!exam.isShared || (exam.status && exam.status !== 'published') ||
+        !selectedWorkspaceId || !currentUser || currentUser.role === 'student') return;
+    try {
+      const ref = await addDoc(EXAMS_COL(), {
+        workspaceId: selectedWorkspaceId,
+        ownerId: currentUser.id,
+        ownerName: currentUser.name || 'Giáo viên',
+        folderId: DEFAULT_FOLDER_ID,
+        title: `${exam.title} (Bản sao)`,
+        subject: exam.subject || 'Tiếng Anh',
+        grade: exam.grade || '',
+        description: exam.description || '',
+        duration: exam.duration || 45,
+        totalScore: exam.totalScore ?? 10,
+        questions: exam.questions || [],
+        ...(exam.studioV2 ? {studioV2:exam.studioV2} : {}),
+        status: 'draft',
+        isShared: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      setSelectedFolderId(DEFAULT_FOLDER_ID);
+      setInspectingExamId(ref.id);
+    } catch (error) {
+      alert('Không lưu được bản sao. ' + error.message);
+    }
   };
 
   const handleDeleteFolder = async (folderId) => {
@@ -3882,10 +3892,10 @@ export default function App() {
     }
   };
 
-  const handlePrimaryImportFiles = async (fileList) => {
+  const handlePrimaryImportFiles = async (fileList, materialOptions) => {
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
-    if (files.some(f => /\.(pdf|txt|docx)$/i.test(f.name)) && !reviewDraft.leave()) return;
+    if (!materialOptions && files.some(f => /\.(pdf|txt|docx)$/i.test(f.name)) && !reviewDraft.leave()) return;
     setPrimaryFileBusy(true);
     setImportReviewNotice('');
     setPrimarySplitStatus('');
@@ -3965,19 +3975,34 @@ export default function App() {
       }
 
       if (extractedDoc) {
+        if (materialOptions?.withImages === false) {
+          revokePageObjectUrls(extractedDoc.pages);
+          extractedDoc = {
+            ...extractedDoc,
+            pages: extractedDoc.pages.map(({pageNumber,width,height})=>({pageNumber,width,height,mediaIds:[]})),
+            lines: extractedDoc.lines.map(line=>({
+              ...line,
+              mediaIds: [],
+              ...(line.rowCells ? {rowCells:line.rowCells.map(cell=>({...cell,mediaIds:[]}))} : {}),
+            })),
+            mediaMap: {},
+            mediaList: [],
+          };
+        }
         if (primaryExtractedRaw?.pages) {
           revokePageObjectUrls(primaryExtractedRaw.pages);
         }
         const analyzed = importStudio(extractedDoc,Number(primaryPointsPerQuestion)||.25);
         setPrimaryUploadedFileName(extractedDoc.fileName);
         setPrimaryExtractedRaw(extractedDoc);
-        const studioDoc = {...analyzed,...studioMeta(),title:analyzed.title||examTitle||'Đề kiểm tra',targetScore:10};
-        if(primaryAudioUrl){
+        const studioDoc = {...analyzed,...(materialOptions?.meta || studioMeta()),
+          title:analyzed.title || (materialOptions ? extractedDoc.fileName.replace(/\.[^.]+$/, '') : examTitle) || 'Đề kiểm tra',targetScore:10};
+        if(!materialOptions && primaryAudioUrl){
           const first=studioDoc.sections.find(s=>s.tasks.some(t=>t.isListening)) || studioDoc.sections[0];
           if(first) Object.assign(first,{audioUrl:primaryAudioUrl,audioName:primaryAudioName,maxPlays:Number(primaryMaxPlays)});
         }
         setEditingExamId('');
-        for(const asset of [...primaryAttachments,...addedImages]) studioDoc.mediaMap[asset.id]=asset;
+        for(const asset of [...(materialOptions ? [] : primaryAttachments),...addedImages]) studioDoc.mediaMap[asset.id]=asset;
         setStudioDraftId('');
         reviewDraft.reset(studioDoc);
         setPrimaryImportReviewOpen(true);
@@ -4478,6 +4503,19 @@ export default function App() {
     setInsertPickerAt(null);
     setSuggestProRetry(false);
     setActiveTab('create_exam');
+  };
+
+  const openMaterialExam = async (file, withImages) => {
+    if (typeof withImages !== 'boolean') return handlePrimaryImportFiles([file]);
+    if (!reviewDraft.leave()) return;
+    openNewExamEditor();
+    setCreateMode('primary');
+    setInspectingExamId('');
+    setExamFolderId(DEFAULT_FOLDER_ID);
+    await handlePrimaryImportFiles([file], {
+      withImages,
+      meta: {...studioMeta(),grade:'Lớp 6',subject:'Tiếng Anh',duration:45,folderId:DEFAULT_FOLDER_ID,description:''},
+    });
   };
 
   const openResumeDraft = async (draft) => {
@@ -5248,7 +5286,7 @@ export default function App() {
   }, [exams, selectedWorkspaceId, currentUser]);
 
   const sharedBankExams = useMemo(() => {
-    return exams.filter(e => e.isShared === true);
+    return exams.filter(e => e.isShared === true && (!e.status || e.status === 'published'));
   }, [exams]);
 
   const wsDrafts = useMemo(() => {
@@ -6628,6 +6666,8 @@ useEffect(() => {
       ];
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
+  const canManageInspectedExam = inspectedExam && selectedFolderId !== SHARED_BANK_FOLDER_ID &&
+    (!inspectedExam.ownerId || inspectedExam.ownerId === currentUser?.id || currentUser?.role === 'admin');
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
   const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
   const gradingQs = gradingExam?.questions || [];
@@ -7945,7 +7985,7 @@ useEffect(() => {
 
                 <div className="md:col-span-8 lg:col-span-9 p-4 space-y-4">
                   {selectedFolderId === MATERIALS_FOLDER_ID && staff ? (
-                    <Materials key={currentUser.id} account={currentUser.id} embedded />
+                    <Materials key={currentUser.id} account={currentUser.id} onUse={openMaterialExam} embedded />
                   ) : selectedFolderId === DRAFTS_FOLDER_ID ? (
                     <div className="space-y-3">
                       <div className="text-sm font-bold text-amber-800">
@@ -8059,6 +8099,12 @@ useEffect(() => {
                                 >
                                   Làm thử đề
                                 </button>
+                                {selectedFolderId === SHARED_BANK_FOLDER_ID ? (
+                                  <button type="button" onClick={() => handleCloneSharedExamToPrivate(ex)}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
+                                    Lưu bản sao về Kho riêng
+                                  </button>
+                                ) : <>
                                 <button
                                   type="button"
                                   onClick={() => openEditExistingExam(ex)}
@@ -8074,6 +8120,7 @@ useEffect(() => {
                                   {ex.status?'Thiết lập':'Giao bài'}
                                 </button>
                                 {ex.status==='published'&&ex.hasWorkingCopy&&<button className="text-xs font-bold text-blue-700" onClick={()=>openSetup(ex,true)}>Thiết lập bản đang thi</button>}
+                                </>}
                               </div>}
                             </div>
                           ))}
@@ -8120,7 +8167,7 @@ useEffect(() => {
                     >
                       <Play className="w-4 h-4 text-amber-600" /> Làm thử đề (Kiểm tra trước khi giao)
                     </button>
-                    {(!inspectedExam.ownerId || inspectedExam.ownerId === currentUser.id || currentUser.role === 'admin') ? (
+                    {canManageInspectedExam ? (
                       <>
                         <button
                           type="button"
@@ -8129,14 +8176,14 @@ useEffect(() => {
                         >
                           <Edit3 className="w-4 h-4 text-blue-600" /> Chỉnh sửa câu hỏi & đáp án
                         </button>
-                        <button
+                        {(!inspectedExam.status || inspectedExam.status === 'published' || inspectedExam.isShared) && <button
                           type="button"
                           onClick={() => handleToggleShareExam(inspectedExam)}
                           className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 font-semibold text-sm rounded-xl transition ${inspectedExam.isShared ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'hover:bg-slate-100 text-slate-800'}`}
                         >
                           <Share2 className="w-4 h-4 text-emerald-600" />
                           {inspectedExam.isShared ? 'Đang chia sẻ lên Kho chung (Bấm để gỡ)' : 'Chia sẻ đề này lên Kho chung'}
-                        </button>
+                        </button>}
                       </>
                     ) : (
                       <button
@@ -8147,7 +8194,7 @@ useEffect(() => {
                         <Copy className="w-4 h-4 text-emerald-600" /> Lưu bản sao về Kho riêng để sửa
                       </button>
                     )}
-                    <button
+                    {canManageInspectedExam && <><button
                       type="button"
                       onClick={() => openAssignPageForExam(inspectedExam)}
                       className="w-full flex items-center gap-2.5 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl transition"
@@ -8160,20 +8207,20 @@ useEffect(() => {
                       className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-red-50 text-red-600 font-semibold text-sm rounded-xl transition"
                     >
                       <Trash2 className="w-4 h-4" /> Xóa đề này
-                    </button>
+                    </button></>}
                   </div>
                 </div>
 
                 <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <h3 className="font-bold text-slate-900">Nội dung đề & Đáp án ({inspectedExam.questions?.length || 0} câu)</h3>
-                    <button
+                    {canManageInspectedExam && <button
                       type="button"
                       onClick={() => openEditExistingExam(inspectedExam)}
                       className="text-xs font-bold text-blue-600 hover:underline flex items-center gap-1"
                     >
                       <Edit3 className="w-3.5 h-3.5" /> Mở trình chỉnh sửa
-                    </button>
+                    </button>}
                   </div>
 
                   <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
@@ -8224,7 +8271,7 @@ useEffect(() => {
               close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
             <div className="w-full max-w-none space-y-6">
-              {staff && <Materials account={currentUser.id} onUse={file=>handlePrimaryImportFiles([file])} />}
+              {staff && <Materials account={currentUser.id} onUse={openMaterialExam} />}
               {createStep === 'input' ? (
                 <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
                   {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
