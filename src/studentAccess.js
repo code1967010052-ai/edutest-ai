@@ -42,6 +42,30 @@ export function hasProgress(a,id,count) {
   } catch {return false;}
 }
 
+export function pendingReminders(rows,now){
+  const pending=rows.filter(r=>r.canStart&&!r.latest&&r.due>now);
+  const created=r=>Date.parse(r.a.createdAt)||0;
+  pending.sort((x,y)=>created(y)-created(x)||x.due-y.due);
+  const [first,...rest]=pending;
+  const near=r=>r.due-now<=86400000;
+  rest.sort((x,y)=>Number(near(y))-Number(near(x))||(near(x)?x.due-y.due:0));
+  return first?[first,...rest]:[];
+}
+
+export function reminderSpeech(pending,now){
+  if(!pending.length)return '';
+  const messages=pending.slice(0,4).map(({a,due,resume},index)=>{
+    const title=(a.examTitle||'').replace(/\.(docx?|pdf)$/i,'').trim()||'Bài tập';
+    const minutes=Math.ceil((due-now)/60000);
+    const time=minutes<60?minutes+' phút':Math.floor(minutes/60)+' giờ'+(minutes%60?' '+minutes%60+' phút':'');
+    const urgent=due-now<=86400000;
+    const intro=!index?'Bài mới nhất em chưa nộp là':urgent?'Bài sắp hết hạn là':resume?'Em còn đang làm dở':'Em cũng chưa làm bài';
+    return intro+' '+title+'.'+(urgent?' Còn '+time+' để nộp bài.':'');
+  });
+  if(pending.length>4)messages.push('Còn '+(pending.length-4)+' bài nữa trong danh sách cần làm.');
+  return messages.join(' ')+' Em nhớ hoàn thành và nộp bài đúng hạn nhé!';
+}
+
 export function studentRows(assignments,submissions,user,now=Date.now()) {
   const mine=new Map();
   for(const s of submissions) {

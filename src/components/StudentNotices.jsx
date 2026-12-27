@@ -1,17 +1,16 @@
 import React,{useEffect,useState} from 'react';
 import {Bell,ChevronRight,X} from 'lucide-react';
-import {studentRows,stored} from '../studentAccess.js';
+import {studentRows,stored,pendingReminders,reminderSpeech} from '../studentAccess.js';
 
-export function noticesFor(user,assignments,submissions,released,now){
-  const rows=studentRows(assignments,submissions,user,now);
+function noticesFor(rows,pending,released,now){
   const list=[];
-  for(const {a,due,latest,canStart,resume} of rows){
-    if(canStart&&(resume||!latest)){
+  for(const {a,due,resume} of pending){
       const near=due-now<=86400000;
       const label=near?'Sắp hết hạn':resume?'Bài đang làm':'Bài được giao';
       list.push({a,label,id:[a.id,label,a.endTime,a.createdAt].join('|'),
         detail:due===Infinity?'': 'Hạn nộp '+new Date(due).toLocaleString('vi-VN')});
-    }
+  }
+  for(const {a,latest} of rows){
     if(!latest)continue;
     if(latest.finalScore!=null && released(a,a.showScoreMode||'after_submit')){
       const label=latest.answerRevision?'Điểm theo đáp án cập nhật':'Đã có điểm';
@@ -36,7 +35,10 @@ export default function StudentNotices({user,assignments,submissions,released,on
   const key='edutest_read_notices_'+user.id;
   const [seen,setSeen]=useState(()=>readIds(key));
   const [now,setNow]=useState(Date.now);
-  const list=noticesFor(user,assignments,submissions,released,now);
+  const rows=studentRows(assignments,submissions,user,now);
+  const pending=pendingReminders(rows,now);
+  const list=noticesFor(rows,pending,released,now);
+  const reminder=reminderSpeech(pending,now);
   const unread=list.filter(item=>!seen.includes(item.id));
   const count=unread.length;
   useEffect(()=>{
@@ -48,8 +50,8 @@ export default function StudentNotices({user,assignments,submissions,released,on
     const speak=()=>{
       if(welcomed.current===user.id)return;
       welcomed.current=user.id;
-      announce(count?'Em có thông báo mới. Hãy nhấn vào biểu tượng chuông để xem nhé.':
-        'Chào em. Chúc em học tập thật tốt!');
+      if(reminder)announce(reminder);
+      else if(count)announce('Em có thông báo mới về bài đã nộp. Hãy nhấn vào biểu tượng chuông để xem nhé.');
     };
     if(window.navigator?.userActivation?.hasBeenActive||window.navigator?.userActivation?.isActive){
       speak();
@@ -61,7 +63,7 @@ export default function StudentNotices({user,assignments,submissions,released,on
       window.removeEventListener('click',speak);
       window.removeEventListener('keydown',speak);
     };
-  },[count,announce,user.id,welcomed]);
+  },[reminder,count,announce,user.id,welcomed]);
   function mark(items){
     const ids=[...new Set([...seen,...items.map(item=>item.id)])].slice(-500);
     setSeen(ids);
@@ -79,7 +81,7 @@ export default function StudentNotices({user,assignments,submissions,released,on
         <button aria-label="Đóng thông báo" onClick={()=>toggle(false)}><X size={18}/></button>
       </div>
       {!list.length&&<p className="p-4 text-sm text-slate-600">Em chưa có thông báo.</p>}
-      {[...unread,...list.filter(item=>seen.includes(item.id))].map(item=>
+      {list.map(item=>
         <button key={item.id} className={'w-full text-left p-3 border-b flex items-center gap-2 hover:bg-blue-100 '+(seen.includes(item.id)?'':'bg-blue-50')}
           onClick={()=>{mark([item]);toggle(false);onSelect(item)}}>
           <span className="flex-1 text-sm"><span className="block text-blue-700 text-xs font-bold">{item.label}</span>

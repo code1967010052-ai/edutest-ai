@@ -96,7 +96,7 @@ try{
   store.set('edutest_session_user_v1',JSON.stringify(student));
   window.location.search='';
   await mount();
-  assert(announcements.at(-1).includes('thông báo mới'));
+  assert(announcements.at(-1).includes(task.examTitle));
   assert.equal(tree.root.findAllByProps({'data-greeting':''}).length,0);
   const bell=()=>tree.root.findAllByType('button').find(b=>b.props['aria-label']?.startsWith('Thông báo học sinh'));
   act(()=>bell().props.onClick());
