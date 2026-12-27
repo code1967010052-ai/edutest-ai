@@ -20,7 +20,8 @@ export function settings(exam){
 
 export function eligible(a,user){
   if(!user || user.banned || user.archived)return false;
-  if(a.targetType==='everyone')return true;
+  if(user.guest)return a.targetType==='public' && user.assignmentId===a.id;
+  if(a.targetType==='everyone'||a.targetType==='public')return true;
   if(user.workspaceId!==a.workspaceId)return false;
   if(a.targetType==='students')return !!a.allowedStudentIds?.includes(user.id);
   if(a.targetType==='class')return (a.classIds||[a.classId]).includes(user.classId);
@@ -36,9 +37,9 @@ export function assignmentFor(exam,classes,students){
     throw Error('Kiểm tra tên, môn, khối, thời gian và giới hạn số lượt.');
   if(c.audience==='class'&&!ids.length||c.audience==='students'&&!roster.length)throw Error('Hãy chọn lớp hoặc học sinh được giao.');
   return {v3:true,examId:exam.id,shareCode:exam.id,examTitle:c.title,workspaceId:exam.workspaceId,
-    subject:c.subject,grade:c.grade,duration:c.duration,totalScore:exam.totalScore,
+    subject:c.subject,grade:c.grade,duration:c.duration,totalScore:exam.totalScore,questionCount:exam.questions.length,
     targetType:c.audience,classId:ids[0]?.id||(c.audience==='students'?'selected_students':'all_students'),
-    classIds:ids.map(x=>x.id),className:ids.map(x=>x.name).join(', ')||(c.audience==='students'?'Học sinh đã chọn':'Tất cả'),
+    classIds:ids.map(x=>x.id),className:ids.map(x=>x.name).join(', ')||(c.audience==='students'?'Học sinh đã chọn':c.audience==='public'?'Link công khai':'Tất cả'),
     allowedStudentIds:c.audience==='students'?roster:[],assignedStudentIds:roster,
     maxAttempts:c.maxAttempts,plays:c.plays,lab:c.lab,monitorMode:c.monitor?'on':'none',
     shuffleQuestions:c.shuffleQuestions,shuffleOptions:c.shuffleOptions,passwordRef:c.passwordRef||'',

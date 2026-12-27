@@ -1,0 +1,104 @@
+// Exercise the full app without accessing live students or Firestore.
+import {build} from 'esbuild';
+import {createRequire} from 'node:module';
+import assert from 'node:assert/strict';
+const req=createRequire(process.env.STUDIO_TEST_DEPS+'/index.js');
+const React=req('react'), {create,act}=req('react-test-renderer');
+const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,format:'cjs',write:false,
+  loader:{'.css':'empty'},external:['react','firebase/*','mammoth'],define:{'import.meta.env':'{}'},
+  plugins:[{name:'memory',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
+const mod={},store=new Map(),submitted=[];
+const exam={title:'Bài mẫu',status:'published',questions:[{id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:10}]};
+const task={v3:true,workspaceId:'ws',shareCode:'math',examTitle:exam.title,examId:'exam',createdBy:'Trần Thị Hà',subject:'Toán',
+  duration:35,totalScore:10,targetType:'public',monitorMode:'none',questionCount:1,maxAttempts:1,showAnswerMode:'none',showScoreMode:'after_submit'};
+const student={id:'me',role:'student',name:'An',classId:'3A',workspaceId:'ws',studentCode:'S1'};
+globalThis.localStorage={getItem:key=>store.get(key)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+globalThis.window={location:{search:'?exam=math',origin:'https://example.org',href:'https://example.org/?exam=math'},history:{replaceState(){}},
+  addEventListener(){},removeEventListener(){},confirm:()=>true,navigator:{onLine:true}};
+globalThis.document={documentElement:{style:{}},body:{style:{}},addEventListener(){},removeEventListener(){}};
+const ref=(...args)=>args.at(-1);
+const doc=(id,value)=>({id,data:()=>value,exists:()=>!!value});
+let notify=()=>{},directoryReads=0,examReads=0;
+const firestore={collection:ref,doc:ref,where:(k,op,v)=>({k,v}),query:(name,cond)=>({name,cond}),
+  getDoc:async id=>{if(id==='exam')examReads++;return doc(id,id==='exam'?exam:{})},
+  onSnapshot:(target,cb)=>{
+    const name=target.name||target;
+    if(name==='students')directoryReads++;
+    if(name==='assignments')cb({docs:[doc('task',task)]});
+    if(name==='students')cb({docs:[doc('me',student)]});
+    if(name==='exams')cb({docs:[doc('exam',exam)]});
+    if(name==='submissions'){
+      notify=()=>cb({docs:submitted.filter(d=>!target.cond||d.studentId===target.cond.v).map((d,i)=>doc(String(i),d))});
+      notify();
+    }
+    return ()=>{};
+  },
+  runTransaction:async(_,fn)=>fn({get:async id=>doc(id,id==='task'?task:id==='me'?student:null),
+    set:(id,data)=>{submitted.push(data);notify()}})
+};
+const mocks={memory:{ensureAuth:async()=>({})},'firebase/firestore':firestore,'firebase/auth':{},mammoth:{}};
+new Function('module','require',out.outputFiles[0].text)(mod,key=>mocks[key]||req(key));
+let tree;
+const text=n=>typeof n==='string'?n:n.children.map(text).join('');
+const mount=async()=>{await act(async()=>{tree?.unmount();tree=create(React.createElement(mod.exports.default))})};
+const click=async label=>{
+  const b=tree.root.findAllByType('button').find(b=>text(b).includes(label));
+  assert(b&&!b.props.disabled,label+' unavailable '+text(tree.root).slice(0,450));
+  await act(async()=>{await b.props.onClick({preventDefault(){}})});
+};
+const name=()=>tree.root.findByProps({'aria-label':'Họ và tên thí sinh'});
+const type=async value=>act(async()=>{name().props.onChange({target:{value}});name().props.onBlur({target:{value}})});
+try{
+  await mount();
+  assert.equal(directoryReads,0);
+  assert(text(tree.root).includes('35 phút'));
+  await click('Bắt đầu thi');
+  assert.equal(examReads,0);
+  await type('  lÊ   đỨc an ');
+  assert.equal(name().props.value,'Lê Đức An');
+  await click('Bắt đầu thi');
+  const radio=()=>tree.root.findAllByProps({type:'radio'})[0];
+  await act(async()=>radio().props.onChange());
+  const key=[...store.keys()].find(k=>k.startsWith('edutest_session_task_guest_'));
+  const first=JSON.parse(store.get(key));
+  assert(Object.keys(first.answers).length);
+  await mount();
+  assert.equal(name().props.value,'Lê Đức An');
+  await click('Tiếp tục làm bài');
+  assert.equal(JSON.parse(store.get(key)).deadline,first.deadline);
+  assert(radio().props.checked);
+  await click('Nộp bài');await click('Nộp ngay');
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0].studentName,'Lê Đức An');
+  assert.equal(submitted[0].onlineGuest,true);
+  assert.equal(submitted[0].finalScore,10);
+  assert(!store.has(key));
+  assert(!store.has('edutest_session_user_v1'));
+  await click('Quay lại thông tin đề');
+  assert(text(tree.root).includes('đã dùng hết'));
+  await type('Bình');
+  assert(!text(tree.root).includes('đã dùng hết'));
+  assert.equal(directoryReads,0);
+  console.log('PASS guest name, attempt cap, scoring, reload + answers, deadline, separate names and no roster');
+  task.targetType='class';task.classIds=['3A'];
+  await mount();
+  assert(text(tree.root).includes('Mã học sinh'));
+  store.set('edutest_session_user_v1',JSON.stringify(student));
+  window.location.search='';
+  await mount();
+  await click('Bài được giao');
+  const search=()=>tree.root.findByProps({'aria-label':'Tìm tên đề hoặc tên thầy cô'});
+  for(const [term,visible] of [['cô Lan',false],['co ha',true],['bai mau',true]]){
+    await act(async()=>search().props.onChange({target:{value:term}}));
+    assert.equal(text(tree.root).includes('Bài mẫu'),visible);
+  }
+  await click('Làm bài');
+  assert(name().props.readOnly);
+  await click('Bắt đầu thi');
+  await click('Nộp bài');await click('Nộp ngay');
+  assert.equal(submitted[1].studentId,'me');
+  await click('Về Trang chủ học sinh');
+  await click('Lịch sử (1)');
+  assert(text(tree.root).includes('Kết quả bài đã nộp'));
+  console.log('PASS restricted login, signed-in class assignment, teacher + title search, submission and history');
+}finally{act(()=>tree?.unmount())}

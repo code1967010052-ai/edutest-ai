@@ -446,7 +446,10 @@ test('ImportReviewWorkspace Stage 2 UI: streamlined Section/Task/Supplementary, 
     alert: () => {},
   };
   globalThis.Image = canvas.Image;
+  globalThis.cancelAnimationFrame = () => {};
   globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
     body: { style: {} },
     createElement: (tag) => {
       if (tag === 'canvas') return canvas.createCanvas(1, 1);

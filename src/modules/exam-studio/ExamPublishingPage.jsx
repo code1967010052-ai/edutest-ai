@@ -71,10 +71,12 @@ export default function Publishing({exam,classes,students,change,save,back,close
         </Group>
         <Group title="Đối tượng dự thi">
           <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>set('audience',e.target.value)}>
-            <option value="everyone">Mọi học sinh đăng nhập có đường link</option>
+            <option value="public">Ai có đường link đều có thể làm (không cần đăng nhập)</option>
+            <option value="everyone">Học sinh có đường link và tài khoản (cần đăng nhập)</option>
             <option value="class">Giao theo lớp học</option><option value="students">Giao theo học sinh</option>
           </select>
-          {c.audience!=='everyone'&&<>
+          {c.audience==='public'&&<p className="text-sm text-blue-800">Học sinh chỉ cần nhập họ tên. Lượt của khách được tính theo tên trên từng trình duyệt. Để giới hạn theo tài khoản, hãy chọn chế độ cần đăng nhập.</p>}
+          {(byClass||c.audience==='students')&&<>
             {!byClass&&<input className={field} placeholder="Tìm tên hoặc mã học sinh" value={search} onChange={e=>find(e.target.value)}/>}
             <div className="max-h-56 overflow-auto">{choices.map(x=><label key={x.id} className="flex gap-2 p-2">
               <input type="checkbox" checked={c[key].includes(x.id)} onChange={e=>set(key,e.target.checked?[...c[key],x.id]:c[key].filter(id=>id!==x.id))}/>

@@ -12,8 +12,9 @@ const settings=new Map(),spoken=[];
 let cancellations=0;
 globalThis.localStorage={getItem:key=>key==='edutest_session_user_v1'?JSON.stringify(user):settings.get(key)??null,setItem:(k,v)=>settings.set(k,v),removeItem:k=>settings.delete(k)};
 globalThis.window={location:{search:'',origin:'http://127.0.0.1:4173'},addEventListener(){},removeEventListener(){},confirm:()=>true};
-globalThis.document={documentElement:{style:{}},body:{style:{}}};
+globalThis.document={documentElement:{style:{}},body:{style:{}},addEventListener(){},removeEventListener(){}};
 window.navigator={userActivation:{isActive:true}};
+globalThis.cancelAnimationFrame=()=>{};
 window.speechSynthesis={getVoices:()=>[{name:'Nam Minh',lang:'vi-VN'},{name:'Hoài My',lang:'vi-VN'}],speak:u=>spoken.push(u),cancel:()=>cancellations++};
 globalThis.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
 let saved,notify,assignment;
@@ -116,7 +117,10 @@ try{
   const audioInputs=()=>tree.root.findAllByType('input').filter(n=>n.props.placeholder?.includes('Dán đường dẫn âm thanh'));
   assert.equal(audioInputs().length,3);
   for (let i=0;i<3;i++)act(()=>audioInputs()[i].props.onChange({target:{value:'https://example.invalid/'+i+'.mp3'}}));
-  await click('Nối cặp');
+  const add=tree.root.findAllByType('button').filter(b=>text(b).includes('Thêm câu hỏi')).at(-1);
+  act(()=>add.props.onClick());
+  const matching=tree.root.findAllByType('select').filter(s=>s.findAllByProps({value:'matching_pair'}).length).at(-1);
+  act(()=>matching.props.onChange({target:{value:'matching_pair'}}));
   await click('Thêm cặp nối');
   const fill=(label,value)=>act(()=>tree.root.findByProps({'aria-label':label}).props.onChange({target:{value}}));
   fill('Vế trái 1','A whole sentence stays together.');
@@ -185,7 +189,7 @@ try{
     const answer=tree.root.findAllByType('input').find(x=>x.props.placeholder?.includes('Nhập đáp án đúng'));
     act(()=>answer.props.onChange({target:{value:'5'}}));
   }
-  await click('Lưu vào kho đề');
+  await click('Lưu và Xuất bản');
   assert(saved?.studioV2);
   assert.equal(saved.questions.length,4);
   assert.equal(saved.questions[1].matchKey.length,2);
@@ -201,7 +205,7 @@ try{
   await click('Thiết lập');
   assert.equal(duration().props.value,42);
   await click('Quay lại chỉnh sửa đề');
-  await click('Lưu vào kho đề');
+  await click('Lưu và Xuất bản');
   await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
   assert.equal(saved.status,'published');
   assert.equal(assignment.examId,'exam');
@@ -222,8 +226,8 @@ try{
     totalScore:saved.totalScore,showAnswerMode:'after_submit',showScoreMode:'after_submit',shuffleMode:'all',monitorMode:'none'};
   const mount=async()=>{
     await act(async()=>{tree=create(React.createElement(mod.exports.default));});
-    await click('Làm bài');
-    await click('Bắt đầu thi');
+    await click(text(tree.root).includes('Đang làm')?'Tiếp tục':text(tree.root).includes('Làm lại')?'Làm lại':'Làm bài');
+    await click(text(tree.root).includes('Tiếp tục làm bài')?'Tiếp tục làm bài':'Bắt đầu thi');
     assert(!text(tree.root).includes('Chơi thử thách'));
   };
   const choose=(left,right)=>{
@@ -315,7 +319,7 @@ try{
   if(process.env.TEST_BACKUP)globalThis.indexedDB=req('fake-indexeddb').indexedDB;
   const enter=async()=>{
     await act(async()=>{tree=create(React.createElement(mod.exports.default))});
-    await click('Bắt đầu thi');
+    await click(text(tree.root).includes('Tiếp tục làm bài')?'Tiếp tục làm bài':'Bắt đầu thi');
     if(process.env.TEST_BACKUP)await act(async()=>{await new Promise(r=>setTimeout(r,100))});
   };
   await enter();
