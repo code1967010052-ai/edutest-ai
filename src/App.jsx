@@ -1,3 +1,4 @@
+import ExamResults from './components/ExamResults.jsx';
 import StudentDesk,{BrowserGuide} from './components/StudentDesk.jsx';
 import {beginGuest,fullName,guestKey,stored,hasProgress} from './studentAccess.js';
 import ListeningPictureBoard from './ListeningPictureBoard';
@@ -8294,37 +8295,18 @@ useEffect(() => {
                 <ArrowLeft className="w-4 h-4" /> Quay lại Kho đề
               </button>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-sm">
-                  <div className="border-b border-slate-100 pb-4 space-y-2">
-                    <div className="flex items-center gap-2 text-amber-600 text-xs font-bold">
-                      <FileText className="w-4 h-4" /> CHI TIẾT ĐỀ KIỂM TRA
-                    </div>
-                    <h2 className="text-lg font-bold text-slate-900">{inspectedExam.title}</h2>
-                    <div className="text-xs text-slate-500 space-y-1 pt-1">
-                      <div>• Môn học: <strong>{inspectedExam.subject}</strong></div>
-                      <div>• Số lượng: <strong>{inspectedExam.questions?.length || 0} câu hỏi</strong></div>
-                      <div>• Thời gian: <strong>{inspectedExam.duration} phút</strong> • Thang <strong>{inspectedExam.totalScore} điểm</strong></div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-bold uppercase text-slate-400 px-2">Menu thao tác</div>
-                    {inspectedExam.questions?.some(q => !q.isExample) && (
-                      <button
-                        type="button"
-                        onClick={() => setAnswerSheetExamId(inspectedExam.id)}
-                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-blue-50 text-blue-800 font-semibold text-sm rounded-xl transition"
-                      >
-                        <FileText className="w-4 h-4" /> Tạo phiếu trả lời
-                      </button>
-                    )}
-                    {canRecordPaper(inspectedExam) && inspectedExam.questions?.some(q => !q.isExample && q.primarySubType !== 'speaking' && q.type !== 'speaking') && (
-                      <button type="button" onClick={() => setGradingSheetExamId(inspectedExam.id)}
-                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-emerald-50 text-emerald-800 font-semibold text-sm rounded-xl transition">
-                        <Camera className="w-4 h-4" /> Chấm bài
-                      </button>
-                    )}
+              <ExamResults key={inspectedExam.id} exam={inspectedExam} manage={canManageInspectedExam}
+                classes={wsClasses} submissions={wsSubmissions} assignments={wsAssignments}
+                onDelete={()=>handleDeleteExam(inspectedExam.id)}
+                onSetup={()=>inspectedExam.status==='published'?openSetup(inspectedExam,true):openAssignPageForExam(inspectedExam)}
+                loadExcel={ensureXlsxLib}
+                onView={sub=>{
+                  setGradingSubmission(sub);
+                  setManualEssayScores(sub.essayScores || {});
+                  setTeacherComment(sub.teacherComment || '');
+                  setGradingError('');
+                }}
+                previewButton={
                     <button
                       type="button"
                       onClick={() => startTakingExam(inspectedExam, true)}
@@ -8332,6 +8314,16 @@ useEffect(() => {
                     >
                       <Play className="w-4 h-4 text-amber-600" /> Làm thử đề (Kiểm tra trước khi giao)
                     </button>
+                }
+                gradeButton={<>
+                    {canRecordPaper(inspectedExam) && inspectedExam.questions?.some(q => !q.isExample && q.primarySubType !== 'speaking' && q.type !== 'speaking') && (
+                      <button type="button" onClick={() => setGradingSheetExamId(inspectedExam.id)}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-emerald-50 text-emerald-800 font-semibold text-sm rounded-xl transition">
+                        <Camera className="w-4 h-4" /> Chấm bài
+                      </button>
+                    )}
+                </>}
+                editButtons={<>
                     {canManageInspectedExam ? (
                       <>
                         <button
@@ -8359,23 +8351,27 @@ useEffect(() => {
                         <Copy className="w-4 h-4 text-emerald-600" /> Lưu bản sao về Kho riêng để sửa
                       </button>
                     )}
-                    {canManageInspectedExam && <><button
+                </>}
+                assignButton={
+                    <button
                       type="button"
                       onClick={() => openAssignPageForExam(inspectedExam)}
                       className="w-full flex items-center gap-2.5 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl transition"
                     >
                       <Send className="w-4 h-4" /> Giao bài & Lấy link gửi học sinh
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteExam(inspectedExam.id)}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-red-50 text-red-600 font-semibold text-sm rounded-xl transition"
-                    >
-                      <Trash2 className="w-4 h-4" /> Xóa đề này
-                    </button></>}
-                  </div>
-                </div>
-
+                }
+                sheetButton={<>
+                    {inspectedExam.questions?.some(q => !q.isExample) && (
+                      <button
+                        type="button"
+                        onClick={() => setAnswerSheetExamId(inspectedExam.id)}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-blue-50 text-blue-800 font-semibold text-sm rounded-xl transition"
+                      >
+                        <FileText className="w-4 h-4" /> Tạo phiếu trả lời
+                      </button>
+                    )}
+                </>}>
                 <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <h3 className="font-bold text-slate-900">Nội dung đề & Đáp án ({inspectedExam.questions?.length || 0} câu)</h3>
@@ -8424,7 +8420,7 @@ useEffect(() => {
                     ))}
                   </div>
                 </div>
-              </div>
+              </ExamResults>
             </div>
           )}
 
@@ -12506,6 +12502,13 @@ useEffect(() => {
                   <button type="button" aria-label="Đóng chi tiết bài làm" disabled={gradingSaving || deletingSubmission} onClick={() => setGradingSubmission(null)} className="p-2 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
                 </div>
                 <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                  {gradingSubmission.source==='paper' ? <div className="space-y-2">
+                    <p className="font-bold">Phiếu giấy · {gradingSubmission.finalScore} điểm</p>
+                    {gradingQs.map((q,i)=>{
+                      const score=gradingSubmission.paperQuestionScores?.[q.id];
+                      return score && <p key={q.id}>Câu {i+1} · {score.earned}/{score.max} điểm</p>;
+                    })}
+                  </div> : <>
                   {gradingQs.length === 0 && <p className="p-3 rounded-xl bg-amber-50 text-amber-900 text-sm">Không tìm thấy đề gốc tương ứng. Chưa thể hiển thị từng câu để chấm. Vui lòng kiểm tra kho đề.</p>}
                   {gradingQs.map((q, i) => {
                     const value = gradingSubmission.answers?.[q.id];
@@ -12555,6 +12558,7 @@ useEffect(() => {
                       placeholder="Nhận xét về bài làm của học sinh..." className="w-full border border-slate-300 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
                   </label>
                   <div className="p-3 rounded-xl bg-blue-50 text-xs text-blue-900">Chấm tự luận thủ công. AI chấm theo band IELTS Writing/Speaking chưa được tích hợp; giáo viên xác nhận điểm chính thức.</div>
+                  </>}
                   {gradingError && <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-700">{gradingError}</div>}
                 </div>
                 <div className="p-4 border-t border-slate-200 flex flex-wrap justify-end gap-2">
@@ -12564,8 +12568,10 @@ useEffect(() => {
                     {deletingSubmission ? 'Đang xóa…' : 'Xóa riêng lần làm bài này'}
                   </button>
                   <button type="button" disabled={gradingSaving || deletingSubmission} onClick={() => setGradingSubmission(null)} className="px-4 py-2 border border-slate-300 rounded-xl text-sm font-semibold">Đóng</button>
+                  {gradingSubmission.source!=='paper'&&
                   <button type="button" disabled={gradingSaving || deletingSubmission || gradingQs.length === 0} onClick={() => handleSaveManualGrading()}
                     className="px-4 py-2 bg-blue-600 disabled:opacity-50 hover:bg-blue-700 text-white rounded-xl text-sm font-bold">{gradingSaving ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}</button>
+                  }
                 </div>
               </div>
             </div>
