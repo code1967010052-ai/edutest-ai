@@ -16,6 +16,10 @@ globalThis.localStorage={getItem:key=>store.get(key)??null,setItem:(k,v)=>store.
 globalThis.window={location:{search:'?exam=math',origin:'https://example.org',href:'https://example.org/?exam=math'},history:{replaceState(){}},
   addEventListener(){},removeEventListener(){},confirm:()=>true,navigator:{onLine:true}};
 globalThis.document={documentElement:{style:{}},body:{style:{}},addEventListener(){},removeEventListener(){}};
+const announcements=[];
+globalThis.SpeechSynthesisUtterance=class{constructor(text){this.text=text}};
+window.speechSynthesis={getVoices:()=>[{lang:'vi-VN',name:'Hoài My'}],cancel(){},speak:u=>announcements.push(u.text)};
+window.navigator.userActivation={isActive:true};
 const ref=(...args)=>args.at(-1);
 const doc=(id,value)=>({id,data:()=>value,exists:()=>!!value});
 let notify=()=>{},directoryReads=0,examReads=0;
@@ -58,6 +62,7 @@ try{
   assert.equal(name().props.value,'Lê Đức An');
   await click('Bắt đầu thi');
   const radio=()=>tree.root.findAllByProps({type:'radio'})[0];
+  assert(announcements.at(-1).includes('bắt đầu'));
   await act(async()=>radio().props.onChange());
   const key=[...store.keys()].find(k=>k.startsWith('edutest_session_task_guest_'));
   const first=JSON.parse(store.get(key));
@@ -65,6 +70,7 @@ try{
   await mount();
   assert.equal(name().props.value,'Lê Đức An');
   await click('Tiếp tục làm bài');
+  assert(announcements.at(-1).includes('tiếp tục'));
   assert.equal(JSON.parse(store.get(key)).deadline,first.deadline);
   assert(radio().props.checked);
   exam.answerRevision='corrected';
@@ -90,6 +96,14 @@ try{
   store.set('edutest_session_user_v1',JSON.stringify(student));
   window.location.search='';
   await mount();
+  assert(announcements.at(-1).includes('thông báo mới'));
+  assert.equal(tree.root.findAllByProps({'data-greeting':''}).length,0);
+  const bell=()=>tree.root.findAllByType('button').find(b=>b.props['aria-label']?.startsWith('Thông báo học sinh'));
+  act(()=>bell().props.onClick());
+  assert(text(tree.root).includes('Đánh dấu đã đọc'));
+  await click('Đánh dấu đã đọc');
+  assert(bell().props['aria-label'].includes('0 chưa đọc'));
+  act(()=>bell().props.onClick());
   await click('Bài được giao');
   const search=()=>tree.root.findByProps({'aria-label':'Tìm tên đề hoặc tên thầy cô'});
   for(const [term,visible] of [['cô Lan',false],['co ha',true],['bai mau',true]]){

@@ -1,3 +1,5 @@
+import StudentNotices from './components/StudentNotices.jsx';
+import {speakAiVoice,stopAnnouncement} from './announcements.js';
 import ExamResults from './components/ExamResults.jsx';
 import {changes, gradeUpdate, refreshKeys} from './regrade.js';
 import StudentDesk,{BrowserGuide} from './components/StudentDesk.jsx';
@@ -1410,43 +1412,6 @@ async function ensureXlsxLib() {
 }
 
 // V29: Ưu tiên giọng nữ tiếng Việt và đọc chậm, rõ cho học sinh.
-// Web Speech phụ thuộc các giọng đã được cài trên thiết bị/trình duyệt.
-function chooseEduVietnameseVoice() {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  const vietnamese = voices.filter(v => /^vi(?:-|$)/i.test(v.lang || ''));
-  if (!vietnamese.length) return null;
-  const femaleHints = /hoai.?my|hoài.?my|female|woman|nữ|linh|mai|thao|thảo|an.?nhi|ngoc|ngọc|google tiếng việt/i;
-  const maleHints = /nam.?minh|\bmale\b|\bman\b|giọng nam/i;
-  const score = v => {
-    const name = v.name || '';
-    return (femaleHints.test(name.toLowerCase()) ? 100 : 0)
-      - (maleHints.test(name.toLowerCase()) ? 100 : 0)
-      + (v.localService ? 2 : 5)
-      + (/vi-VN/i.test(v.lang || '') ? 10 : 0);
-  };
-  return [...vietnamese].sort((a, b) => score(b) - score(a))[0];
-}
-
-function speakAiVoice(text, enabled = true) {
-  if (!enabled || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  try {
-    const synthesis = window.speechSynthesis;
-    synthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(String(text));
-    utter.lang = 'vi-VN';
-    utter.rate = 0.88; // Nhịp đọc chậm, dễ nghe cho học sinh
-    utter.pitch = 1.1; // Không dùng pitch để giả giọng nữ nếu máy không có giọng nữ
-    utter.volume = 1;
-    const voice = chooseEduVietnameseVoice();
-    if (voice) utter.voice = voice;
-    synthesis.speak(utter);
-  } catch (e) {
-    console.warn('Speech synthesis skipped:', e);
-  }
-}
-
-
 function playParentAlertSound() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -2032,9 +1997,11 @@ export default function App() {
 
   // Cỡ chữ toàn trang
   const [fontScale, setFontScale] = useState(() => Number(localStorage.getItem('edutest_font_scale')) || 105);
-  const greeting=useTeacherGreeting(currentUser?.role==='teacher',chooseEduVietnameseVoice);
-  const [voiceEnabled, setVoiceEnabled] = useState(() => localStorage.getItem('edutest_voice_enabled') !== 'false');
+  const greeting=useTeacherGreeting(currentUser?.role);
+  const voiceEnabled=currentUser?.role==='student'||greeting.enabled;
   const [notifOpen, setNotifOpen] = useState(false);
+  const welcomedStudent=useRef('');
+  useEffect(()=>{if(!currentUser)welcomedStudent.current=''},[currentUser]);
   // Chỉ ẩn thông báo của tài khoản/đơn vị hiện tại; KHÔNG xóa bài nộp Firestore.
   const [dismissedNoticeIds, setDismissedNoticeIds] = useState([]);
   const noticeStorageKey = `edutest_dismissed_notices_${currentUser?.id || 'guest'}_${selectedWorkspaceId || 'all'}`;
@@ -2053,9 +2020,11 @@ export default function App() {
   };
   const fiveMinWarnedRef = useRef(false);
 
-  useEffect(() => {
-    localStorage.setItem('edutest_voice_enabled', String(voiceEnabled));
-  }, [voiceEnabled]);
+  useEffect(()=>{
+    const onPlay=e=>{if(e.target?.tagName==='AUDIO')stopAnnouncement()};
+    document.addEventListener('play',onPlay,true);
+    return ()=>document.removeEventListener('play',onPlay,true);
+  },[]);
 
   // Khóa cuộn trang nền phía sau khi mở thanh điều hướng trên điện thoại
   useEffect(() => {
@@ -2753,7 +2722,7 @@ export default function App() {
             setNewAdminUser(data.username);
             setActiveTab('dashboard');
             setLoadingLogin(false);
-            speakAiVoice('Xin chào Quản trị viên! Chúc bạn một ngày làm việc hiệu quả. Hệ thống EduTest AI hoạt động ổn định và sẵn sàng đồng hành cùng bạn.', voiceEnabled);
+
             return;
           }
         }
@@ -5152,6 +5121,9 @@ export default function App() {
         assignmentOrExam.shuffleMode || 'none',
         assignmentOrExam.shuffleQuestionIds || []
       );
+      if(!saved?.queued && deadline>Date.now()){
+        speakAiVoice(saved?'Em hãy tiếp tục làm bài nhé.':'Thời gian làm bài bắt đầu. Chúc em làm bài thật tốt!');
+      }
       if(participant.guest)setCurrentUser(participant);
       setIsTeacherPreview(false);
       setPreviewResultData(null);
@@ -7094,8 +7066,25 @@ useEffect(() => {
               </div>
             )}
 
-            {/* Khung Quản trị viên (Profile Capsule & Răng cưa) */}
+            {/* Khung tài khoản */}
             <div className="col-start-3 row-start-1 md:col-start-4 lg:col-start-3 justify-self-end flex items-center shrink-0">
+              {currentUser.role==='student' && attemptOwner===currentUser.id && linkLoaded===true &&
+                <StudentNotices key={currentUser.id} welcomed={welcomedStudent} user={{...currentUser,...students.find(s=>s.id===currentUser.id)}}
+                  assignments={assignments} submissions={submissions} released={isReleasedForStudent}
+                  announce={speakAiVoice} open={notifOpen} toggle={value=>{setProfileMenuOpen(false);setNotifOpen(value)}}
+                  onSelect={({a,result})=>{
+                    if(result){
+                      setHistoryId(a.id);
+                      setOpenStudentReviewId('');
+                      setActiveTab('student_results');
+                    }else{
+                      const code=a.shareCode||a.id;
+                      window.history?.replaceState({},'', '?exam='+encodeURIComponent(code));
+                      setExamIdentityClass('');setExamIdentityNote('');
+                      setExamJoinPasswordInput('');setExamJoinError('');setPendingExamCode(code);
+                    }
+                  }}/>}
+
               <div className="relative">
                 <button
                   type="button"
@@ -7252,16 +7241,18 @@ useEffect(() => {
             {/* Chuông thông báo: Trên điện thoại (<md) nằm bên cạnh khung chọn lớp; trên Tablet/PC (md+) nằm ngang hàng gần khung Quản trị viên với khoảng cách thoáng */}
             {currentUser.role !== 'student' && (
               <div className="relative col-start-3 row-start-2 justify-self-end md:col-start-3 md:row-start-1 md:justify-self-end lg:col-start-2 lg:row-start-1 lg:justify-self-end md:mr-2 shrink-0 flex items-center gap-1">
-                {currentUser.role==='teacher'&&<button type="button" data-greeting="" title={greeting.label} aria-label={greeting.label}
+                <button type="button" data-greeting="" title={greeting.label} aria-label={greeting.label}
                   aria-pressed={greeting.enabled} onClick={greeting.toggle} className="w-10 h-10 rounded-full bg-white border border-blue-100 text-blue-800 grid place-items-center">
                   {greeting.enabled?<Volume2 size={20}/>:<VolumeX size={20}/>}
-                </button>}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setWsDropdownOpen(false);
                     setProfileMenuOpen(false);
                     setNotifOpen(!notifOpen);
+                    if(!notifOpen && notifCount && greeting.enabled)
+                      speakAiVoice('Thầy cô có bài nộp của học sinh. Vui lòng kiểm tra danh sách.');
                   }}
                   className="w-10 h-10 rounded-full bg-white hover:bg-blue-50/90 border border-blue-100/90 shadow-[0_4px_14px_rgba(30,64,175,0.09)] text-[#0F1E3D] relative flex items-center justify-center transition"
                   aria-label="Thông báo"
