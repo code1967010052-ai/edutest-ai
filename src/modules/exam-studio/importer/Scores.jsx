@@ -25,7 +25,7 @@ export function QuestionScore({q,patch}){
 }
 export function Scores({doc,change,summary}){
   const [error,setError]=useState('');
-  const [allocatedDoc,setAllocatedDoc]=useState(null);
+  const [allocated,setAllocated]=useState(false);
   const target=doc.targetScore??doc.declaredTotalPoints??10;
   const diff=(Math.round(target*100)-Math.round(summary.totalPoints*100))/100;
   const scoreWarnings=Array.isArray(doc.scoreWarnings)?doc.scoreWarnings:[];
@@ -34,13 +34,13 @@ export function Scores({doc,change,summary}){
       const next=allocate(doc,target);
       setError('');
       change(next);
-      setAllocatedDoc(next);
-    }catch(e){setAllocatedDoc(null);setError(e.message);}
+      setAllocated(true);
+    }catch(e){setAllocated(false);setError(e.message);}
   }
   return <div className="flex flex-wrap items-center gap-2 text-sm">
-    <label>Tổng điểm mong muốn <ScoreInput label="Tổng điểm mong muốn" value={target} onChange={targetScore=>{setError('');change({...doc,targetScore});}}/></label>
+    <label>Tổng điểm mong muốn <ScoreInput label="Tổng điểm mong muốn" value={target} onChange={targetScore=>{setAllocated(false);setError('');change({...doc,targetScore});}}/></label>
     <button type="button" onClick={divide} title="Chia lại điểm cho toàn bộ câu hỏi. Có thể hoàn tác." className="px-3 py-1 bg-blue-700 text-white rounded-lg">Chia điểm</button>
-    {allocatedDoc===doc&&<span role="status" className="text-emerald-800">Đã chia điểm cho {summary.questionCount} thành phần.</span>}
+    {allocated&&!diff&&<span role="status" className="text-emerald-800">Đã chia điểm cho {summary.questionCount} thành phần.</span>}
     <strong>Thực tế {summary.totalPoints}</strong>
     {!!diff&&<span className="text-amber-800">{diff>0?'Thiếu':'Thừa'} {Math.abs(diff)} điểm</span>}
     {scoreWarnings.length>0&&<span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded" title={scoreWarnings.join('\n')}>⚠ Chênh điểm so với tài liệu ({scoreWarnings.length})</span>}
