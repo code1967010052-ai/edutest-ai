@@ -51,9 +51,23 @@ export function updateNode(doc,id,patch) {
 export const contentOrder = t => t.contentOrder || ['instruction','passage'];
 
 function audio(node,scope, fallback=0) {
-  if (!node.audioUrl) return null;
+  if (!node?.audioUrl) return null;
   return {id:scope+'-'+node.id,scope,url:node.audioUrl,name:node.audioName || '',
     maxPlays:Number(node.maxPlays ?? fallback), seek:node.allowSeek !== false};
+}
+
+function taskRuns(section, task) {
+  const runs = [];
+  for (const question of task.questions) {
+    const origin = question.inheritedTask;
+    const usesContext = origin && (origin.instruction || origin.passage || origin.audioUrl || section.audioUrl ||
+      origin.sectionAudio || origin.example || question.type === 'listen_tick_cross');
+    const context = usesContext ? origin : null;
+    const last = runs.at(-1);
+    if (last && last.context?.id === context?.id) last.questions.push(question);
+    else runs.push({ context, questions: [question] });
+  }
+  return runs;
 }
 
 export async function projectStudio(source) {
@@ -61,26 +75,33 @@ export async function projectStudio(source) {
   const base=await convertImportDocToPrimaryQuestions(doc,{keepExample:false});
   const byId=new Map(base.questions.map(q=>[q.id,q]));
   const questions=[];
-  for (const sec of doc.sections) for (const task of sec.tasks) {
-    const sectionAudio=audio(sec,'Section');
-    const taskAudio=audio(task,'Task',doc.maxPlays);
-    const stem=contentOrder(task).map(k=>task[k]).filter(Boolean);
-    if (task.example && !task.example.matchNumber && doc.keepExample!==false) stem.push(task.example.text);
-    const exampleImage = doc.keepExample !== false && doc.mediaMap[task.example?.mediaIds?.[0]]?.dataUrl;
-    const firstQuestion = task.questions.find(q => !q.isExample);
-    const firstTick = task.questions.find(q=>q.type==='listen_tick_cross' && !q.isExample);
-    const tickExample = task.questions.find(q=>q.type==='listen_tick_cross' && q.isExample);
-    for (const q of task.questions) {
+  for (const sec of doc.sections) for (const task of sec.tasks) for (const [runIndex, run] of taskRuns(sec, task).entries()) {
+    const { context, questions: rows } = run;
+    const sectionAudio = context ? audio(context.sectionAudio, 'Section') : audio(sec, 'Section');
+    const taskAudio = audio(task, 'Task', doc.maxPlays);
+    const originalAudio = audio(context, 'Task', doc.maxPlays);
+    const stem = contentOrder(task).map(key => task[key]).filter(Boolean);
+    if (context) stem.push(...contentOrder(context).map(key => context[key]).filter(Boolean));
+    const example = task.example || context?.example;
+    if (example && !example.matchNumber && doc.keepExample !== false) stem.push(example.text);
+    const exampleImage = doc.keepExample !== false && doc.mediaMap[example?.mediaIds?.[0]]?.dataUrl;
+    const firstQuestion = rows.find(q => !q.isExample);
+    const firstTick = rows.find(q => q.type === 'listen_tick_cross' && !q.isExample);
+    const tickExample = rows.find(q => q.type === 'listen_tick_cross' && q.isExample);
+    const groupId = task.ungrouped && !stem.length && !exampleImage && !taskAudio && !originalAudio && !sectionAudio && !firstTick
+      ? '' : context || runIndex ? task.id + '-part-' + runIndex : task.id;
+    for (const q of rows) {
       if(q.isExample) { if (q.prompt && doc.keepExample !== false) stem.push(q.prompt); continue; }
       const item=byId.get(q.id);
       const complexTF=q.type==='true_false' && q.statements?.length;
       questions.push({
-        ...item,...(q.multiple && q.type!=='listen_tick_cross'?{multiple:true}:{}), sectionId:sec.id, groupTitle:[sec.title,task.title].filter(Boolean).join(' · '),
+        ...item,...(q.multiple && q.type!=='listen_tick_cross'?{multiple:true}:{}), sectionId:sec.id, groupId,
+        groupTitle: groupId ? [sec.title,task.title].filter(Boolean).join(' · ') : '',
         ...(q===firstTick && tickExample && doc.keepExample!==false && ['0','1'].includes(String(tickExample.answer)) ? {
           groupExample: String(tickExample.answer)==='0' ? '✓' : '✗',
           groupExampleImage: doc.mediaMap[tickExample.mediaIds?.[0]]?.dataUrl || '',
         } : {}),
-        ...(q.type === 'matching' && task.example?.matchNumber && exampleImage
+        ...(q.type === 'matching' && example?.matchNumber && exampleImage
           ? {matching: {...item.matching, example: {text: '0', imageUrl: exampleImage}}}
           : q === firstQuestion && exampleImage ? {studioExampleImage: exampleImage} : {}),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
@@ -89,7 +110,7 @@ export async function projectStudio(source) {
         correctionText:q.correctionText || '', explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
         prefixText:q.prefixText || '', passage:q.passage || '', answer:q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
-        studioAudio:[audio(doc.examAudio || { }, "Toàn đề"),sectionAudio,taskAudio,audio(q,'Câu'),
+        studioAudio:[audio(doc.examAudio || { }, "Toàn đề"),sectionAudio,taskAudio,originalAudio,audio(q,'Câu'),
           ...(q.pairs||[]).map((p,i)=>p.pairAudio&&audio(p.pairAudio,'Cặp '+(i+1)))].filter(Boolean),
         extraImages:(q.mediaIds || []).slice(1).map(id=>doc.mediaMap[id]?.dataUrl).filter(Boolean),
       });

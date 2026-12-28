@@ -3,6 +3,30 @@ import assert from 'node:assert/strict';
 import {fromQuestions,projectStudio,packStudio,unpackStudio,validateStudio,updateNode,numbered} from '../src/modules/exam-studio/importer/studioModel.js';
 import {relocate,insertAt} from '../src/modules/exam-studio/importer/structure.js';
 import {buildAnswerSheet} from '../src/modules/exam-studio/answerSheet.js';
+import {groupQuestions, taskChoices, ungroupTask} from '../src/modules/exam-studio/importer/taskGroups.js';
+
+test('Group selected cards across tasks and dissolve without losing questions or shared materials', async () => {
+  const doc = fromQuestions([
+    { ...items[0], groupId: 'reading' },
+    { ...items[1], groupId: 'reading' },
+    { ...items[2], groupId: 'listening' },
+  ], meta);
+  const section = doc.sections[0];
+  section.tasks[0].passage = 'Đoạn đọc cần giữ';
+  section.tasks[1].audioUrl = 'https://example.invalid/listening.mp3';
+  const grouped = groupQuestions(doc, ['c', 'b'], {
+    id: 'new-task', title: 'Nhóm ôn tập', taskType: 'general', questions: [],
+  });
+  assert.deepEqual(grouped.sections[0].tasks.map(task => task.questions.map(q => q.id)), [['a'], ['b', 'c']]);
+  const separated = ungroupTask(grouped, section.id, 'new-task');
+  assert.equal(separated.sections[0].tasks[1].ungrouped, true);
+  assert.deepEqual(taskChoices(separated).flatMap(choice => choice.questions.map(q => q.id)), ['a', 'b', 'c']);
+  const exam = await projectStudio(separated);
+  assert.equal(exam.totalScore, 6);
+  assert.deepEqual(exam.questions[1].statements, items[1].statements);
+  assert.match(exam.questions[1].groupStem, /Đoạn đọc cần giữ/);
+  assert.equal(exam.questions[2].studioAudio[0].url, section.tasks[1].audioUrl);
+});
 
 test('Binary display keeps answer keys, text, and paper choice indices',async()=>{
   const doc=fromQuestions([{id:'pic',groupId:'g',type:'mcq',listeningPictureKind:'tick',prompt:'A blue bag',options:['✓','✗'],answer:'1',points:1},

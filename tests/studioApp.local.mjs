@@ -70,7 +70,9 @@ try{
   act(()=>speaker('Tắt giọng chào mừng').props.onClick());
   assert.equal(cancellations,1);
   act(()=>tree.unmount());
-  await act(async()=>{tree=create(React.createElement(mod.exports.default));});
+  await act(async()=>{tree=create(React.createElement(mod.exports.default), {
+    createNodeMock: element => element.type === 'dialog' ? { showModal() {} } : null,
+  });});
   assert.equal(spoken.length,1);
   act(()=>speaker('Bật giọng chào mừng').props.onClick());
   assert.equal(spoken.length,2);
@@ -93,6 +95,18 @@ try{
   assert(tree.root.findAllByType('textarea').some(n=>n.props.value===src));
   await click('Mở Exam Studio');
   assert(tree.root.findAllByProps({'data-answer':true}).some(x=>x.props.value==='book'));
+  assert(!text(tree.root).includes('+ Section'));
+  const beforeGrouping = tree.root.findAllByProps({'aria-label':'Tên Task'}).length;
+  await click('Tạo nhóm câu hỏi');
+  const picker = tree.root.findAllByType('dialog').find(node => text(node).includes('Chọn câu để đưa vào nhóm'));
+  act(() => picker.findAllByType('input').find(node => node.props.type === 'checkbox').props.onChange());
+  act(() => picker.findByType('form').props.onSubmit({preventDefault(){}}));
+  const groupDelete = tree.root.findAllByProps({'aria-label':'Tách Task'})[0];
+  act(() => groupDelete.props.onClick());
+  assert.equal(tree.root.findAllByProps({'aria-label':'Tên Task'}).length, beforeGrouping - 1);
+  assert(tree.root.findAllByProps({'data-answer':true}).some(node => node.props.value === 'book'));
+  await click('Hoàn tác');
+  await click('Hoàn tác');
   assert(!tree.root.findAllByType('textarea').some(n=>n.props.rows===6&&n.props.value===src));
   const answerField=()=>tree.root.findAllByProps({'data-answer':true})[0];
   act(()=>answerField().props.onChange({target:{value:'manual'}}));
@@ -233,16 +247,18 @@ try{
   const choose=(left,right)=>{
     for(const v of [left,right])act(()=>cards().find(x=>text(x).includes(v)).props.onClick());
   };
+  const builderIndex = size => tree.root.findAllByProps({'aria-label':'Hàng đáp án'})
+    .findIndex(board => board.findAllByType('button').length === size);
   await mount();
   const option=()=>tree.root.findAllByProps({type:'radio'}).find(x=>x.parent.findAllByProps({content:'5'}).length);
   if(saved.questions[0].type==='mcq')act(()=>option().props.onChange());
   choose('A whole sentence','Một câu.');
-  for(const c of ['q','u','ả','l','ê'])take(0,c);
-  for(const c of ['This is','my','book.'])take(1,c);
+  for(const c of ['q','u','ả','l','ê'])take(builderIndex(5),c);
+  for(const c of ['This is','my','book.'])take(builderIndex(3),c);
   act(()=>tree.unmount());
   await mount();
-  assert.equal(row(0).map(text).join(''),'quảlê');
-  assert.equal(row(1).map(text).join(' '),'This is my book.');
+  assert.equal(row(builderIndex(5)).map(text).join(''),'quảlê');
+  assert.equal(row(builderIndex(3)).map(text).join(' '),'This is my book.');
   if(saved.questions[0].type==='mcq')assert(option().props.checked);
   assert.equal(tree.root.findAllByType('line').filter(x=>x.props.stroke==='#0284c7').length,1);
   choose('Two','Hai');
@@ -253,25 +269,31 @@ try{
   if(saved.questions[0].type==='mcq')assert.equal(submitted[0].answers[saved.questions[0].id],saved.questions[0].answer);
   assert(!storage.has('edutest_session_task_'+user.id));
   await click('Luyện tập');
-  await click('Bỏ qua');
   const practice=()=>tree.root.findByProps({'aria-label':'Góc luyện tập'});
   assert.equal(saved.questions[0].type,'mcq');
   const practiceCard=v=>practice().findAllByType('button').find(b=>b.props.className?.startsWith('match-card')&&text(b).includes(v));
-  for(const v of ['A whole sentence','Một câu.','Two','Hai'])act(()=>practiceCard(v).props.onClick());
-  await click('Kiểm tra đáp án');
-  assert(text(practice()).includes('2/2 cặp'));
-  await click('Câu tiếp theo');
-  for(const c of ['q','u','ả','l','ê'])take(0,c);
-  await click('Kiểm tra đáp án');
-  assert(text(practice()).includes('Chính xác'));
-  await click('Câu tiếp theo');
-  for(const c of ['This is','wrong','book.'])take(0,c);
-  await click('Kiểm tra đáp án');
-  assert(text(practice()).includes('Chưa đúng'));
-  await click('Thử lại');
-  for(const c of ['This is','my','book.'])take(0,c);
-  await click('Kiểm tra đáp án');
-  await click('Tổng kết');
+  for (let i = 0; i < 4; i++) {
+    if (practiceCard('Two')) {
+      for (const label of ['A whole sentence','Một câu.','Two','Hai']) act(() => practiceCard(label).props.onClick());
+      await click('Kiểm tra đáp án');
+      assert(text(practice()).includes('2/2 cặp'));
+    } else if (builderIndex(5) !== -1) {
+      for (const letter of ['q','u','ả','l','ê']) take(0, letter);
+      await click('Kiểm tra đáp án');
+      assert(text(practice()).includes('Chính xác'));
+    } else if (builderIndex(3) !== -1) {
+      for (const word of ['This is','wrong','book.']) take(0, word);
+      await click('Kiểm tra đáp án');
+      assert(text(practice()).includes('Chưa đúng'));
+      await click('Thử lại');
+      for (const word of ['This is','my','book.']) take(0, word);
+      await click('Kiểm tra đáp án');
+    } else {
+      await click('Bỏ qua');
+      continue;
+    }
+    await click(i === 3 ? 'Tổng kết' : 'Câu tiếp theo');
+  }
   assert(text(practice()).includes('3/4 câu đúng'));
   await click('Đóng');
   await click('Chơi thử thách');

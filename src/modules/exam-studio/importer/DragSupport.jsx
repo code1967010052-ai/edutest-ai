@@ -208,7 +208,7 @@ export function EmptyDropZone({ kind, parent, label = 'Thả vào đây', change
   );
 }
 
-export function InsertQuestionSlot({ onClick, onAddSection, label = '+ Thêm câu hỏi', compact = false }) {
+export function InsertQuestionSlot({ onClick, onGroup, label = '+ Thêm câu hỏi', compact = false }) {
   return (
     <div className={`studio-insert-slot ${compact ? 'py-0.5' : 'py-1'}`}>
       <span className="studio-insert-line" aria-hidden="true" />
@@ -219,7 +219,7 @@ export function InsertQuestionSlot({ onClick, onAddSection, label = '+ Thêm câ
       >
         {label}
       </button>
-      {onAddSection && <button type="button" className="studio-insert-btn" onClick={onAddSection}>+ Section</button>}
+      {onGroup && <button type="button" className="studio-insert-btn" onClick={onGroup}>Tạo nhóm câu hỏi</button>}
       <span className="studio-insert-line" aria-hidden="true" />
     </div>
   );

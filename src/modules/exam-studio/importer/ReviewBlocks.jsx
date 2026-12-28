@@ -1,7 +1,7 @@
 import React from 'react';
 
 const labels = {
-  header: 'Đầu đề', section: 'Section', instruction: 'Hướng dẫn Task',
+  header: 'Đầu đề', instruction: 'Hướng dẫn Task',
   passage: 'Đoạn đọc chung', example: 'Ví dụ', question: 'Câu hỏi',
   answerKeyRaw: 'Đáp án giáo viên', audioScriptRaw: 'Kịch bản nghe',
 };
@@ -31,9 +31,7 @@ export function moveBlock(doc, block, from, to, taskId, points) {
   if (from === 'answerKeyRaw' || from === 'audioScriptRaw') next[from] = '';
   const text = block.prompt || '';
   if (to === 'header') next.headerBlocks.push(block);
-  else if (to === 'section') {
-    next.sections.push({ id: crypto.randomUUID(), title: text, tasks: [], sourceBlock: block });
-  } else if (to === 'answerKeyRaw' || to === 'audioScriptRaw') {
+  else if (to === 'answerKeyRaw' || to === 'audioScriptRaw') {
     next[to] = [next[to], text].filter(Boolean).join('\n');
   } else {
     if (!target) {

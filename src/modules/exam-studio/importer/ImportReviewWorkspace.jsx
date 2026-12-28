@@ -34,8 +34,9 @@ import { newMatch, newPair } from './matching.js';
 import {tickCrossColors} from '../../../tickCrossColors.js';
 import { MatchingEditor, editSide } from './MatchingEditor.jsx';
 import { AudioPanel } from './StudioAudio.jsx';
-import { insertAt } from './structure.js';
 import { numbered, updateNode } from './studioModel.js';
+import { groupQuestions, taskChoices, ungroupTask } from './taskGroups.js';
+import TaskPicker from './TaskPicker.jsx';
 import { useCardDrag, EmptyDropZone, InsertQuestionSlot, useStudioDragScroll } from './DragSupport.jsx';
 import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 import DocxPageSheet from './DocxPageSheet.jsx';
@@ -863,7 +864,7 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
 function DraggableTaskCard({
   sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, canCrop,
   change, patch, upload, onBusy, addQuestionToTask, deleteQuestion, duplicateQuestion,
-  updateTask, attachImage, onStartCrop, addSection, defaultPoints, openAudioIds, toggleAudioId,
+  updateTask, attachImage, onStartCrop, openTaskPicker, openAudioIds, toggleAudioId,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'tasks',
@@ -883,7 +884,7 @@ function DraggableTaskCard({
       className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 ${dragClass}`}
     >
       {/* HÀNG 1: TÊN TASK GỌN | ĐỀ BÀI SONG NGỮ CHIẾM TOÀN BỘ CHIỀU RỘNG CÒN LẠI */}
-      <div className="studio-drag-header flex items-start gap-2">
+      {!task.ungrouped && <div className="studio-drag-header flex items-start gap-2">
         <div className="flex items-center gap-1 pt-1.5 shrink-0">
           <span className="text-xs text-slate-400 select-none" title="Giữ và kéo khung Task để thay đổi thứ tự">⋮⋮</span>
           <button
@@ -918,25 +919,18 @@ function DraggableTaskCard({
             onChange={(e) => patch(task.id)({ instruction: e.target.value })}
           />
         </div>
-        <button type="button" title="Xóa Task" aria-label="Xóa Task"
+        <button type="button" title="Tách Task và giữ lại các câu hỏi" aria-label="Tách Task"
           className="shrink-0 rounded-lg border border-red-200 bg-white p-2 text-red-700 hover:bg-red-50"
-          onClick={() => {
-            const count = task.questions.length;
-            if (count && !window.confirm(`Xóa “${task.title}” và ${count} câu hỏi trong Task này?`)) return;
-            change(doc => numbered({
-              ...doc,
-              sections: doc.sections.map(section => section.id === sec.id
-                ? { ...section, tasks: section.tasks.filter(item => item.id !== task.id) }
-                : section),
-            }));
-          }}>
+          onClick={() => change(doc => ungroupTask(doc, sec.id, task.id))}>
           <Trash2 className="h-4 w-4" aria-hidden="true" />
         </button>
-      </div>
+      </div>}
 
-      {!isCollapsed && (
+      {(!isCollapsed || task.ungrouped) && (
         <div className="space-y-2.5">
           {/* HÀNG 2: NÚT ÂM THANH GỌN + CẢNH BÁO + MENU BỔ SUNG THU GỌN */}
+          {(!task.ungrouped || task.audioUrl || task.passage || task.instruction || task.example) && <>
+          {task.ungrouped && task.instruction && <p className="whitespace-pre-wrap text-sm">{task.instruction}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1027,17 +1021,18 @@ function DraggableTaskCard({
                   pageNumber: task.pageNumber || 1, label: 'Ví dụ'})}>Cắt ảnh</button>}
             </div>
           )}
+          </>}
 
           {/* DANH SÁCH CÂU HỎI + NÚT "+ THÊM CÂU HỎI" GIỮA CÁC CÂU VÀ ĐẦU/CUỐI TASK */}
           <div className="space-y-1">
             {task.questions.length === 0 ? (
               <div className="space-y-1.5">
                 <EmptyDropZone kind="questions" parent={task.id} label="Kéo thả câu hỏi vào đây" change={change} />
-                <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, 0)} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                <InsertQuestionSlot onGroup={openTaskPicker} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
               </div>
             ) : (
               <>
-                <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, 0)} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                <InsertQuestionSlot onGroup={openTaskPicker} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
                 {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
                   <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
                     setStyle={binaryStyle=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.map(item=>item.type==='listen_tick_cross'?{...item,binaryStyle}:item)}))}
@@ -1088,7 +1083,7 @@ function DraggableTaskCard({
                         onToggleAudio={() => toggleAudioId(q.id)}
                       />
                     )}
-                    <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, qIdx + 1)} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
+                    <InsertQuestionSlot onGroup={openTaskPicker} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
                   </React.Fragment>
                 ))}
               </>
@@ -1100,112 +1095,6 @@ function DraggableTaskCard({
   );
 }
 
-// Khung Section tinh giản: bỏ thanh "+ Thêm âm thanh · Section" khỏi giao diện chính (vẫn bảo toàn âm thanh Section của đề cũ nếu đã có)
-function DraggableSectionCard({
-  sec, si, importDoc, mediaList, canCrop, collapsedTasks, setCollapsedTasks,
-  change, patch, upload, onBusy, updateSections, addQuestionToTask, deleteQuestion,
-  duplicateQuestion, updateTask, attachImage, onStartCrop, addSection, defaultPoints,
-  openAudioIds, toggleAudioId,
-}) {
-  const { props, dragClass } = useCardDrag({
-    kind: 'sections',
-    parent: null,
-    id: sec.id,
-    change,
-  });
-
-  return (
-    <div
-      {...props}
-      className={`studio-draggable-card rounded-2xl border border-slate-300 bg-white overflow-hidden shadow-sm ${dragClass}`}
-    >
-      <div className="studio-drag-header bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-1 min-w-[180px]">
-          <span className="text-slate-400 select-none text-xs" title="Giữ và kéo khung Section để đổi vị trí">⋮⋮</span>
-          <input
-            type="text"
-            aria-label={`Tên Section ${si + 1}`}
-            value={sec.title}
-            onChange={(e) => {
-              const val = e.target.value;
-              updateSections((secs) => secs.map((s) => (s.id === sec.id ? { ...s, title: val } : s)));
-            }}
-            className="bg-transparent font-extrabold text-sm text-white outline-none flex-1"
-          />
-        </div>
-        <div className="flex items-center gap-2 text-[11px] font-semibold">
-          <button
-            type="button"
-            className="px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white"
-            onClick={() =>
-              updateSections((ss) =>
-                ss.map((s) => (s.id === sec.id ? { ...s, tasks: [...s.tasks, newTask(s.tasks.length + 1)] } : s))
-              )
-            }
-          >
-            + Task
-          </button>
-          <span className="bg-white/15 px-2 py-1 rounded">
-            {(sec.tasks || []).length} Tasks • {(sec.tasks || []).reduce((n, t) => n + (t.questions?.length || 0), 0)} câu
-          </span>
-          <button type="button" className="inline-flex items-center gap-1 rounded bg-red-900 px-2 py-1 text-white hover:bg-red-800"
-            onClick={() => {
-              const count = sec.tasks.reduce((sum, task) => sum + task.questions.length, 0);
-              if (count && !window.confirm(`Xóa “${sec.title}” và ${count} câu hỏi trong phần này?`)) return;
-              updateSections(sections => sections.filter(section => section.id !== sec.id));
-            }}>
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Xóa Section
-          </button>
-        </div>
-      </div>
-
-      {sec.scoreWarning && (
-        <div className="px-3 pt-2">
-          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-semibold text-amber-900">
-            ⚠ {sec.scoreWarning}
-          </div>
-        </div>
-      )}
-
-      {/* Bảo toàn dữ liệu âm thanh Section của đề cũ nếu đã tồn tại */}
-      {sec.audioUrl && (
-        <div className="px-3 pt-2">
-          <AudioPanel compact node={sec} scope="Section (đề cũ)" patch={patch(sec.id)} upload={upload} onBusy={onBusy} />
-        </div>
-      )}
-
-      <div className="p-3 space-y-3">
-        {!sec.tasks.length && <EmptyDropZone kind="tasks" parent={sec.id} label="Kéo thả Task vào Section này" change={change} />}
-        {sec.tasks.map((task) => (
-          <DraggableTaskCard
-            key={task.id}
-            sec={sec}
-            task={task}
-            isCollapsed={Boolean(collapsedTasks[task.id])}
-            onToggleCollapse={() => setCollapsedTasks((prev) => ({ ...prev, [task.id]: !prev[task.id] }))}
-            importDoc={importDoc}
-            mediaList={mediaList}
-            canCrop={canCrop}
-            change={change}
-            patch={patch}
-            upload={upload}
-            onBusy={onBusy}
-            addQuestionToTask={addQuestionToTask}
-            addSection={addSection}
-            deleteQuestion={deleteQuestion}
-            duplicateQuestion={duplicateQuestion}
-            updateTask={updateTask}
-            attachImage={attachImage}
-            onStartCrop={onStartCrop}
-            defaultPoints={defaultPoints}
-            openAudioIds={openAudioIds}
-            toggleAudioId={toggleAudioId}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
 
 export default function ImportReviewWorkspace({
   draft,
@@ -1411,41 +1300,19 @@ export default function ImportReviewWorkspace({
     onChangeDoc(numbered({ ...importDoc, sections: nextSections }));
   };
 
-  const [newSectionId, setNewSectionId] = useState('');
+  const [newTaskId, setNewTaskId] = useState('');
+  const [taskPickerOpen, setTaskPickerOpen] = useState(false);
+  const choices = useMemo(() => taskChoices(importDoc), [importDoc]);
   useEffect(() => {
-    if (newSectionId) document.getElementById('studio-section-' + newSectionId)?.scrollIntoView?.({ block: 'start' });
-  }, [newSectionId]);
+    if (newTaskId) document.getElementById?.('studio-task-' + newTaskId)?.scrollIntoView?.({ block: 'start' });
+  }, [newTaskId]);
 
-  const addSection = (sectionId, taskId, questionIndex) => {
-    const newId = crypto.randomUUID();
-    updateSections(sections => {
-      const added = { id: newId, title: 'Section ' + (sections.length + 1), tasks: [newTask(1)] };
-      const sectionIndex = sections.findIndex(section => section.id === sectionId);
-      if (sectionIndex < 0) return [...sections, added];
-      const current = sections[sectionIndex];
-      const taskIndex = current.tasks.findIndex(task => task.id === taskId);
-      if (taskIndex < 0) return [...sections.slice(0, sectionIndex + 1), added, ...sections.slice(sectionIndex + 1)];
-      const task = current.tasks[taskIndex];
-      const before = current.tasks.slice(0, taskIndex);
-      const after = current.tasks.slice(taskIndex + 1);
-      if (!task.questions.length || questionIndex > 0) {
-        before.push({ ...task, questions: task.questions.slice(0, questionIndex) });
-      }
-      if (questionIndex < task.questions.length) {
-        after.unshift({ ...task, id: questionIndex ? crypto.randomUUID() : task.id, questions: task.questions.slice(questionIndex) });
-      }
-      const continuation = before.length
-        ? { ...current, id: crypto.randomUUID(), title: current.title + ' (tiếp theo)' }
-        : current;
-      return [
-        ...sections.slice(0, sectionIndex),
-        ...(before.length ? [{ ...current, tasks: before }] : []),
-        added,
-        ...(after.length ? [{ ...continuation, tasks: after }] : []),
-        ...sections.slice(sectionIndex + 1),
-      ];
-    });
-    setNewSectionId(newId);
+  const createGroup = (ids, title) => {
+    const group = newTask(importDoc.sections.reduce((count, section) =>
+      count + section.tasks.filter(task => !task.ungrouped).length, 0) + 1);
+    onChangeDoc(doc => groupQuestions(doc, ids, title ? { ...group, title } : group));
+    setTaskPickerOpen(false);
+    setNewTaskId(group.id);
   };
 
   const updateTask = (secId, taskId, updater) => {
@@ -1461,10 +1328,10 @@ export default function ImportReviewWorkspace({
     );
   };
 
-  const addQuestionToTask = (secId, taskId, task, index = task.questions.length, chosenType) => {
-    updateTask(secId, taskId, (t) => {
+  const withNewQuestion = (t, index, chosenType) => {
+      const taskId = t.id;
       const nextNum = (t.questions || []).length + 1;
-      const defType = chosenType || (t.questions.some(q=>q.type==='listen_tick_cross') ? 'listen_tick_cross' : PRIMARY_TASK_TYPES[task.taskType]?.defaultQuestionType || 'short_answer');
+      const defType = chosenType || (t.questions.some(q=>q.type==='listen_tick_cross') ? 'listen_tick_cross' : PRIMARY_TASK_TYPES[t.taskType]?.defaultQuestionType || 'short_answer');
       if (defType === 'matching_pair') {
         const existing = t.questions.find((q) => q.type === 'matching');
         if (existing) {
@@ -1507,7 +1374,15 @@ export default function ImportReviewWorkspace({
       const questions = [...t.questions];
       questions.splice(index, 0, newQ);
       return { ...t, questions };
-    });
+  };
+  const addQuestionToTask = (secId, taskId, task, index = task.questions.length, chosenType) => {
+    updateTask(secId, taskId, current => withNewQuestion(current, index, chosenType));
+  };
+  const addLooseQuestion = () => {
+    const container = { id: crypto.randomUUID(), title: '', tasks: [] };
+    const task = withNewQuestion({ ...newTask(1), title: '', ungrouped: true }, 0);
+    onChangeDoc(doc => ({ ...doc, sections: [...doc.sections, { ...container, tasks: [task] }] }));
+    setNewTaskId(task.id);
   };
 
   const duplicateQuestion = (secId, taskId, q, qIdx) => {
@@ -1764,7 +1639,7 @@ export default function ImportReviewWorkspace({
                 {importDoc.sourceType?.toUpperCase()} • {importDoc.fileName}
               </span>
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                {summary.sectionCount} Sections • {summary.taskCount} Tasks • {summary.cardCount} thẻ • {summary.questionCount} thành phần ({summary.totalPoints}đ)
+                {summary.cardCount} thẻ • {summary.questionCount} thành phần ({summary.totalPoints}đ)
               </span>
               <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
                 {summary.mediaCount} ảnh
@@ -2053,35 +1928,24 @@ export default function ImportReviewWorkspace({
             />
             <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
 
-            {!importDoc.sections.length && <button type="button" onClick={() => addSection()}>+ Section</button>}
-            {importDoc.sections.map((sec, si) => (
-              <div key={sec.id} id={'studio-section-' + sec.id}>
-              <DraggableSectionCard
-                sec={sec}
-                si={si}
-                importDoc={importDoc}
-                mediaList={mediaList}
-                canCrop={canCrop}
-                collapsedTasks={collapsedTasks}
-                setCollapsedTasks={setCollapsedTasks}
-                change={onChangeDoc}
-                patch={patch}
-                upload={upload}
-                onBusy={(n) => setUploads((v) => v + n)}
-                updateSections={updateSections}
-                addQuestionToTask={addQuestionToTask}
-                addSection={addSection}
-                deleteQuestion={deleteQuestion}
-                duplicateQuestion={duplicateQuestion}
-                updateTask={updateTask}
-                attachImage={attachImage}
-                onStartCrop={startCrop}
-                defaultPoints={defaultPoints}
-                openAudioIds={openAudioIds}
-                toggleAudioId={toggleAudioId}
-              />
-              </div>
-            ))}
+            {importDoc.sections.map(sec => <React.Fragment key={sec.id}>
+              {sec.audioUrl && sec.tasks.length > 0 && (
+                <AudioPanel compact node={sec} scope="Âm thanh chung" patch={patch(sec.id)} upload={upload}
+                  onBusy={n => setUploads(value => value + n)} />
+              )}
+              {sec.tasks.map(task => <DraggableTaskCard key={task.id} sec={sec} task={task}
+                isCollapsed={Boolean(collapsedTasks[task.id])}
+                onToggleCollapse={() => setCollapsedTasks(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+                importDoc={importDoc} mediaList={mediaList} canCrop={canCrop}
+                change={onChangeDoc} patch={patch} upload={upload} onBusy={n => setUploads(value => value + n)}
+                addQuestionToTask={addQuestionToTask} openTaskPicker={() => setTaskPickerOpen(true)}
+                deleteQuestion={deleteQuestion} duplicateQuestion={duplicateQuestion} updateTask={updateTask}
+                attachImage={attachImage} onStartCrop={startCrop}
+                openAudioIds={openAudioIds} toggleAudioId={toggleAudioId}
+              />)}
+            </React.Fragment>)}
+            <InsertQuestionSlot onClick={addLooseQuestion} onGroup={choices.length ? () => setTaskPickerOpen(true) : undefined} />
+            {taskPickerOpen && <TaskPicker choices={choices} onCancel={() => setTaskPickerOpen(false)} onCreate={createGroup} />}
 
             <div className="bg-white border border-slate-200 rounded-xl p-3 mb-4">
               <StudioActions {...actions} />
