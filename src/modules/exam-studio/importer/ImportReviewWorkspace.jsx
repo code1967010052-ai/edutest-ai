@@ -918,6 +918,20 @@ function DraggableTaskCard({
             onChange={(e) => patch(task.id)({ instruction: e.target.value })}
           />
         </div>
+        <button type="button" title="Xóa Task" aria-label="Xóa Task"
+          className="shrink-0 rounded-lg border border-red-200 bg-white p-2 text-red-700 hover:bg-red-50"
+          onClick={() => {
+            const count = task.questions.length;
+            if (count && !window.confirm(`Xóa “${task.title}” và ${count} câu hỏi trong Task này?`)) return;
+            change(doc => numbered({
+              ...doc,
+              sections: doc.sections.map(section => section.id === sec.id
+                ? { ...section, tasks: section.tasks.filter(item => item.id !== task.id) }
+                : section),
+            }));
+          }}>
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+        </button>
       </div>
 
       {!isCollapsed && (
