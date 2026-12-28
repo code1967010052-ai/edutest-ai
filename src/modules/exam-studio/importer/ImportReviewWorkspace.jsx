@@ -1134,6 +1134,14 @@ function DraggableSectionCard({
           <span className="bg-white/15 px-2 py-1 rounded">
             {(sec.tasks || []).length} Tasks • {(sec.tasks || []).reduce((n, t) => n + (t.questions?.length || 0), 0)} câu
           </span>
+          <button type="button" className="inline-flex items-center gap-1 rounded bg-red-900 px-2 py-1 text-white hover:bg-red-800"
+            onClick={() => {
+              const count = sec.tasks.reduce((sum, task) => sum + task.questions.length, 0);
+              if (count && !window.confirm(`Xóa “${sec.title}” và ${count} câu hỏi trong phần này?`)) return;
+              updateSections(sections => sections.filter(section => section.id !== sec.id));
+            }}>
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Xóa Section
+          </button>
         </div>
       </div>
 
