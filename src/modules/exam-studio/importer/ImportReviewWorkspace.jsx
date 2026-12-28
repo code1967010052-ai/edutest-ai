@@ -383,7 +383,10 @@ function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
     });
   }
 
-  return <><select data-field="type" aria-label={label} value={q.type==='listen_tick_cross'?'true_false':q.type}
+  const displayType = ['fill_in_blanks', 'look_and_write'].includes(q.type)
+    ? 'short_answer'
+    : q.type === 'listen_tick_cross' ? 'true_false' : q.type;
+  return <><select data-field="type" aria-label={label} value={displayType}
     onChange={e=>changeType(e.target.value)}
     className="min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold">
     {q.type==='matching' && <option value="matching">Nối cặp</option>}
@@ -1016,11 +1019,11 @@ function DraggableTaskCard({
             {task.questions.length === 0 ? (
               <div className="space-y-1.5">
                 <EmptyDropZone kind="questions" parent={task.id} label="Kéo thả câu hỏi vào đây" change={change} />
-                <InsertQuestionSlot onAddSection={() => addSection(sec.id)} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, 0)} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
               </div>
             ) : (
               <>
-                <InsertQuestionSlot onAddSection={() => addSection(sec.id)} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
+                <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, 0)} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
                 {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
                   <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
                     setStyle={binaryStyle=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.map(item=>item.type==='listen_tick_cross'?{...item,binaryStyle}:item)}))}
@@ -1071,7 +1074,7 @@ function DraggableTaskCard({
                         onToggleAudio={() => toggleAudioId(q.id)}
                       />
                     )}
-                    <InsertQuestionSlot onAddSection={() => addSection(sec.id)} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
+                    <InsertQuestionSlot onAddSection={() => addSection(sec.id, task.id, qIdx + 1)} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
                   </React.Fragment>
                 ))}
               </>
@@ -1218,6 +1221,39 @@ export default function ImportReviewWorkspace({
   const [cropTarget, setCropTarget] = useState(null);
   const [dragBox, setDragBox] = useState(null);
   const [pendingCrop, setPendingCrop] = useState(null);
+  const [cropWarning, setCropWarning] = useState(null);
+
+  function removeCroppedImage(image) {
+    if (!isManualCropMedia(image)) return;
+    function references(value) {
+      if (value === image.id) return true;
+      return Boolean(value && typeof value === 'object' && Object.values(value).some(references));
+    }
+    const locations = [];
+    for (const [sectionIndex, section] of importDoc.sections.entries()) {
+      for (const [taskIndex, task] of section.tasks.entries()) {
+        const label = `${section.title || 'Phần ' + (sectionIndex + 1)} / ${task.title || 'Nhóm ' + (taskIndex + 1)}`;
+        for (const [index, question] of task.questions.entries()) {
+          if (!references(question)) continue;
+          const options = (question.options || []).filter(references).map(option => option.label).filter(Boolean);
+          locations.push(`${label}, câu ${question.questionRef || index + 1}${options.length ? ', đáp án ' + options.join(', ') : ''}`);
+        }
+        if (references(task.example)) locations.push(`${label}, ví dụ`);
+      }
+    }
+    const { mediaMap, sections, pages, ...metadata } = importDoc;
+    if (locations.length || references(metadata) || references(pages) || sections.some(section =>
+      references(section.tasks.map(({ questions, example, ...task }) => task)))) {
+      setCropWarning({ id: image.id, text: locations.length
+        ? 'Ảnh đang được dùng tại ' + locations.join(' · ') + '. Hãy gỡ hoặc thay ảnh trước khi xóa.'
+        : 'Ảnh đang được dùng trong tài liệu. Hãy gỡ hoặc thay ảnh trước khi xóa.' });
+      return;
+    }
+    const nextMediaMap = { ...mediaMap };
+    delete nextMediaMap[image.id];
+    setCropWarning(null);
+    onChangeDoc({ ...importDoc, mediaMap: nextMediaMap });
+  }
   const [croppingBusy, setCroppingBusy] = useState(false);
   const [collapsedTasks, setCollapsedTasks] = useState({});
   const [openAudioIds, setOpenAudioIds] = useState({});
@@ -1353,11 +1389,42 @@ export default function ImportReviewWorkspace({
     onChangeDoc(numbered({ ...importDoc, sections: nextSections }));
   };
 
-  const addSection = afterId => updateSections(sections => {
-    const section = {id: crypto.randomUUID(), title: 'Section ' + (sections.length + 1), tasks: [newTask(1)]};
-    const index = afterId ? sections.findIndex(item => item.id === afterId) + 1 : sections.length;
-    return [...sections.slice(0, index), section, ...sections.slice(index)];
-  });
+  const [newSectionId, setNewSectionId] = useState('');
+  useEffect(() => {
+    if (newSectionId) document.getElementById('studio-section-' + newSectionId)?.scrollIntoView?.({ block: 'start' });
+  }, [newSectionId]);
+
+  const addSection = (sectionId, taskId, questionIndex) => {
+    const newId = crypto.randomUUID();
+    updateSections(sections => {
+      const added = { id: newId, title: 'Section ' + (sections.length + 1), tasks: [newTask(1)] };
+      const sectionIndex = sections.findIndex(section => section.id === sectionId);
+      if (sectionIndex < 0) return [...sections, added];
+      const current = sections[sectionIndex];
+      const taskIndex = current.tasks.findIndex(task => task.id === taskId);
+      if (taskIndex < 0) return [...sections.slice(0, sectionIndex + 1), added, ...sections.slice(sectionIndex + 1)];
+      const task = current.tasks[taskIndex];
+      const before = current.tasks.slice(0, taskIndex);
+      const after = current.tasks.slice(taskIndex + 1);
+      if (!task.questions.length || questionIndex > 0) {
+        before.push({ ...task, questions: task.questions.slice(0, questionIndex) });
+      }
+      if (questionIndex < task.questions.length) {
+        after.unshift({ ...task, id: questionIndex ? crypto.randomUUID() : task.id, questions: task.questions.slice(questionIndex) });
+      }
+      const continuation = before.length
+        ? { ...current, id: crypto.randomUUID(), title: current.title + ' (tiếp theo)' }
+        : current;
+      return [
+        ...sections.slice(0, sectionIndex),
+        ...(before.length ? [{ ...current, tasks: before }] : []),
+        added,
+        ...(after.length ? [{ ...continuation, tasks: after }] : []),
+        ...sections.slice(sectionIndex + 1),
+      ];
+    });
+    setNewSectionId(newId);
+  };
 
   const updateTask = (secId, taskId, updater) => {
     updateSections((secs) =>
@@ -1868,6 +1935,11 @@ export default function ImportReviewWorkspace({
                   <div className="text-xs font-bold text-slate-700">
                     Hình ảnh trích xuất từ đề gốc ({mediaList.length} hình)
                   </div>
+                  {cropWarning && mediaList.some(image => image.id === cropWarning.id) && (
+                    <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+                      {cropWarning.text}
+                    </p>
+                  )}
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                     {mediaList.map((m, idx) => {
                       const cropped = isManualCropMedia(m);
@@ -1879,9 +1951,16 @@ export default function ImportReviewWorkspace({
                           }`}
                         >
                           {cropped && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[9px] font-bold text-amber-900">
+                            <span className="mr-5 inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[9px] font-bold text-amber-900">
                               ✂ Ảnh cắt
                             </span>
+                          )}
+                          {cropped && (
+                            <button type="button" aria-label={`Xóa ảnh cắt ${m.name}`} title="Xóa ảnh cắt"
+                              className="absolute right-1 top-1 grid h-6 w-6 place-items-center rounded-full border border-red-200 bg-white font-bold text-red-700 hover:bg-red-100"
+                              onClick={() => removeCroppedImage(m)}>
+                              ×
+                            </button>
                           )}
                           <img src={m.dataUrl} alt={m.name} className="h-16 w-full object-contain bg-white rounded" />
                           <div className="text-[10px] font-semibold text-slate-600 truncate" title={m.name}>
@@ -1954,8 +2033,8 @@ export default function ImportReviewWorkspace({
 
             {!importDoc.sections.length && <button type="button" onClick={() => addSection()}>+ Section</button>}
             {importDoc.sections.map((sec, si) => (
+              <div key={sec.id} id={'studio-section-' + sec.id}>
               <DraggableSectionCard
-                key={sec.id}
                 sec={sec}
                 si={si}
                 importDoc={importDoc}
@@ -1979,6 +2058,7 @@ export default function ImportReviewWorkspace({
                 openAudioIds={openAudioIds}
                 toggleAudioId={toggleAudioId}
               />
+              </div>
             ))}
 
             <div className="bg-white border border-slate-200 rounded-xl p-3 mb-4">

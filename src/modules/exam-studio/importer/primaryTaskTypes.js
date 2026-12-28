@@ -55,7 +55,7 @@ export const PRIMARY_TASK_TYPES = {
     shortLabel: 'Nghe & điền',
     skill: 'listening',
     isListening: true,
-    defaultQuestionType: 'fill_in_blanks',
+    defaultQuestionType: 'short_answer',
   },
   listen_and_answer: {
     id: 'listen_and_answer',
@@ -95,7 +95,7 @@ export const PRIMARY_TASK_TYPES = {
     shortLabel: 'Nhìn & viết',
     skill: 'reading_writing',
     isListening: false,
-    defaultQuestionType: 'look_and_write',
+    defaultQuestionType: 'short_answer',
   },
   sentence_builder:{id:'sentence_builder',label:'Sentence Builder (Sắp xếp từ thành câu)',shortLabel:'Sắp xếp từ',skill:'reading_writing',isListening:false,defaultQuestionType:'sentence_builder'},
   unscramble_letters: {
@@ -147,8 +147,6 @@ export const PRIMARY_QUESTION_TYPE_OPTIONS = [
   { id: 'true_false', label: 'Đúng / Sai (True / False)', appType: 'true_false' },
   { id: 'single_choice', label: 'Trắc nghiệm văn bản (A/B/C/D)', appType: 'mcq' },
   { id: 'listen_tick_cross', label: 'Nghe và chọn ✓ hoặc ✗', appType: 'mcq' },
-  { id: 'fill_in_blanks', label: 'Điền khuyết (Fill / Complete)', appType: 'short' },
-  { id: 'look_and_write', label: 'Nhìn tranh & viết (Look & Write)', appType: 'short' },
   { id:'sentence_builder',label:'Sentence Builder · Sắp xếp từ thành câu',appType:'sentence_builder' },
   { id: 'unscramble_letters', label: 'Word Builder · Sắp xếp chữ cái', appType: 'unscramble_letters' },
   { id: 'short_answer', label: 'Trả lời ngắn (Short Answer)', appType: 'short' },
