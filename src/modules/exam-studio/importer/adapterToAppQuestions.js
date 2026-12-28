@@ -80,7 +80,7 @@ export async function convertImportDocToPrimaryQuestions(importDoc, options = {}
         const promptText = q.prompt || '';
 
         const tickCross = q.type === 'listen_tick_cross';
-        const optionsList = tickCross ? ['✓', '✗'] : appType === 'mcq'
+        const optionsList = tickCross ? (q.binaryStyle==='words'?['True','False']:['✓','✗']) : appType === 'mcq'
           ? (q.options?.length >= 2
               ? q.options.map((o) => o.text || (q.type === 'image_choice' ? `Hình ${o.label}` : ''))
               : ['A', 'B', 'C'])
@@ -108,6 +108,7 @@ export async function convertImportDocToPrimaryQuestions(importDoc, options = {}
           questionRef: q.questionRef,
           isExample: false,
           ...(tickCross ? { listeningPictureKind: 'tick', fixedOrder: true } : {}),
+          ...((tickCross||appType==='true_false')&&q.binaryStyle?{binaryStyle:q.binaryStyle}:{}),
           isListening: tickCross || Boolean(task.isListening),
           missingAudio: Boolean(task.isListening && !task.audioUrl),
           needsReview: Boolean(q.needsReview || q.type === 'needs_review'),

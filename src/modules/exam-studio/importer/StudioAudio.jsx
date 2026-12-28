@@ -71,8 +71,8 @@ function Player({track,counts,setCounts}) {
   const capped=track.maxPlays>0 && count>=track.maxPlays;
   const [done,setDone]=useState(false);
   const [failed,setFailed]=useState(false);
-  return <div className="p-2 rounded-lg bg-indigo-50 text-xs text-indigo-900">
-    <strong>{track.scope} · {track.name || 'Âm thanh'}</strong> {track.maxPlays>0 ? 'Còn '+Math.max(0,track.maxPlays-count)+'/'+track.maxPlays+' lượt nghe':'Không giới hạn'}
+  return <div className="exam-track rounded-lg bg-indigo-50 text-xs text-indigo-900">
+    <strong>{track.scope==='Câu'?'Nghe':track.scope} {track.maxPlays>0 ? '· Còn '+Math.max(0,track.maxPlays-count)+'/'+track.maxPlays+' lượt nghe':''}</strong>
     {failed && <p role="alert">Không phát được tệp. Hãy kiểm tra đường dẫn và quyền truy cập.</p>}
     {capped && (!started.current || done) ? <p>Đã hết lượt nghe</p> :
       <audio controls preload="none" onError={()=>setFailed(true)} src={track.url} className="w-full h-10" controlsList="nodownload"
@@ -90,7 +90,15 @@ function Player({track,counts,setCounts}) {
   </div>;
 }
 
-export function StudioTracks({questions,index,counts,setCounts}) {
-  return (questions[index].studioAudio || []).filter(a=>!questions.slice(0,index).some(q=>q.studioAudio?.some(t=>t.id===a.id)))
-    .map(a=><Player key={a.id} track={a} counts={counts} setCounts={setCounts}/>);
+export function StudioTracks({questions,index,counts,setCounts,shared=false,items=[]}) {
+  const first=questions[index];
+  if(!first.studioAudio?.length&&!items.some(item=>item.studioAudio?.length))return null;
+  const header=first.groupId&&questions[index-1]?.groupId!==first.groupId;
+  const seen=new Set(questions.slice(0,index).flatMap(q=>(q.studioAudio||[]).map(t=>t.id)));
+  const tracks=(items.length?items:[first]).flatMap(q=>q.studioAudio||[]);
+  return tracks.filter(a=>{
+    if(seen.has(a.id))return false;
+    seen.add(a.id);
+    return Boolean(header&&['Task','Section','Toàn đề'].includes(a.scope))===shared;
+  }).map(a=><Player key={a.id} track={a} counts={counts} setCounts={setCounts}/>);
 }

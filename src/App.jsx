@@ -1,4 +1,7 @@
 import StudentNotices from './components/StudentNotices.jsx';
+import {ExamTools} from './components/ExamView.jsx';
+import {BinaryStyle} from './components/BinaryStyle.jsx';
+import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
 import ExamResults from './components/ExamResults.jsx';
 import {changes, gradeUpdate, refreshKeys} from './regrade.js';
@@ -151,7 +154,7 @@ function eduAnswerText(q, val, english = false) {
   if(isBuilder(q))return assembled(q,val)||'—';
   if(q.type==='matching')return matchText(q,val);
   if (q.type === 'true_false') return (q.statements || []).map((st, i) =>
-    `${i + 1}. ${tfAnswerLabel(val && typeof val === 'object' ? val[st.id] : undefined, english)}`).join(' · ');
+    `${i + 1}. ${binaryAnswerLabel(q,val && typeof val === 'object' ? val[st.id] : undefined, english)}`).join(' · ');
   if (q.type === 'mcq') {
     if (val === undefined || val === null || String(val) === '') return '(Chưa trả lời)';
     const i = Number(val);
@@ -166,7 +169,7 @@ function eduCorrectAnswerText(q, english = false) {
   if(isBuilder(q))return q.answer;
   if(q.type==='matching')return matchText(q,solution(q));
   if (q.type === 'true_false') return (q.statements || []).map((st, i) =>
-    `${i + 1}. ${tfAnswerLabel(st.answer, english)}`).join(' · ');
+    `${i + 1}. ${binaryAnswerLabel(q,st.answer, english)}`).join(' · ');
   if (q.type === 'error_correction') return `${q.answer || ''} → ${q.correctionText || ''}`;
   return eduAnswerText(q, q.answer, english);
 }
@@ -1733,6 +1736,7 @@ const makeTfStatements = () => [
   { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'T', imageUrl: '' },
   { id: 'tf_' + Math.random().toString(36).slice(2), text: '', answer: 'F', imageUrl: '' }
 ];
+const binaryAnswerLabel = (q,value,english)=>q.binaryStyle==='tick'?({T:'✓',F:'✗'})[value]||'—':tfAnswerLabel(value,english);
 const tfAnswerLabel = (value, english = true) => value === 'T' ? (english ? 'True' : 'Đúng') : value === 'F' ? (english ? 'False' : 'Sai') : '—';
 const tfAnswerProgress = (question, value) => {
   const statements = Array.isArray(question.statements) ? question.statements : [];
@@ -1875,7 +1879,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
                   const correct = selected === st.answer;
                   return <div key={st.id || si} className={`p-2 rounded-lg ${correct ? 'bg-emerald-100/60' : 'bg-red-100/60'}`}>
                     <div className="font-semibold text-slate-800">{si + 1}. <EduMathText content={st.text || ''} allowHtml className="inline" /></div>
-                    <div>Em chọn: <strong>{tfAnswerLabel(selected, english)}</strong> · Đáp án đúng: <strong>{tfAnswerLabel(st.answer, english)}</strong> <span className={correct ? 'text-emerald-700' : 'text-red-700'}>{correct ? '✓' : '✗'}</span></div>
+                    <div>Em chọn: <strong>{binaryAnswerLabel(q,selected, english)}</strong> · Đáp án đúng: <strong>{binaryAnswerLabel(q,st.answer, english)}</strong> <span className={correct ? 'text-emerald-700' : 'text-red-700'}>{correct ? '✓' : '✗'}</span></div>
                   </div>;
                 })}
               </div>
@@ -6227,7 +6231,7 @@ useEffect(() => {
                     <div className="text-xs space-y-1">
                       <div>
                         <strong>Bạn chọn/nhập:</strong>{' '}
-                        {(isBuilder(q)||q.multiple)?eduAnswerText(q,userVal):q.type==='matching'?<MatchingBoard matching={q.matching} value={userVal||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
+                        {(isBuilder(q)||q.multiple)?eduAnswerText(q,userVal):q.type==='matching'?<MatchingBoard matching={q.matching} value={userVal||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${binaryAnswerLabel(q,userVal?.[st.id], isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? (userVal !== undefined ? `${String.fromCharCode(65 + Number(userVal))}. ${q.options[Number(userVal)] || ''}` : '(Bỏ trống)')
                           : q.type === 'error_correction'
                           ? `${userVal?.choice || '(Chưa chọn từ)'} → ${userVal?.fix || '(Chưa sửa)'}`
@@ -6235,7 +6239,7 @@ useEffect(() => {
                       </div>
                       <div className="text-emerald-700">
                         <strong>Đáp án chuẩn:</strong>{' '}
-                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
+                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${binaryAnswerLabel(q,st.answer, isEnglishExam(takingAssignment.exam?.subject))}`).join(' · ') : q.type === 'mcq'
                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                           : q.type === 'error_correction'
                           ? `${q.answer} → ${q.correctionText}`
@@ -6381,7 +6385,7 @@ useEffect(() => {
     }
 
     return (
-      <div className="h-screen overflow-hidden bg-slate-100 flex flex-col">
+      <div className="exam-room h-screen overflow-hidden bg-slate-100 flex flex-col">
         {isTeacherPreview && (
           <div className="bg-amber-500 text-white px-3 py-1.5 text-xs font-bold flex items-center justify-between shrink-0">
             <span>CHẾ ĐỘ GIÁO VIÊN LÀM THỬ ĐỀ</span>
@@ -6411,6 +6415,7 @@ useEffect(() => {
             </div>
           </div>
 
+          <ExamTools/>
           <div className="flex items-center gap-2 shrink-0">
             <div className={`px-2.5 py-1.5 rounded-xl font-mono font-bold text-xs md:text-sm flex items-center gap-1 ${timeLeft < 300 ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
               <Clock className="w-3.5 h-3.5" />
@@ -6433,7 +6438,7 @@ useEffect(() => {
           {queued?(sending?'Đang chờ máy chủ xác nhận. Đừng đóng trang.':sendError||(takingAssignment.v3?'Đã khóa đáp án, sẽ gửi lại khi có mạng.':'Khi có mạng, bấm Nộp bài lại.')):networkUp?'Chưa nộp bài':'Em có thể tiếp tục làm bài.'}
         </div>}
         <div inert={queued?'':undefined} className="flex-1 flex overflow-hidden">
-          <aside className="w-14 sm:w-16 md:w-24 bg-white border-r border-slate-200 overflow-y-auto p-1.5 md:p-2.5 flex flex-col items-center gap-1.5 shrink-0">
+          <aside className="exam-nav" aria-label="Chọn câu hỏi">
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-tight text-center py-1">
               Câu hỏi
             </div>
@@ -6446,27 +6451,29 @@ useEffect(() => {
                 ? Boolean(val && (val.choice || val.fix))
                 : ((val ?? '').toString().trim() !== '' || Boolean(img));
               const isFlagged = flaggedQs[q.id];
+              const answered=parts.length ? parts.every(item=>String(studentAnswers[item.id]??'')!=='') : hasAns;
               return (
                 <button
                   key={q.id}
                   type="button"
                   onClick={() => document.getElementById(`q-card-${idx}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  className={`w-10 h-10 md:w-14 md:h-10 rounded-xl text-xs md:text-sm font-bold border transition shrink-0 ${
+                  aria-label={`Câu ${cardIndex+1}, ${answered?'đã làm':'chưa làm'}${isFlagged?', xem lại':''}`}
+                  className={`rounded-xl text-sm font-bold border transition shrink-0 ${
                     isFlagged
-                      ? 'bg-amber-100 border-amber-400 text-amber-800'
-                      : (parts.length ? parts.every(item => String(studentAnswers[item.id] ?? '') !== '') : hasAns)
-                      ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      ? 'bg-amber-100 border-amber-600 text-amber-900'
+                      : answered
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                      : 'bg-white border-slate-400 text-slate-800 hover:bg-slate-100'
                   }`}
                 >
-                  {cardIndex + 1}
+                  {cardIndex + 1}{(isFlagged||answered)&&<small aria-hidden="true">{isFlagged?'★':'✓'}</small>}
                 </button>
               );
             })}
           </aside>
 
-          <div className="flex-1 min-w-0 break-words overflow-y-auto p-3 md:p-5 space-y-4">
-            <div className="max-w-4xl mx-auto space-y-4 pb-16">
+          <div className="exam-scroll flex-1 min-w-0 break-words overflow-y-auto">
+            <div className="exam-sheet">
               {qs.map((q, idx) => {
                 const pictureItems = pictureParts(q);
                 if (pictureItems.length && pictureItems[0] !== q) return null;
@@ -6477,7 +6484,6 @@ useEffect(() => {
 
                 return (
                   <React.Fragment key={q.id}>
-                    {q.studioAudio && <StudioTracks questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>}
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
                       const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
@@ -6487,9 +6493,12 @@ useEffect(() => {
                       const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
                       const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
-                        <div className="rounded-2xl border-2 border-blue-200 bg-blue-50 p-4 space-y-2">
-                          <div className="font-extrabold text-blue-800">{title} · {related.length} thẻ · {related.reduce((n,item)=>n+(item.matchKey?.length||1),0)} ý · Tổng điểm: {Number(total.toFixed(2))}</div>
-                          {pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, nhưng tổng các ý đang là {Number(total.toFixed(2))} điểm. Giáo viên cần kiểm tra cấu trúc và điểm trước khi sử dụng đề.</div>}
+                        <div className="exam-group rounded-2xl border-2 border-blue-200 bg-blue-50 space-y-2">
+                          <div className="flex flex-wrap gap-2 items-center">
+                            <strong className="text-blue-800">{title} · {Number(total.toFixed(2))} điểm</strong>
+                            <StudioTracks shared questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
+                          </div>
+                          {isTeacherPreview && pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, tổng các ý: {Number(total.toFixed(2))} điểm.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
                           {q.studioExampleImage && <img src={q.studioExampleImage} alt="Ảnh ví dụ" className="max-h-32 max-w-full object-contain" />}
                           {!pictureItems.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
@@ -6503,12 +6512,13 @@ useEffect(() => {
                       </div>
                     )}
 
-                    <div id={`q-card-${idx}`} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm space-y-3">
-                      <div className="flex items-center justify-between">
+                    <div id={`q-card-${idx}`} className="exam-card bg-white rounded-2xl border border-slate-200 shadow-sm">
+                      <div className="exam-heading">
                         <div className="flex items-center gap-2">
                           <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId && !pictureItems.length ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${cardNumber}`}</span>
                           <span className="text-xs text-slate-500">({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>
                         </div>
+                        <StudioTracks questions={qs} index={idx} items={pictureItems} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
                         <button
                           type="button"
                           onClick={() => setFlaggedQs(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
@@ -6562,13 +6572,18 @@ useEffect(() => {
 
                       {pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
                       {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
-                      {q.type!=='true_false' && q.imageUrl && (
-                        <div className="border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
+                      {isBuilder(q)&&q.imageUrl&&<div className="exam-builder">
+                        <div className="exam-illustration"><ZoomImage src={q.imageUrl} label={'minh họa câu '+cardNumber}/></div>
+                        <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
+                        <BuilderBoard q={q} value={studentAnswers[q.id]} onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>
+                      </div>}
+                      {!isBuilder(q)&&q.type!=='true_false' && q.imageUrl && (
+                        <div className="exam-illustration border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
                           <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
                         </div>
                       )}
 
-                      {(isBuilder(q)||q.type==='matching')&&<>
+                      {((isBuilder(q)&&!q.imageUrl)||q.type==='matching')&&<>
                         <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
                         {isBuilder(q)?<BuilderBoard q={q} value={studentAnswers[q.id]}
                           onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>:
@@ -6583,7 +6598,8 @@ useEffect(() => {
                           {q.prompt && (
                             <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
-                          <div className="space-y-2">
+                          <div className={'exam-choices '+(q.optionImages?.some(Boolean)?'exam-pictures':'')} data-count={q.options.length}
+                            style={{'--columns':q.options.some(opt=>String(opt).length>55)?2:Math.min(q.options.length,4)}}>
                             {q.options.map((opt, oIdx) => {
                               const selected = indices(studentAnswers[q.id]).includes(oIdx);
                               return (
@@ -6600,7 +6616,7 @@ useEffect(() => {
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
                                   <span className="text-slate-800 flex-1 min-w-0">
-                                    {opt && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
+                                    {opt && !(q.optionImages?.[oIdx]&&/^Hình [A-Z]$/i.test(opt)) && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
                                     {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="mt-1.5 max-w-full max-h-44 object-contain rounded-md bg-white" />}
                                   </span>
                                 </label>
@@ -7761,7 +7777,7 @@ useEffect(() => {
                                   <div className="text-xs bg-white p-2.5 rounded-lg border border-slate-200 space-y-1.5">
                                     <div>
                                       <strong>Học sinh chọn/nhập:</strong>{' '}
-                                      {(isBuilder(q)||q.multiple)?eduAnswerText(q,ans):q.type==='matching'?<MatchingBoard matching={q.matching} value={ans||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
+                                      {(isBuilder(q)||q.multiple)?eduAnswerText(q,ans):q.type==='matching'?<MatchingBoard matching={q.matching} value={ans||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${binaryAnswerLabel(q,ans?.[st.id], isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                         ? (ans !== undefined ? `${String.fromCharCode(65 + Number(ans))}. ${q.options[Number(ans)] || ''}` : '(Bỏ trống)')
                                         : q.type === 'error_correction'
                                         ? `${ans?.choice || '?'} → ${ans?.fix || ''}`
@@ -7770,7 +7786,7 @@ useEffect(() => {
                                     {q.type !== 'essay' && (
                                       <div className="text-emerald-700">
                                         <strong>Đáp án chuẩn:</strong>{' '}
-                                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${tfAnswerLabel(st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
+                                        {q.multiple?describeChoices(q,q.answer):q.type==='matching'?<MatchingBoard matching={q.matching} value={solution(q)||{}} feedback={solution(q)}/>: q.type === 'true_false' ? (q.statements || []).map((st, si) => `${si + 1}. ${binaryAnswerLabel(q,st.answer, isEnglishExam(targetExam?.subject))}`).join(' · ') : q.type === 'mcq'
                                           ? `${String.fromCharCode(65 + Number(q.answer))}. ${q.options[Number(q.answer)] || ''}`
                                           : q.type === 'error_correction'
                                           ? `${q.answer} → ${q.correctionText}`
@@ -8477,7 +8493,7 @@ useEffect(() => {
                         {q.imageUrl && <img src={q.imageUrl} alt="Ảnh đề" className="max-h-40 rounded-lg border border-slate-200" />}
                         {isBuilder(q)&&<p>Đáp án · {q.answer}</p>}
                         {q.type==='matching'&&<MatchingBoard matching={q.matching} value={solution(q)}/>}
-                        {q.type === 'true_false' && <div className="space-y-1 text-xs pl-3">{(q.statements || []).map((st,si)=><div key={st.id}>{si+1}. {st.text} — <strong>{tfAnswerLabel(st.answer,isEnglishExam(inspectedExam.subject))}</strong></div>)}</div>}
+                        {q.type === 'true_false' && <div className="space-y-1 text-xs pl-3">{(q.statements || []).map((st,si)=><div key={st.id}>{si+1}. {st.text} — <strong>{binaryAnswerLabel(q,st.answer,isEnglishExam(inspectedExam.subject))}</strong></div>)}</div>}
                         {q.type === 'mcq' && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-3">
                             {q.options.map((opt, oIdx) => (
@@ -9058,7 +9074,8 @@ useEffect(() => {
                                         )}
 
                                         {!pq.isExample && pq.type === 'true_false' && (
-                                          <div className="flex items-center gap-3 text-xs">
+                                          <div className="flex flex-wrap items-center gap-3 text-xs">
+                                            <BinaryStyle value={pq.binaryStyle} onChange={binaryStyle=>handlePrimaryUpdateQuestion(pq.id,cur=>({...cur,binaryStyle}))}/>
                                             <span className="font-semibold text-slate-600">Đáp án đúng:</span>
                                             {['T', 'F'].map((val) => {
                                               const curAns = String(pq.statements?.[0]?.answer || pq.answer || '').toUpperCase();
@@ -9074,7 +9091,7 @@ useEffect(() => {
                                                       statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, text: cur.prompt || '', imageUrl: '' }), answer: val }],
                                                     }))}
                                                   />
-                                                  <span>{val === 'T' ? 'True (T)' : 'False (F)'}</span>
+                                                  <span>{pq.binaryStyle==='tick'?(val==='T'?'✓':'✗'):val === 'T' ? 'True (T)' : 'False (F)'}</span>
                                                 </label>
                                               );
                                             })}
@@ -9703,7 +9720,8 @@ useEffect(() => {
 
                           {q.type === 'true_false' && (
                             <div className="space-y-2 bg-blue-50/40 border border-blue-200 rounded-xl p-3">
-                              <div className="font-bold text-sm text-blue-800">{isEnglishExam(examSubject) ? 'True / False statements' : 'Các nhận định Đúng / Sai'} · Chia đều điểm theo số ý đúng</div>
+                              <BinaryStyle value={q.binaryStyle} onChange={binaryStyle=>setQuestions(prev=>prev.map((part,i)=>i===idx?{...part,binaryStyle}:part))}/>
+                              <div className="font-bold text-sm text-blue-800">Các nhận định Đúng / Sai · Chia đều điểm theo số ý đúng</div>
                               {(q.statements || []).map((st, si) => (
                                 <div key={st.id} className="rounded-lg bg-white border border-slate-200 p-2 space-y-2">
                                   <div className="flex items-center gap-2">
@@ -9716,7 +9734,7 @@ useEffect(() => {
                                     {['T','F'].map(value => <label key={value} className="inline-flex items-center gap-1 text-xs">
                                       <input type="radio" name={`teacher_tf_${q.id}_${st.id}`} checked={st.answer===value}
                                         onChange={() => setQuestions(prev => prev.map((part,i)=>i!==idx ? part : {...part, statements:part.statements.map(x=>x.id===st.id ? {...x,answer:value} : x)}))} />
-                                      {tfAnswerLabel(value,isEnglishExam(examSubject))}
+                                      {q.binaryStyle==='tick'?(value==='T'?'✓':'✗'):binaryAnswerLabel(q,value,isEnglishExam(examSubject))}
                                     </label>)}
                                     <label className="cursor-pointer text-xs text-blue-700 font-bold">+ Ảnh nhận định
                                       <input type="file" accept="image/*" className="hidden" onChange={e => { const file=e.target.files?.[0]; if (!file) return; const reader=new FileReader(); reader.onload=()=>setQuestions(prev=>prev.map((part,i)=>i!==idx ? part : {...part,statements:part.statements.map(x=>x.id===st.id ? {...x,imageUrl:reader.result} : x)})); reader.readAsDataURL(file); }} />
@@ -10212,8 +10230,8 @@ useEffect(() => {
                                         {q.type === 'true_false' && (
                                           <div className="flex flex-wrap gap-3">
                                             {[
-                                              { val: 'T', label: 'True (T)' },
-                                              { val: 'F', label: 'False (F)' },
+                                              { val: 'T', label: q.binaryStyle==='tick'?'✓':'True (T)' },
+                                              { val: 'F', label: q.binaryStyle==='tick'?'✗':'False (F)' },
                                             ].map((opt) => {
                                               const selected = String(curVal || '').toUpperCase() === opt.val;
                                               return (
@@ -10564,18 +10582,21 @@ useEffect(() => {
                                                 ))}
                                               </select>
                                             ) : q.type === 'true_false' ? (
+                                              <>
+                                              <BinaryStyle value={q.binaryStyle} onChange={binaryStyle=>handlePrimaryUpdateQuestion(q.id,cur=>({...cur,binaryStyle}))}/>
                                               <select
                                                 value={String(q.statements?.[0]?.answer || q.answer || 'T').toUpperCase()}
                                                 onChange={(e) => handlePrimaryUpdateQuestion(q.id, (cur) => ({
                                                   ...cur,
                                                   answer: e.target.value,
-                                                  statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, text: cur.prompt || '', imageUrl: '' }), answer: e.target.value }],
+                                                  statements: [{ ...(cur.statements?.[0] || { id: `tf_${cur.id}`, text: cur.prompt || '', imageUrl: '' }), answer: e.target.value },...(cur.statements||[]).slice(1)],
                                                 }))}
                                                 className="px-2.5 py-1 text-xs font-semibold border border-emerald-300 rounded-lg bg-white"
                                               >
-                                                <option value="T">Đáp án đúng: True (T)</option>
-                                                <option value="F">Đáp án đúng: False (F)</option>
+                                                <option value="T">Đáp án đúng: {q.binaryStyle==='tick'?'✓':'True (T)'}</option>
+                                                <option value="F">Đáp án đúng: {q.binaryStyle==='tick'?'✗':'False (F)'}</option>
                                               </select>
+                                              </>
                                             ) : (
                                               <input
                                                 type="text"
@@ -12599,7 +12620,7 @@ useEffect(() => {
                     const answerImg = gradingSubmission.answerImages?.[q.id];
                     const result = evaluateSubmission([q], gradingSubmission.answers || {}).details[0];
                     const studentText = q.type === 'true_false'
-                      ? (q.statements || []).map((st, n) => `${n + 1}. ${tfAnswerLabel(value?.[st.id], isEnglishExam(gradingExam?.subject))}`).join(' · ')
+                      ? (q.statements || []).map((st, n) => `${n + 1}. ${binaryAnswerLabel(q,value?.[st.id], isEnglishExam(gradingExam?.subject))}`).join(' · ')
                       : q.type === 'mcq'
                       ? (value === undefined || value === '' ? '(Chưa trả lời)' : `${String.fromCharCode(65 + Number(value))}. ${q.options?.[Number(value)] || ''}`)
                       : q.type === 'error_correction' ? `${value?.choice || ''} → ${value?.fix || ''}`

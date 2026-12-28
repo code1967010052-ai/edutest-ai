@@ -2,7 +2,7 @@ import React,{useRef} from 'react';
 import {Check,ZoomIn,X} from 'lucide-react';
 import './trueFalse.css';
 
-function ZoomImage({src,label}){
+export function ZoomImage({src,label}){
   const dialog=useRef(null);
   return <>
     <button type="button" className="tf-thumb" aria-label={'Phóng to '+label} onClick={()=>dialog.current.showModal()}>
@@ -32,8 +32,8 @@ export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
           <div className="tf-options" role="group" aria-label={'Nhận định '+(i+1)}>
             {['T','F'].map(option=><button key={option} type="button" disabled={locked} data-choice={option}
               aria-pressed={value?.[st.id]===option} onClick={()=>onChange({...value,[st.id]:option})}>
-              {value?.[st.id]===option&&<Check size={21} aria-hidden="true"/>}
-              {option==='T'?'True':'False'}
+              {q.binaryStyle!=='tick'&&value?.[st.id]===option&&<Check size={21} aria-hidden="true"/>}
+              {q.binaryStyle==='tick'?(option==='T'?'✓':'✗'):(option==='T'?'True':'False')}
             </button>)}
           </div>
         </div>

@@ -1,0 +1,106 @@
+.exam-room.h-screen{height:100dvh}
+.exam-room header>div:first-child{flex:1}
+.exam-tools{display:flex;align-items:center;color:#164aa4;background:#eff6ff;border-radius:10px;flex:none}
+.exam-tools button{display:flex;align-items:center;justify-content:center;gap:5px;min-width:34px;min-height:36px;font-size:13px;font-weight:700;padding:0 5px}
+.exam-tools button:disabled{opacity:.4}
+.exam-tools button:hover{background:#dbeafe;border-radius:8px}
+.exam-nav{order:2;display:grid;grid-template-columns:repeat(2,46px);align-content:start;justify-content:center;gap:8px;padding:8px;border-left:1px solid #cbd5e1;background:white;overflow-y:auto;flex:none}
+.exam-nav>div{grid-column:1/-1}
+.exam-nav button{position:relative;min-height:42px;border-width:2px;font-weight:800}
+.exam-nav button[aria-current]{background:#1d4ed8;color:white;border-color:#173fa6;box-shadow:0 0 0 2px #bfdbfe}
+.exam-nav button small{position:absolute;top:-5px;right:-3px;background:white;color:#047857;font-size:12px;border-radius:50%;width:16px;line-height:16px}
+.exam-room.nav-hidden .exam-nav{display:none}
+.exam-scroll{padding:12px;overscroll-behavior:contain}
+.exam-sheet{max-width:104rem;margin:auto;padding-bottom:15vh;container-type:inline-size}
+.exam-sheet>*+*{margin-top:12px}
+.exam-card,.exam-group{padding:12px 16px;scroll-margin-top:6px}
+.exam-card>*+*{margin-top:9px}
+.exam-card .match-play img{max-height:clamp(56px,13dvh,140px)}
+.exam-card .match-grid .match-card{padding-block:6px;margin-block:3px}
+.exam-card .tick-images>div>div{min-width:min(100%,118px)}
+.exam-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.exam-track{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:3px 8px;flex:1 1 320px;max-width:720px;min-width:0}
+.exam-track audio{height:36px;flex:1 1 210px;min-width:0}
+.exam-heading>button{margin-left:auto}
+.exam-choices{display:grid;gap:9px;grid-template-columns:repeat(var(--columns),minmax(0,1fr))}
+.exam-choices label{min-height:44px;padding:9px;gap:7px;min-width:0}
+.exam-choices input{flex:none}
+.exam-pictures label{display:grid;grid-template-columns:auto auto;justify-content:center;align-content:center;position:relative;padding-bottom:34px}
+.exam-pictures label>span:last-child{grid-column:1/-1;text-align:center}
+.exam-pictures label>input,.exam-pictures label>span:nth-child(2){position:absolute;bottom:7px;left:calc(50% - 20px)}
+.exam-pictures label>span:nth-child(2){left:50%;bottom:3px}
+.exam-pictures img{height:clamp(90px,21dvh,220px);width:100%;margin:auto;object-fit:contain}
+.exam-illustration>img{max-height:32dvh}
+.exam-builder{display:grid;grid-template-columns:minmax(0,30%) minmax(0,1fr);gap:14px;align-items:center}
+.exam-builder .exam-illustration{grid-row:1/3}
+.exam-builder .tile-board{grid-column:2;margin:0}
+.exam-builder .tf-thumb img{max-height:30dvh}
+.exam-builder .tile-board:only-child{grid-column:1/-1}
+@container (max-width:650px){
+ .exam-choices{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .exam-heading .exam-track{order:3;max-width:100%}
+}
+@container (max-width:480px){
+ .exam-builder{display:block}
+ .exam-choices{grid-template-columns:1fr}
+ .exam-pictures img{height:auto;max-height:21dvh;width:auto}
+ .exam-pictures label{display:flex;padding-bottom:9px}
+ .exam-pictures label>input,.exam-pictures label>span:nth-child(2){position:static}
+ .exam-card,.exam-group{padding:10px}
+}
+@media(max-width:1050px){
+ .exam-nav{grid-template-columns:42px;padding:6px;gap:6px}
+ .exam-tools span{display:none}
+ .exam-scroll{padding:7px}
+}
+@media(max-width:600px){
+ .exam-room header{flex-wrap:wrap;padding:5px 8px;gap:3px}
+ .exam-tools{order:3;width:100%;justify-content:space-evenly}
+ .exam-tools span{display:inline}
+ .exam-tools button{min-height:32px}
+}
+@media(orientation:landscape) and (max-height:560px){
+ .exam-room header,.exam-room>.bg-amber-500{padding:2px 8px}
+ .exam-room header h1{font-size:13px}
+ .exam-room header>div:last-child button{padding:6px 9px}
+ .exam-scroll{padding:4px 7px}
+ .exam-card,.exam-group{padding:5px 9px}
+ .exam-group,.exam-card{font-size:14px}
+ .exam-sheet>*+*,.exam-card>*+*,.exam-group>*+*{margin-top:4px}
+ .exam-heading{gap:5px}
+ .exam-heading .exam-track{order:0;flex-basis:240px;padding:1px 4px}
+ .exam-track audio{height:32px;flex-basis:140px}
+ .exam-pictures img{height:clamp(60px,23dvh,124px)}
+ .exam-choices label{padding:4px 6px}
+ .exam-pictures label{padding-bottom:27px}
+ .exam-builder{gap:4px 10px}
+ .exam-builder .exam-illustration .tf-thumb img{max-height:42dvh}
+ .exam-card .tile-board{padding:3px}
+ .exam-card .tile-row{margin:2px 0;min-height:0;padding:2px}
+ .exam-card .tile-row button{font-size:16px;min-height:38px;padding:3px 7px}
+ .exam-card .tf-thumb img,.exam-card .tick-images img{max-height:22dvh}
+ .exam-card .tick-images .h-24{height:22dvh}
+ @container (min-width:481px){.exam-choices{grid-template-columns:repeat(var(--columns),minmax(0,1fr))}}
+}
+@media(orientation:landscape) and (max-height:400px){
+ .exam-room header{padding-block:1px}
+ .exam-room header>div:first-child{display:flex;align-items:center;gap:6px}
+ .exam-room header>div:first-child>div{max-width:35%}
+ .exam-room header h1{flex:1}
+ .exam-room .exam-group{display:flex;flex-wrap:wrap;gap:3px 12px;align-items:center;padding:3px 8px;font-size:13px}
+ .exam-room .exam-group>*{margin:0;line-height:1.3}
+ .exam-room .exam-group>div:first-child{flex:0 1 auto}
+ .exam-room .exam-group>.whitespace-pre-wrap{white-space:normal;flex:1 1 270px;font-size:13px}
+ .exam-room .exam-pictures img{height:clamp(54px,21dvh,84px)}
+ .exam-room .exam-card{padding-block:3px}
+ .exam-room .tile-board p{line-height:1.2}
+ .exam-room .tile-board .tile-row button{min-height:36px}
+ .exam-room .tile-board>.tile-row:last-child{justify-content:end}
+ .exam-room .tile-board>.tile-row:last-child button{min-height:30px;font-size:14px}
+}
+@container (min-width:270px) and (max-width:480px){
+ .exam-pictures[data-count="3"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .exam-pictures[data-count="3"] label{display:grid;grid-template-columns:minmax(0,1fr);padding:3px 3px 30px}
+ .exam-pictures[data-count="3"] label>input,.exam-pictures[data-count="3"] label>span:nth-child(2){position:absolute}
+ .exam-pictures[data-count="3"] img{height:90px}
+}

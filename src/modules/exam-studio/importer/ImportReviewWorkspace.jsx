@@ -351,6 +351,7 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
 }
 
 // Khung câu hỏi Matching kéo thả trực tiếp
+import {BinaryStyle} from '../../../components/BinaryStyle.jsx';
 function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
   const isChoice = type => type === 'single_choice' || type === 'image_choice';
   const isText = type => ['short_answer','look_and_write','fill_in_blanks'].includes(type);
@@ -373,7 +374,7 @@ function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
       ? ['A','B','C','D'].map(label=>({id:crypto.randomUUID(),label,text:'',mediaId:''}))
       : q.options || [];
     patch({
-      type,mediaIds,options,manualType:true,builder:undefined,scrambledLetters:'',
+      type,mediaIds,options,manualType:true,builder:undefined,scrambledLetters:'',binaryStyle:'words',
       multiple:isChoice(type) && isChoice(q.type) && Boolean(q.multiple),
       answer:keepAnswer?q.answer:'',
       answerStatus:keepAnswer && String(q.answer ?? '').trim()?'matched':'missing',
@@ -382,14 +383,21 @@ function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
     });
   }
 
-  return <select data-field="type" aria-label={label} value={q.type}
+  return <><select data-field="type" aria-label={label} value={q.type==='listen_tick_cross'?'true_false':q.type}
     onChange={e=>changeType(e.target.value)}
     className="min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold">
     {q.type==='matching' && <option value="matching">Nối cặp</option>}
     {q.type==='listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
-    {PRIMARY_QUESTION_TYPE_OPTIONS.filter(option=>q.type!=='matching' || option.id!=='matching_pair').map(option=>
-      <option key={option.id} value={option.id}>{option.label}</option>)}
-  </select>;
+    {PRIMARY_QUESTION_TYPE_OPTIONS.filter(option=>option.id!=='listen_tick_cross'&&(q.type!=='matching' || option.id!=='matching_pair')).map(option=>
+      <option key={option.id} value={option.id}>{option.id==='true_false'?'Đúng / Sai (True / False, ✓ / ✗)':option.label}</option>)}
+  </select>
+  {q.type==='true_false'&&<BinaryStyle value={q.binaryStyle} onChange={binaryStyle=>{
+    if(binaryStyle==='tick'&&!q.statements?.length){
+      patch({type:'listen_tick_cross',binaryStyle,answer:({T:'0',F:'1'})[q.answer]??''});
+    }else patch({binaryStyle});
+  }}/>}
+  {q.type==='listen_tick_cross'&&q.mediaIds?.length>1&&<BinaryStyle value={q.binaryStyle||'tick'} onChange={binaryStyle=>patch({binaryStyle})}/>}
+  </>;
 }
 
 function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
@@ -703,6 +711,15 @@ function DraggableQuestionCard({
       )}
 
       {/* True / False: hai khung lựa chọn lớn rõ ràng */}
+      {q.type==='true_false'&&q.statements?.map((s,i)=>{
+        const edit=data=>patch({statements:q.statements.map((item,index)=>i===index?{...item,...data}:item)});
+        return <div key={s.id} className="flex flex-wrap gap-2 items-center">
+          <input className="min-w-0 flex-1 rounded-lg border p-2 text-sm" aria-label={'Nhận định '+(i+1)} value={s.text||''} onChange={e=>edit({text:e.target.value})}/>
+          {['T','F'].map((answer,j)=><button type="button" key={answer} aria-pressed={s.answer===answer}
+            className={'rounded-lg border-2 px-3 py-1 '+tickCrossColors(j===1,s.answer===answer)}
+            onClick={()=>edit({answer})}>{(q.binaryStyle==='tick'?['✓','✗']:['True','False'])[j]}</button>)}
+        </div>
+      })}
       {q.type === 'true_false' && !q.statements?.length && (
         <div className="studio-tf-choices" role="group" aria-label={`Đáp án True/False câu ${q.questionRef || qIdx + 1}`}>
           {['T', 'F'].map((val) => {
@@ -729,7 +746,7 @@ function DraggableQuestionCard({
         <label className="order-last flex w-full items-center gap-2 text-xs">
           <input type="checkbox" checked={Boolean(q.isExample)} onChange={e=>patch({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)
         </label>
-        {['✓','✗'].map((label,index)=><button key={label} type="button"
+        {(q.binaryStyle==='words'?['True','False']:['✓','✗']).map((label,index)=><button key={label} type="button"
           aria-pressed={String(q.answer)===String(index)}
           className={'grid h-10 w-10 place-items-center rounded-lg border text-lg font-bold '+(String(q.answer)===String(index)?'border-blue-600 bg-blue-100':'border-slate-300 bg-white')}
           onClick={()=>patch({answer:String(index),answerStatus:'matched'})}>{label}</button>)}
@@ -774,7 +791,7 @@ function DraggableQuestionCard({
 }
 
 // Khung Task thiết kế lại đơn giản, rộng rãi: Tên Task | Đề bài song ngữ toàn chiều rộng + 1 nút âm thanh gọn
-function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, remove, crop}) {
+function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, remove, crop, setStyle}) {
   const [picked,setPicked] = useState([]);
   const [guidance,setGuidance] = useState('');
   const deletable = items.filter(item=>picked.includes(item.id));
@@ -789,6 +806,7 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
   }
   let number = 0;
   return <section aria-label="Ảnh và đáp án ✓ hoặc ✗" className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+    <BinaryStyle value={items[0].binaryStyle||'tick'} onChange={setStyle}/>
     <div className="w-full pb-2">
       <div className="flex w-full flex-wrap items-stretch gap-3">
         {items.map(q=>{
@@ -809,8 +827,10 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
                 onSelectDocMedia={id=>patch(q.id)({mediaIds:[id].filter(Boolean)})}
                 onRemove={id=>patch(q.id)({mediaIds:(q.mediaIds||[]).filter(media=>media!==id)})}
                 onCrop={crop ? ()=>crop(q) : null}/>
+              <input className="w-full rounded-lg border p-2 text-sm" aria-label={'Nội dung hình '+label} placeholder="Thêm chữ (tùy chọn)"
+                value={q.prompt||''} onChange={e=>patch(q.id)({prompt:e.target.value})}/>
               <div className="grid grid-cols-2 gap-2" role="group" aria-label={'Đáp án hình '+label}>
-                {['✓','✗'].map((symbol,index)=>{
+                {(q.binaryStyle==='words'?['True','False']:['✓','✗']).map((symbol,index)=>{
                   const active=String(q.answer ?? '')===String(index);
                   return <button key={symbol} type="button" aria-pressed={active}
                     aria-label={symbol+' hình '+label}
@@ -1003,6 +1023,7 @@ function DraggableTaskCard({
                 <InsertQuestionSlot onAddSection={() => addSection(sec.id)} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
                 {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
                   <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
+                    setStyle={binaryStyle=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.map(item=>item.type==='listen_tick_cross'?{...item,binaryStyle}:item)}))}
                     add={()=>addQuestionToTask(sec.id,task.id,task,task.questions.length,'listen_tick_cross')}
                     remove={ids=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.filter(item=>!ids.has(item.id))}))}
                     crop={canCrop ? item=>onStartCrop({sectionId:sec.id,taskId:task.id,questionId:item.id,pageNumber:item.pageNumber || task.pageNumber || 1,label:task.title}) : null}/>
@@ -1370,6 +1391,7 @@ export default function ImportReviewWorkspace({
         taskId,
         questionRef: String(nextNum),
         type: defType,
+        ...(defType==='listen_tick_cross'?{binaryStyle:t.questions.find(q=>q.type===defType)?.binaryStyle||'tick'}:{}),
         isExample: false,
         prompt: '',
         options:

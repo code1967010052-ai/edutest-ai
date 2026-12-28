@@ -50,12 +50,12 @@ export function buildAnswerSheet(exam) {
     number += 1;
     if (q.isExample) continue;
     if (key && q.listeningPictureKind === 'tick') {
-      groups.get(key).forEach((item, i) => choices(item, number, ['✓', '✗'], { part: i + 1 }));
+      groups.get(key).forEach((item, i) => choices(item, number, item.binaryStyle==='words'?['T','F']:['✓','✗'], { part: i + 1 }));
     } else if (key && q.listeningPictureKind === 'number') {
       groups.get(key).forEach((item, i) => choices(item, number, item.options || [], { part: choiceLabel(i) }));
     } else if (q.type === 'true_false' && q.statements?.length) {
       q.statements.forEach((item, i) =>
-        choices(q, number, ['T', 'F'], { part: q.statements.length > 1 ? i + 1 : undefined, partId: item.id }));
+        choices(q, number, q.binaryStyle==='tick'?['✓','✗']:['T', 'F'], { part: q.statements.length > 1 ? i + 1 : undefined, partId: item.id }));
     } else if (q.type === 'mcq' && q.options?.length) {
       choices(q, number, q.options.map((_, i) => choiceLabel(i)), { hint: q.multiple ? 'Chọn nhiều' : '' });
     } else if (q.type === 'matching' && q.matching?.left?.length) {

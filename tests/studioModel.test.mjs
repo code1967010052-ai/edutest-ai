@@ -2,6 +2,23 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fromQuestions,projectStudio,packStudio,unpackStudio,validateStudio,updateNode,numbered} from '../src/modules/exam-studio/importer/studioModel.js';
 import {relocate,insertAt} from '../src/modules/exam-studio/importer/structure.js';
+import {buildAnswerSheet} from '../src/modules/exam-studio/answerSheet.js';
+
+test('Binary display keeps answer keys, text, and paper choice indices',async()=>{
+  const doc=fromQuestions([{id:'pic',groupId:'g',type:'mcq',listeningPictureKind:'tick',prompt:'A blue bag',options:['✓','✗'],answer:'1',points:1},
+    {...items[1],binaryStyle:'tick'}],meta);
+  const first=await projectStudio(doc);
+  assert.deepEqual(first.questions[0].options,['✓','✗']);
+  doc.sections[0].tasks[0].questions[0].binaryStyle='words';
+  const exam=await projectStudio(doc);
+  assert.deepEqual(exam.questions[0].options,['True','False']);
+  assert.equal(exam.questions[0].prompt,'A blue bag');
+  assert.equal(exam.questions[0].answer,'1');
+  assert.deepEqual(exam.questions[1].statements,items[1].statements);
+  const rows=buildAnswerSheet(exam).flat();
+  assert.deepEqual(rows[0].options.map(o=>o.text),['T','F']);
+  assert.deepEqual(rows[1].options,[{text:'✓',index:0},{text:'✗',index:1}]);
+});
 
 const meta={title:'Ôn tập',subject:'Toán',grade:'Lớp 11',duration:45,description:'Kiểm tra'};
 const items=[
