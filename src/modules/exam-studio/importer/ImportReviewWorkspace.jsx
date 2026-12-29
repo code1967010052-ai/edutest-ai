@@ -875,6 +875,7 @@ function DraggableTaskCard({
   const [showPassageEditor, setShowPassageEditor] = useState(false);
   const tickItems = task.questions.filter(q=>q.type==='listen_tick_cross' && (q.mediaIds?.length || 0)<=1);
   const taskAudioOpen = Boolean(openAudioIds[task.id]);
+  const empty = task.questions.length === 0;
   const instructionRows = Math.max(2, Math.min(5, String(task.instruction || '').split('\n').length + (String(task.instruction || '').length > 75 ? 1 : 0)));
 
   return (
@@ -919,7 +920,9 @@ function DraggableTaskCard({
             onChange={(e) => patch(task.id)({ instruction: e.target.value })}
           />
         </div>
-        <button type="button" title="Tách Task và giữ lại các câu hỏi" aria-label="Tách Task"
+        <button type="button"
+          title={empty ? 'Xóa nhóm trống' : 'Tách Task và giữ lại các câu hỏi'}
+          aria-label={empty ? 'Xóa nhóm trống' : 'Tách Task'}
           className="shrink-0 rounded-lg border border-red-200 bg-white p-2 text-red-700 hover:bg-red-50"
           onClick={() => change(doc => ungroupTask(doc, sec.id, task.id))}>
           <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -1038,8 +1041,14 @@ function DraggableTaskCard({
 
           {/* DANH SÁCH CÂU HỎI + NÚT "+ THÊM CÂU HỎI" GIỮA CÁC CÂU VÀ ĐẦU/CUỐI TASK */}
           <div className="space-y-1">
-            {task.questions.length === 0 ? (
+            {empty ? (
               <div className="space-y-1.5">
+                {task.ungrouped && <div className="flex justify-end">
+                  <button type="button" className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                    onClick={() => change(doc => ungroupTask(doc, sec.id, task.id))}>
+                    <Trash2 size={14} aria-hidden="true" /> Xóa nhóm trống
+                  </button>
+                </div>}
                 <EmptyDropZone kind="questions" parent={task.id} label="Kéo thả câu hỏi vào đây" change={change} />
                 <InsertQuestionSlot onGroup={openTaskPicker} onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
               </div>
