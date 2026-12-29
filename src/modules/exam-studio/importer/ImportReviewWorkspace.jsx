@@ -26,7 +26,7 @@ import { FrontMatter, moveBlock, newTask } from './ReviewBlocks.jsx';
 import './review.css';
 import {
   StudioActions, ExitDialog, StudioMeta,
-  QuestionTypeExtras, QuestionSupplementary,
+  AnswerVariants, QuestionTypeExtras, QuestionSupplementary,
 } from './StudioControls.jsx';
 import { BuilderEditor } from './Builder.jsx';
 import { isBuilder } from './builder.js';
@@ -771,10 +771,14 @@ function DraggableQuestionCard({
 
       {isBuilder(q) && <BuilderEditor key={q.type} q={q} patch={patch} />}
 
-      {q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && q.type !== 'listen_tick_cross' && !isBuilder(q) && (
+      {['short_answer','look_and_write','fill_in_blanks'].includes(q.type) ? (
+        <AnswerVariants primaryField={{'data-answer':true}} label="Đáp án đúng" placeholder="Nhập đáp án đúng (để trống nếu chưa có)..."
+          value={String(q.answer ?? '')}
+          onChange={answer => patch({answer, answerStatus: answer.split('|').some(part=>part.trim()) ? 'matched' : 'missing'})} />
+      ) : q.type !== 'single_choice' && q.type !== 'image_choice' && q.type !== 'true_false' && q.type !== 'listen_tick_cross' && !isBuilder(q) && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-slate-600 font-semibold">
-            {q.type === 'matching_pair' ? 'Đáp án nối (VD: A, B...):' : 'Đáp án:'}
+            {q.type === 'matching_pair' ? 'Đáp án nối (VD: A, B...):' : q.type === 'error_correction' ? 'Từ sai:' : 'Đáp án:'}
           </span>
           <input
             type="text"

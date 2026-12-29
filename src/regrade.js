@@ -1,7 +1,7 @@
 import {canonical,indices} from './modules/exam-studio/importer/choices.js';
 
 function content(question) {
-  const {answer,correctionText,statements,matchKey,...body}=question;
+  const {answer,acceptedAnswers,correctionText,statements,matchKey,...body}=question;
   return {...body,statements:statements?.map(({answer,...item})=>item),
     matchKey:matchKey?.map(({rightId,...item})=>item)};
 }
@@ -23,7 +23,7 @@ export function refreshKeys(prepared,original) {
     if(!fresh || fresh.type!==q.type)return q;
     const answer=q.optionOrder && q.type==='mcq'
       ? canonical(indices(fresh.answer).map(index=>q.optionOrder.indexOf(index))) : fresh.answer;
-    return {...q,answer,statements:fresh.statements,matchKey:fresh.matchKey,correctionText:fresh.correctionText};
+    return {...q,answer,acceptedAnswers:fresh.acceptedAnswers,statements:fresh.statements,matchKey:fresh.matchKey,correctionText:fresh.correctionText};
   });
 }
 

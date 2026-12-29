@@ -122,16 +122,39 @@ export function QuestionTypeExtras({ q, patch, change }) {
         </button>
       )}
       {q.type === 'error_correction' && (
-        <input
-          data-field="fix"
+        <AnswerVariants
+          primaryField={{'data-field':'fix'}}
           placeholder="Sửa thành..."
-          value={q.correctionText || ''}
-          onChange={(e) => patch({ correctionText: e.target.value })}
-          className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+          label="Cách sửa đúng"
+          value={String(q.correctionText ?? '')}
+          onChange={correctionText => patch({ correctionText })}
         />
       )}
     </div>
   );
+}
+
+export function AnswerVariants({value, onChange, label, placeholder, primaryField}) {
+  const answers = value.split('|');
+  return <div className="space-y-2 text-xs">
+    {answers.map((answer, index) => {
+      const name = index === 0 ? label : 'Đáp án khác ' + index;
+      const edit = text => onChange(answers.map((item, position) => position === index ? text : item).join('|'));
+      return <div key={index} className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-slate-600">{name}</span>
+        <input type="text" aria-label={name} {...(index === 0 ? primaryField : {})}
+          value={answer} placeholder={index === 0 ? placeholder : 'Nhập một đáp án cũng được chấp nhận'}
+          onChange={event => edit(event.target.value)}
+          onKeyDown={event => handleFormatKeyDown(event, answer, edit)}
+          className="min-w-[150px] flex-1 rounded-lg border border-emerald-300 bg-emerald-50/30 px-2.5 py-1.5 font-semibold" />
+        {index > 0 && <button type="button" aria-label={'Bỏ đáp án khác ' + index}
+          onClick={() => onChange(answers.filter((_, position) => position !== index).join('|'))}
+          className="rounded-lg border border-red-200 bg-white px-2 py-1.5 font-semibold text-red-700">Bỏ</button>}
+      </div>;
+    })}
+    <button type="button" className="font-semibold text-blue-700 hover:underline"
+      onClick={() => onChange(value + '|')}>+ Thêm đáp án khác</button>
+  </div>;
 }
 
 // Phần cuối khung câu hỏi (mặc định thu gọn): CHỈ giữ Lời giải/Giải thích và Audio Script

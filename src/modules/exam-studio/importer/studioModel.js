@@ -49,6 +49,7 @@ export function updateNode(doc,id,patch) {
 }
 
 export const contentOrder = t => t.contentOrder || ['instruction','passage'];
+const cleanVariants = value => String(value ?? '').split('|').filter(answer => answer.trim()).join('|');
 
 function audio(node,scope, fallback=0) {
   if (!node?.audioUrl) return null;
@@ -107,8 +108,8 @@ export async function projectStudio(source) {
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
         prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements : item.statements,
-        correctionText:q.correctionText || '', explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
-        prefixText:q.prefixText || '', passage:q.passage || '', answer:q.answer ?? '',
+        correctionText:cleanVariants(q.correctionText), explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
+        prefixText:q.prefixText || '', passage:q.passage || '', answer:item.type==='short' && q.type!=='error_correction' ? cleanVariants(q.answer) : q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
         studioAudio:[audio(doc.examAudio || { }, "Toàn đề"),sectionAudio,taskAudio,originalAudio,audio(q,'Câu'),
           ...(q.pairs||[]).map((p,i)=>p.pairAudio&&audio(p.pairAudio,'Cặp '+(i+1)))].filter(Boolean),

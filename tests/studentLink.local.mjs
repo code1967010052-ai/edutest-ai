@@ -10,7 +10,7 @@ const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,f
 const mod={},store=new Map(),submitted=[];
 const exam={title:'Bài mẫu',status:'published',questions:[
   {id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:4},
-  {id:'q2',type:'short',prompt:'Name the colour.',answer:'Black',points:3},
+  {id:'q2',type:'short',prompt:'Name the colour.',answer:'Black|Jet black',points:3},
   {id:'q3',type:'word_bank',prompt:'Write the sentence.',answer:'This is English book .',points:3}
 ]};
 const task={v3:true,workspaceId:'ws',shareCode:'math',examTitle:exam.title,examId:'exam',createdBy:'Trần Thị Hà',subject:'Toán',
@@ -70,7 +70,7 @@ try{
   await act(async()=>radio().props.onChange());
   const written=tree.root.findAllByProps({placeholder:'Nhập đáp án của bạn...'});
   await act(async()=>{
-    written[0].props.onChange({target:{value:'black.'}});
+    written[0].props.onChange({target:{value:'jet black.'}});
     written[1].props.onChange({target:{value:'this is english book'}});
   });
   const key=[...store.keys()].find(k=>k.startsWith('edutest_session_task_guest_'));

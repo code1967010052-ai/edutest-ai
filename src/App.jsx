@@ -5082,7 +5082,8 @@ export default function App() {
           wrongCount++;
         }
       } else if (q.type === 'short' || q.type === 'word_bank') {
-        const validList = String(q.answer ?? '').split('|').map(normalizeAnswer).filter(Boolean);
+        const validList = [q.answer, ...(Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [])]
+          .flatMap(answer => String(answer ?? '').split('|')).map(normalizeAnswer).filter(Boolean);
         if (validList.includes(normalizeAnswer(rawAns || ''))) {
           isCorrect = true;
           earned = pts;
