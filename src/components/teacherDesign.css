@@ -98,7 +98,7 @@
 .teacher-studio .studio-actions button:last-child{background:#124af5;color:white;border-color:#124af5}
 .teacher-studio .studio-actions button:nth-last-child(2){background:white;color:#111848}
 .teacher-icon-button{min-height:31px;padding:3px 7px;font-size:.75rem}
-.teacher-source-gallery{display:grid;grid-auto-flow:column;grid-auto-columns:83px;gap:6px;overflow:auto;padding-block:3px}
+.teacher-source-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,7.5rem),1fr));gap:8px}
 .teacher-studio .teacher-studio-panel{background:white;border:1px solid var(--teacher-line);border-radius:12px}
 .teacher-studio .studio-drag-header{color:var(--teacher-ink)}
 .teacher-studio .studio-draggable-card{border-color:#cadaf6}

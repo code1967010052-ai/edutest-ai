@@ -1876,7 +1876,7 @@ export default function ImportReviewWorkspace({
                             </button>
                           )}
                           <img src={m.dataUrl} alt={m.name} className="h-16 w-full object-contain bg-white rounded" />
-                          <div className="text-[10px] font-semibold text-slate-600 truncate" title={m.name}>
+                          <div className="text-xs font-semibold leading-snug text-slate-700 [overflow-wrap:anywhere]">
                             {cropped ? m.name : `${idx + 1}. ${m.name}`}
                           </div>
                         </div>
