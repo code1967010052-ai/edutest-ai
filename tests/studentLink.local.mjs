@@ -8,9 +8,13 @@ const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,f
   loader:{'.css':'empty'},external:['react','firebase/*','mammoth'],define:{'import.meta.env':'{}'},
   plugins:[{name:'memory',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
 const mod={},store=new Map(),submitted=[];
-const exam={title:'Bài mẫu',status:'published',questions:[{id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:10}]};
+const exam={title:'Bài mẫu',status:'published',questions:[
+  {id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:4},
+  {id:'q2',type:'short',prompt:'Name the colour.',answer:'Black',points:3},
+  {id:'q3',type:'word_bank',prompt:'Write the sentence.',answer:'This is English book',points:3}
+]};
 const task={v3:true,workspaceId:'ws',shareCode:'math',examTitle:exam.title,examId:'exam',createdBy:'Trần Thị Hà',subject:'Toán',
-  duration:35,totalScore:10,targetType:'public',monitorMode:'none',questionCount:1,maxAttempts:1,showAnswerMode:'none',showScoreMode:'after_submit'};
+  duration:35,totalScore:10,targetType:'public',monitorMode:'none',questionCount:3,maxAttempts:1,showAnswerMode:'none',showScoreMode:'after_submit'};
 const student={id:'me',role:'student',name:'An',classId:'3A',workspaceId:'ws',studentCode:'S1'};
 globalThis.localStorage={getItem:key=>store.get(key)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
 globalThis.window={location:{search:'?exam=math',origin:'https://example.org',href:'https://example.org/?exam=math'},history:{replaceState(){}},
@@ -64,6 +68,11 @@ try{
   const radio=()=>tree.root.findAllByProps({type:'radio'})[0];
   assert(announcements.at(-1).includes('bắt đầu'));
   await act(async()=>radio().props.onChange());
+  const written=tree.root.findAllByProps({placeholder:'Nhập đáp án của bạn...'});
+  await act(async()=>{
+    written[0].props.onChange({target:{value:'black'}});
+    written[1].props.onChange({target:{value:'this is english book'}});
+  });
   const key=[...store.keys()].find(k=>k.startsWith('edutest_session_task_guest_'));
   const first=JSON.parse(store.get(key));
   assert(Object.keys(first.answers).length);
@@ -74,14 +83,14 @@ try{
   assert.equal(JSON.parse(store.get(key)).deadline,first.deadline);
   assert(radio().props.checked);
   exam.answerRevision='corrected';
-  exam.questions=[{...exam.questions[0],answer:'1'}];
+  exam.questions=[{...exam.questions[0],answer:'1'}, ...exam.questions.slice(1)];
   await click('Nộp bài');await click('Nộp ngay');
   assert.equal(submitted.length,1);
   assert.equal(submitted[0].studentName,'Lê Đức An');
   assert.equal(submitted[0].onlineGuest,true);
-  assert.equal(submitted[0].finalScore,0);
+  assert.equal(submitted[0].finalScore,6);
   assert.equal(submitted[0].answerRevision,'corrected');
-  assert(text(tree.root).includes('Tổng điểm: 0 / 10'));
+  assert(text(tree.root).includes('Tổng điểm: 6 / 10'));
   assert(!store.has(key));
   assert(!store.has('edutest_session_user_v1'));
   await click('Quay lại thông tin đề');

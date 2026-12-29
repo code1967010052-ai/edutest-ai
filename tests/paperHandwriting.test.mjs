@@ -21,6 +21,9 @@ test('short text uses the teacher answers and essay suggestions must be in range
   assert.equal(fields[1].box[3], 40);
   assert.equal(reviewedWrittenScore(short, [fields[0]], { q2:' DARK BLUE. ' }), .25);
   assert.equal(reviewedWrittenScore(short, [fields[0]], { q2:'red' }), 0);
+  const sentence = {...short, answer:'This is English book', acceptedAnswers:[]};
+  assert.equal(reviewedWrittenScore(sentence, [fields[0]], { q2:'this  is english book' }), .25);
+  assert.equal(reviewedWrittenScore(sentence, [fields[0]], { q2:'thi i engli h book' }), 0);
   assert.equal(validatedEssaySuggestion({ score: 4, reason:'Vượt điểm' }, 3), null);
   assert.deepEqual(validatedEssaySuggestion({ score: 2.5, reason:' Có hai ý đúng. ' }, 3), { score: 2.5, reason:'Có hai ý đúng.' });
 });

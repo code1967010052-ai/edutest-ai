@@ -4,7 +4,7 @@ import { gradeMatch } from './importer/matching.js';
 export const paperShortAnswer = question => ['short', 'word_bank'].includes(question?.type);
 export const paperEssay = question => question?.type === 'essay' && question.primarySubType !== 'speaking';
 
-const normalizeText = value => String(value ?? '').normalize('NFC').trim().toLowerCase().replace(/[.?!]+$/g, '').replace(/s+/g, ' ');
+const normalizeText = value => String(value ?? '').normalize('NFC').trim().toLowerCase().replace(/[.?!]+$/g, '').replace(/\s+/g, ' ');
 
 export function reviewedWrittenScore(question, fields, answers) {
   if (!fields.length || fields.some(field => !Object.hasOwn(answers, field.id))) return null;
