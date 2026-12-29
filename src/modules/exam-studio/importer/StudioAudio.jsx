@@ -1,5 +1,5 @@
 import React, {useRef,useState} from 'react';
-import { Pause, Play, Volume2 } from 'lucide-react';
+import { Headphones, Pause, Play, Volume2 } from 'lucide-react';
 
 let playing;
 function exclusive(player) {
@@ -64,9 +64,12 @@ export function AudioPanel({node,scope,patch,upload,onBusy,expanded,compact=fals
   </details>;
 }
 
+function audioTime(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+}
+
 export function ExamAudioPlayer({track,counts,setCounts}) {
   const audioRef = useRef(null);
-  const time=useRef(0);
   const started=useRef(false);
   const key=track.countKey||track.id;
   const count=counts[key] || 0;
@@ -74,6 +77,8 @@ export function ExamAudioPlayer({track,counts,setCounts}) {
   const [done,setDone]=useState(false);
   const [failed,setFailed]=useState(false);
   const [isPlaying,setIsPlaying]=useState(false);
+  const [position,setPosition]=useState(0);
+  const [duration,setDuration]=useState(0);
   const locked = capped && (!started.current || done);
   async function togglePlayback() {
     const audio = audioRef.current;
@@ -90,15 +95,28 @@ export function ExamAudioPlayer({track,counts,setCounts}) {
     }
   }
   return <div className="exam-track">
+    {track.scope && track.scope !== 'Câu' && <span className="exam-audio-scope">
+      {track.scope === 'Task' ? 'Nghe cả nhóm' : track.scope === 'Section' ? 'Nghe cả phần' : track.scope}
+    </span>}
     <button type="button" className="exam-listen-button" disabled={locked} onClick={togglePlayback}>
       {locked ? <Volume2 size={26} aria-hidden="true"/> : isPlaying
         ? <Pause size={26} fill="currentColor" aria-hidden="true"/>
         : <Play size={26} fill="currentColor" aria-hidden="true"/>}
       <span>{locked ? 'Đã hết lượt nghe' : isPlaying ? 'Tạm dừng' : 'Nghe bài'}</span>
     </button>
-    {!locked && track.maxPlays > 0 && <span className="exam-listen-count">Còn {Math.max(0,track.maxPlays-count)}/{track.maxPlays} lượt nghe</span>}
+    {!locked && <div className="exam-audio-progress">
+      {track.seek && duration > 0 ? <input type="range" aria-label="Vị trí phát bài nghe" min={0}
+        max={duration} step="any" value={Math.min(position,duration)}
+        onChange={event=>{
+          const next=Number(event.currentTarget.value);
+          audioRef.current.currentTime=next;
+          setPosition(next);
+        }}/> : <progress max={duration || 1} value={Math.min(position,duration)} aria-label="Tiến độ bài nghe"/>}
+      <span>{audioTime(position)} / {duration ? audioTime(duration) : '–:––'}</span>
+    </div>}
+    {!locked && track.maxPlays > 0 && <span className="exam-listen-count"><Headphones size={17} aria-hidden="true"/>Còn {Math.max(0,track.maxPlays-count)}/{track.maxPlays} lượt nghe</span>}
     {!locked &&
-      <audio ref={audioRef} controls preload="none" aria-label="Điều khiển bài nghe" onError={()=>{setIsPlaying(false);setFailed(true)}} src={track.url} controlsList="nodownload"
+      <audio ref={audioRef} preload="none" onError={()=>{setIsPlaying(false);setFailed(true)}} src={track.url}
         onPlay={e=>{exclusive(e.currentTarget);setIsPlaying(true)}}
         onPause={()=>setIsPlaying(false)}
         onPlaying={e=>{
@@ -108,9 +126,9 @@ export function ExamAudioPlayer({track,counts,setCounts}) {
           started.current=true;setDone(false);
           setCounts(prev=>({...prev,[key]:(prev[key]||0)+1}));
         }}
-        onTimeUpdate={e=>{if(!e.currentTarget.seeking) time.current=e.currentTarget.currentTime;}}
-        onSeeking={e=>{if(!track.seek && Math.abs(e.currentTarget.currentTime-time.current)>.3) e.currentTarget.currentTime=time.current;}}
-        onEnded={()=>{time.current=0;started.current=false;setDone(true);setIsPlaying(false)}}/>}
+        onDurationChange={e=>setDuration(Number.isFinite(e.currentTarget.duration)?e.currentTarget.duration:0)}
+        onTimeUpdate={e=>setPosition(e.currentTarget.currentTime)}
+        onEnded={()=>{started.current=false;setDone(true);setIsPlaying(false)}}/>}
     {failed && <p role="alert" className="w-full text-sm text-red-800">Không phát được âm thanh. Em kiểm tra kết nối rồi thử lại nhé.</p>}
   </div>;
 }

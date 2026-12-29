@@ -19,13 +19,15 @@ export function ZoomImage({src,label}){
 
 export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
   const shared=q.imageUrl;
+  const illustrated=q.statements.length>1&&q.statements.every(st=>st.imageUrl);
   return <div className="tf-board">
     {q.prompt&&!/^T\s+F$/i.test(q.prompt.trim())&&<Text content={q.prompt} className="whitespace-pre-wrap font-medium"/>}
     {shared&&q.statements[0]?.imageUrl&&shared!==q.statements[0].imageUrl&&<div className="tf-line tf-picture"><ZoomImage src={shared} label="ảnh chung"/></div>}
+    <div className={illustrated ? 'tf-statements tf-cards' : 'tf-statements'}>
     {q.statements.map((st,i)=>{
       const src=st.imageUrl||(!i&&shared);
-      return <div key={st.id}>
-        {st.text&&st.text!==q.prompt&&<Text content={st.text} className="whitespace-pre-wrap"/>}
+      return <div key={st.id} className="tf-statement">
+        {st.text&&st.text!==q.prompt&&<Text content={st.text} className="tf-statement-text whitespace-pre-wrap"/>}
         <div className={'tf-line'+(src?' tf-picture':'')}>
 
           {src&&<ZoomImage src={src} label={'ảnh nhận định '+(i+1)}/>}
@@ -39,5 +41,6 @@ export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
         </div>
       </div>;
     })}
+    </div>
   </div>;
 }

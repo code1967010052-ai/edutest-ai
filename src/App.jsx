@@ -1,5 +1,5 @@
 import StudentNotices from './components/StudentNotices.jsx';
-import {ExamTools} from './components/ExamView.jsx';
+import {ExamWorkspace} from './components/ExamView.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
 import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
@@ -6191,7 +6191,7 @@ useEffect(() => {
       const parts = pictureParts(q);
       return !parts.length || parts[0] === q;
     });
-    const answeredCount = qs.filter(q => {
+    const hasAnswer = q => {
       const val = studentAnswers[q.id];
       const img = studentAnswerImages[q.id];
       if(isBuilder(q))return filled(q.builder,val);
@@ -6199,7 +6199,14 @@ useEffect(() => {
       if (q.type === 'true_false') return tfAnswerProgress(q, val);
       if (q.type === 'error_correction') return val && (val.choice || val.fix);
       return (val ?? '').toString().trim() !== '' || Boolean(img);
-    }).length;
+    };
+    const cards = visibleCards.map(q => {
+      const parts = pictureParts(q);
+      return {id: q.id, answered: Boolean(parts.length ? parts.every(hasAnswer) : hasAnswer(q)),
+        flagged: Boolean(flaggedQs[q.id])};
+    });
+    const completedCards = cards.filter(card => card.answered).length;
+    const toggleFlag = id => setFlaggedQs(prev => ({...prev, [id]: !prev[id]}));
     const mins = Math.floor(timeLeft / 60);
     const secs = timeLeft % 60;
 
@@ -6391,7 +6398,7 @@ useEffect(() => {
     }
 
     return (
-      <div className="exam-room h-screen overflow-hidden bg-slate-100 flex flex-col">
+      <div className="exam-room overflow-hidden flex flex-col">
         {isTeacherPreview && (
           <div className="bg-amber-500 text-white px-3 py-1.5 text-xs font-bold flex items-center justify-between shrink-0">
             <span>CHẾ ĐỘ GIÁO VIÊN LÀM THỬ ĐỀ</span>
@@ -6413,18 +6420,12 @@ useEffect(() => {
           </div>
         )}
 
-        <header className="bg-white border-b border-slate-200 px-3 md:px-5 py-2.5 flex items-center justify-between gap-2 shadow-sm shrink-0 z-30">
-          <div className="min-w-0">
-            <h1 className="font-bold text-slate-900 text-sm md:text-lg truncate">{takingAssignment.examTitle}</h1>
-            <div className="text-xs text-slate-500 truncate">
-              Đã làm: <strong className="text-blue-600">{answeredCount}/{qs.length}</strong> ý • {currentUser.name}
-            </div>
-          </div>
-
-          <ExamTools/>
-          <div className="flex items-center gap-2 shrink-0">
-            <div className={`px-2.5 py-1.5 rounded-xl font-mono font-bold text-xs md:text-sm flex items-center gap-1 ${timeLeft < 300 ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
-              <Clock className="w-3.5 h-3.5" />
+        <header className="exam-top">
+          <div className="exam-brand"><TeacherBrand/></div>
+          <h1 title={takingAssignment.examTitle}>{takingAssignment.examTitle}</h1>
+          <div className="exam-top-actions">
+            <div className="exam-timer" role="timer" aria-label="Thời gian còn lại" data-low={timeLeft < 300}>
+              <Clock size={18} aria-hidden="true"/>
               {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
             </div>
 
@@ -6432,8 +6433,9 @@ useEffect(() => {
               type="button"
               disabled={sending}
               onClick={() => queued?handleConfirmSubmit(queued.autoTimeout):setSubmitModalOpen(true)}
-              className="px-3.5 md:px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs md:text-sm rounded-xl shadow-sm transition"
+              className="exam-submit"
             >
+              <Send size={18} aria-hidden="true"/>
               {isTeacherPreview ? 'Chấm thử' : sending?'Đang gửi…':queued?'Nộp bài lại':'Nộp bài'}
             </button>
           </div>
@@ -6443,43 +6445,7 @@ useEffect(() => {
           {saveStatus} · {!networkUp?'Mất mạng. Giữ trang này mở. ':''}
           {queued?(sending?'Đang chờ máy chủ xác nhận. Đừng đóng trang.':sendError||(takingAssignment.v3?'Đã khóa đáp án, sẽ gửi lại khi có mạng.':'Khi có mạng, bấm Nộp bài lại.')):networkUp?'Chưa nộp bài':'Em có thể tiếp tục làm bài.'}
         </div>}
-        <div inert={queued?'':undefined} className="flex-1 flex overflow-hidden">
-          <aside className="exam-nav" aria-label="Chọn câu hỏi">
-            <div className="text-[10px] font-bold text-slate-400 uppercase tracking-tight text-center py-1">
-              Câu hỏi
-            </div>
-            {visibleCards.map((q, cardIndex) => {
-              const idx = qs.indexOf(q);
-              const parts = pictureParts(q);
-              const val = studentAnswers[q.id];
-              const img = studentAnswerImages[q.id];
-              const hasAns = isBuilder(q)?filled(q.builder,val):q.type==='matching'?complete(q,val):q.type === 'true_false' ? tfAnswerProgress(q, val) : q.type === 'error_correction'
-                ? Boolean(val && (val.choice || val.fix))
-                : ((val ?? '').toString().trim() !== '' || Boolean(img));
-              const isFlagged = flaggedQs[q.id];
-              const answered=parts.length ? parts.every(item=>String(studentAnswers[item.id]??'')!=='') : hasAns;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => document.getElementById(`q-card-${idx}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  aria-label={`Câu ${cardIndex+1}, ${answered?'đã làm':'chưa làm'}${isFlagged?', xem lại':''}`}
-                  className={`rounded-xl text-sm font-bold border transition shrink-0 ${
-                    isFlagged
-                      ? 'bg-amber-100 border-amber-600 text-amber-900'
-                      : answered
-                      ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
-                      : 'bg-white border-slate-400 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  {cardIndex + 1}{(isFlagged||answered)&&<small aria-hidden="true">{isFlagged?'★':'✓'}</small>}
-                </button>
-              );
-            })}
-          </aside>
-
-          <div className="exam-scroll flex-1 min-w-0 break-words overflow-y-auto">
-            <div className="exam-sheet">
+        <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)}>
               {qs.map((q, idx) => {
                 const pictureItems = pictureParts(q);
                 if (pictureItems.length && pictureItems[0] !== q) return null;
@@ -6489,7 +6455,7 @@ useEffect(() => {
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
 
                 return (
-                  <React.Fragment key={q.id}>
+                  <section key={q.id} className="exam-entry" aria-label={'Câu '+cardNumber}>
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
                       const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
@@ -6501,7 +6467,7 @@ useEffect(() => {
                       return (
                         <div className="exam-group rounded-2xl border-2 border-blue-200 bg-blue-50 space-y-2">
                           <div className="flex flex-wrap gap-2 items-center">
-                            <strong className="text-blue-800">{title} · {Number(total.toFixed(2))} điểm</strong>
+                            <strong>{title}{isTeacherPreview && ' · '+Number(total.toFixed(2))+' điểm'}</strong>
                             <StudioTracks shared questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
                           </div>
                           {isTeacherPreview && pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, tổng các ý: {Number(total.toFixed(2))} điểm.</div>}
@@ -6520,22 +6486,16 @@ useEffect(() => {
 
                     <div id={`q-card-${idx}`} className="exam-card bg-white rounded-2xl border border-slate-200 shadow-sm">
                       <div className="exam-heading">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg">{q.groupId && !pictureItems.length ? `Ý ${qs.slice(0, idx + 1).filter(part => part.groupId === q.groupId).length}` : `Câu ${cardNumber}`}</span>
-                          <span className="text-xs text-slate-500">({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>
+                        <div className="exam-card-number">
+                          <h2>Câu {cardNumber}</h2>
+                          {isTeacherPreview && <span>({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>}
+                          {flaggedQs[q.id] && <span className="exam-flag-note">Đã đánh dấu</span>}
                         </div>
                         <StudioTracks questions={qs} index={idx} items={pictureItems} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
-                        <button
-                          type="button"
-                          onClick={() => setFlaggedQs(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
-                          className={`text-xs px-2.5 py-1 rounded-lg border ${flaggedQs[q.id] ? 'bg-amber-50 border-amber-300 text-amber-700 font-semibold' : 'border-slate-200 text-slate-500'}`}
-                        >
-                          {flaggedQs[q.id] ? 'Đã đánh dấu' : 'Xem lại'}
-                        </button>
+                        {mediaInfo?.kind === 'audio' && <ExamAudioPlayer key={q.id} track={{ id: q.id, url: mediaInfo.src, maxPlays: q.maxPlays, seek: true }}
+                          counts={audioPlayCounts} setCounts={setAudioPlayCounts} />}
                       </div>
 
-                      {mediaInfo?.kind === 'audio' && <ExamAudioPlayer key={q.id} track={{ id: q.id, url: mediaInfo.src, maxPlays: q.maxPlays, seek: true }}
-                        counts={audioPlayCounts} setCounts={setAudioPlayCounts} />}
                       {mediaInfo && mediaInfo.kind !== 'audio' && (
                         <div className="p-3 bg-slate-900 text-white rounded-xl space-y-2">
                           <div className="flex items-center justify-between text-xs">
@@ -6598,14 +6558,14 @@ useEffect(() => {
                           {q.prompt && (
                             <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
                           )}
-                          <div className={'exam-choices '+(q.optionImages?.some(Boolean)?'exam-pictures':'')} data-count={q.options.length}
+                          <div className={'exam-choices '+(q.optionImages?.some(Boolean)?'exam-pictures':'')}
                             style={{'--columns':q.options.some(opt=>String(opt).length>55)?2:Math.min(q.options.length,4)}}>
                             {q.options.map((opt, oIdx) => {
                               const selected = indices(studentAnswers[q.id]).includes(oIdx);
                               return (
                                 <label
                                   key={oIdx}
-                                  className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition ${selected ? 'border-blue-600 bg-blue-50/70' : 'border-slate-200 hover:bg-slate-50'}`}
+                                  data-selected={selected}
                                 >
                                   <input
                                     type={q.multiple?'checkbox':'radio'}
@@ -6617,7 +6577,7 @@ useEffect(() => {
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
                                   <span className="text-slate-800 flex-1 min-w-0">
                                     {opt && !(q.optionImages?.[oIdx]&&/^Hình [A-Z]$/i.test(opt)) && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
-                                    {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} className="mt-1.5 max-w-full max-h-44 object-contain rounded-md bg-white" />}
+                                    {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} />}
                                   </span>
                                 </label>
                               );
@@ -6771,12 +6731,10 @@ useEffect(() => {
                       )}
                       </>}
                     </div>
-                  </React.Fragment>
+                  </section>
                 );
               })}
-            </div>
-          </div>
-        </div>
+        </ExamWorkspace>
 
         {drawingForQuestionId && (
           <DrawingPadModal
@@ -6821,12 +6779,12 @@ useEffect(() => {
 
         {submitModalOpen && (
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl">
-              <h3 className="text-lg font-bold text-slate-900">
+            <div role="dialog" aria-modal="true" aria-labelledby="exam-submit-title" className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl">
+              <h3 id="exam-submit-title" className="text-lg font-bold text-slate-900">
                 {isTeacherPreview ? 'Xác nhận chấm thử?' : 'Xác nhận nộp bài?'}
               </h3>
               <p className="text-sm text-slate-600">
-                Bạn đã hoàn thành <strong>{answeredCount}/{qs.length}</strong> ý trả lời.
+                {completedCards === cards.length ? 'Em đã hoàn thành tất cả câu hỏi.' : <>Còn <strong>{cards.length - completedCards} câu</strong> chưa hoàn thành.</>}
               </p>
               <div className="flex gap-3">
                 <button

@@ -1,91 +1,172 @@
-import React,{useEffect,useRef,useState} from 'react';
-import {Maximize,Minus,Plus,PanelRight} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {ArrowLeft, ArrowRight, Bookmark, Check, ListOrdered, Minus, Plus} from 'lucide-react';
 import './examView.css';
 
-const key='edu_exam_zoom';
-export const clampZoom=n=>Math.max(70,Math.min(200,Math.round(n)));
-function initialZoom(){
-  try{return clampZoom(Number(localStorage.getItem(key))||100)}catch{return 100}
+const zoomKey = 'edu_exam_zoom';
+export const clampZoom = value => Math.max(70, Math.min(200, Math.round(value)));
+
+function initialZoom() {
+  try {
+    return clampZoom(Number(localStorage.getItem(zoomKey)) || 100);
+  } catch {
+    return 100;
+  }
 }
 
-export function ExamTools(){
-  const ref=useRef(null);
-  const adjust=useRef(null);
-  const [zoom,setZoom]=useState(initialZoom);
-  const [hidden,hide]=useState(false);
-  useEffect(()=>{
-    const root=ref.current?.closest('.exam-room');
-    if(!root)return;
-    const pane=root.querySelector('.exam-scroll');
-    const sheet=pane.firstElementChild;
-    let start,blocked=false,release;
-    const distance=([a,b])=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
-    function change(next,anchor){
-      const n=clampZoom(next);
-      const card=anchor||[...sheet.querySelectorAll('.exam-card')].find(el=>el.getBoundingClientRect().bottom>pane.getBoundingClientRect().top);
-      const top=card?.getBoundingClientRect().top;
-      sheet.style.zoom=n+'%';
-      if(card)pane.scrollTop+=card.getBoundingClientRect().top-top;
-      setZoom(n);
+export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
+  const pane = useRef(null);
+  const sheet = useRef(null);
+  const navToggle = useRef(null);
+  const adjust = useRef(null);
+  const manualScroll = useRef(null);
+  const [zoom, setZoom] = useState(initialZoom);
+  const [active, setActive] = useState(0);
+  const [navOpen, setNavOpen] = useState(false);
+  const activeIndex = Math.min(active, cards.length - 1);
+  const current = cards[activeIndex];
+
+  useEffect(() => {
+    const viewport = pane.current;
+    const content = sheet.current;
+    if (!viewport || !content) return;
+    let gesture, suppressClick = false, release;
+    const distance = ([a, b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+
+    function changeZoom(next, anchor) {
+      const size = clampZoom(next);
+      const top = viewport.getBoundingClientRect().top;
+      const entry = anchor || [...content.children].find(node => node.getBoundingClientRect().bottom > top);
+      const before = entry?.getBoundingClientRect().top;
+      content.style.zoom = size + '%';
+      if (entry) viewport.scrollTop += entry.getBoundingClientRect().top - before;
+      setZoom(size);
     }
-    function begin(e){
-      if(e.touches.length!==2||window.visualViewport?.scale>1||e.target.closest('dialog'))return;
+
+    function begin(event) {
+      if (event.touches.length !== 2 || window.visualViewport?.scale > 1 || event.target.closest('dialog')) return;
       clearTimeout(release);
-      blocked=true;
-      if(e.cancelable)e.preventDefault();
-      start={distance:distance(e.touches)||1,zoom:parseFloat(sheet.style.zoom)||100,card:e.target.closest('.exam-card')};
+      suppressClick = true;
+      if (event.cancelable) event.preventDefault();
+      gesture = {distance: distance(event.touches) || 1, zoom: parseFloat(content.style.zoom) || 100,
+        entry: event.target.closest('.exam-entry')};
     }
-    function move(e){
-      if(!start||e.touches.length!==2||!e.cancelable)return;
-      e.preventDefault();
-      change(start.zoom*distance(e.touches)/start.distance,start.card);
+
+    function move(event) {
+      if (!gesture || event.touches.length !== 2 || !event.cancelable) return;
+      event.preventDefault();
+      changeZoom(gesture.zoom * distance(event.touches) / gesture.distance, gesture.entry);
     }
-    function end(e){
-      if(!blocked)return;
-      start=null;
-      if(!e.touches.length)release=setTimeout(()=>{blocked=false},350);
+
+    function end(event) {
+      gesture = null;
+      if (suppressClick && !event.touches.length) release = setTimeout(() => { suppressClick = false; }, 350);
     }
-    function guard(e){
-      if(blocked){e.stopPropagation();e.preventDefault()}
+
+    function guard(event) {
+      if (suppressClick) {
+        event.stopPropagation();
+        event.preventDefault();
+      }
     }
-    function wheel(e){
-      if(!e.ctrlKey||!e.cancelable||e.target.closest('dialog'))return;
-      e.preventDefault();
-      change((parseFloat(sheet.style.zoom)||100)-Math.sign(e.deltaY)*10,e.target.closest('.exam-card'));
+
+    function allowNewPress() {
+      if (!gesture) suppressClick = false;
     }
-    function active(){
-      const line=pane.getBoundingClientRect().top+45;
-      const cards=sheet.querySelectorAll('.exam-card');
-      let idx=0;
-      while(idx<cards.length-1&&cards[idx].getBoundingClientRect().bottom<line)idx++;
-      const buttons=root.querySelectorAll('.exam-nav button');
-      const current=buttons[idx];
-      if(!current||current.hasAttribute('aria-current'))return;
-      root.querySelector('.exam-nav [aria-current]')?.removeAttribute('aria-current');
-      current.setAttribute('aria-current','step');
-      const nav=current.parentElement;
-      const rect=current.getBoundingClientRect(),area=nav.getBoundingClientRect();
-      if(rect.bottom>area.bottom||rect.top<area.top)nav.scrollTop+=rect.top-area.top-10;
+
+    function wheel(event) {
+      if (!event.ctrlKey || !event.cancelable || event.target.closest('dialog')) return;
+      event.preventDefault();
+      changeZoom((parseFloat(content.style.zoom) || 100) - Math.sign(event.deltaY) * 10,
+        event.target.closest('.exam-entry'));
     }
-    const events={touchstart:begin,touchmove:move,touchcancel:end,touchend:end,click:guard,dragstart:guard,drop:guard,wheel,scroll:active};
-    for(const [name,fn] of Object.entries(events))pane.addEventListener(name,fn,{capture:true,passive:false});
-    adjust.current=delta=>change(delta===0?100:(parseFloat(sheet.style.zoom)||100)+delta);
-    sheet.style.zoom=initialZoom()+'%';
-    active();
-    return ()=>{
+
+    const listeners = {touchstart: begin, touchmove: move, touchcancel: end, touchend: end,
+      pointerdown: allowNewPress, click: guard, dragstart: guard, drop: guard, wheel};
+    for (const [name, handler] of Object.entries(listeners)) {
+      viewport.addEventListener(name, handler, {capture: true, passive: false});
+    }
+    adjust.current = delta => changeZoom(delta === 0 ? 100 : (parseFloat(content.style.zoom) || 100) + delta);
+    content.style.zoom = initialZoom() + '%';
+    return () => {
       clearTimeout(release);
-      adjust.current=null;
-      for(const [name,fn] of Object.entries(events))pane.removeEventListener(name,fn,true);
+      adjust.current = null;
+      for (const [name, handler] of Object.entries(listeners)) viewport.removeEventListener(name, handler, true);
     };
-  },[]);
-  useEffect(()=>{try{localStorage.setItem(key,String(zoom))}catch{}},[zoom]);
-  const resize=detail=>adjust.current?.(detail);
-  return <div className="exam-tools" ref={ref}>
-    <button type="button" aria-label="Thu nhỏ đề" disabled={zoom<=70} onClick={()=>resize(-10)}><Minus size={16}/></button>
-    <button type="button" aria-label="Vừa màn hình" title="Vừa màn hình" onClick={()=>resize(0)}>{zoom}% <Maximize size={14}/><span>Vừa màn hình</span></button>
-    <button type="button" aria-label="Phóng to đề" disabled={zoom>=200} onClick={()=>resize(10)}><Plus size={16}/></button>
-    <button type="button" aria-label="Bảng câu hỏi" aria-expanded={!hidden} onClick={()=>{
-      ref.current.closest('.exam-room').classList.toggle('nav-hidden',!hidden);hide(!hidden)
-    }}><PanelRight size={18}/></button>
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(zoomKey, String(zoom)); } catch {}
+  }, [zoom]);
+
+  function updateActive() {
+    const viewport = pane.current;
+    if (manualScroll.current === viewport.scrollTop) return;
+    manualScroll.current = null;
+    const top = viewport.getBoundingClientRect().top + 20;
+    const entries = [...sheet.current.children];
+    const next = entries.findIndex(entry => entry.getBoundingClientRect().bottom > top);
+    setActive(next < 0 ? Math.max(0, entries.length - 1) : next);
+  }
+
+  function jump(index, fromList = false) {
+    const viewport = pane.current;
+    const entry = sheet.current?.children[index];
+    if (!entry || !viewport) return;
+    viewport.scrollTop += entry.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8;
+    manualScroll.current = viewport.scrollTop;
+    setActive(index);
+    if (fromList && navOpen) {
+      setNavOpen(false);
+      navToggle.current?.focus();
+    }
+  }
+
+  return <div className="exam-workspace" inert={busy ? '' : undefined}>
+    <div className="exam-main">
+      <div className="exam-scroll" ref={pane} onScroll={updateActive}>
+        <div className="exam-sheet" ref={sheet}>{children}</div>
+      </div>
+      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} aria-label="Danh sách câu hỏi">
+        <div className="exam-nav-heading">
+          <strong>Câu hỏi</strong>
+          <span>Đã làm {completed}/{cards.length}</span>
+        </div>
+        <div className="exam-nav-numbers">
+          {cards.map((card, index) => <button key={card.id} type="button"
+            onClick={() => jump(index, true)}
+            data-answered={card.answered}
+            data-flagged={card.flagged}
+            aria-current={index === activeIndex ? 'step' : undefined}
+            aria-label={`Câu ${index + 1}, ${card.answered ? 'đã làm' : 'chưa xong'}${card.flagged ? ', đã đánh dấu xem lại' : ''}`}>
+            {index + 1}
+            {card.answered && <Check className="exam-answered-icon" size={14} aria-hidden="true"/>}
+            {card.flagged && <Bookmark className="exam-flagged-icon" size={13} fill="currentColor" aria-hidden="true"/>}
+          </button>)}
+        </div>
+        <div className="exam-tools" aria-label="Thu phóng đề">
+          <button type="button" aria-label="Thu nhỏ đề" disabled={zoom <= 70} onClick={() => adjust.current?.(-10)}><Minus size={17}/></button>
+          <button type="button" aria-label="Vừa màn hình" title="Vừa màn hình" onClick={() => adjust.current?.(0)}>{zoom}%</button>
+          <button type="button" aria-label="Phóng to đề" disabled={zoom >= 200} onClick={() => adjust.current?.(10)}><Plus size={17}/></button>
+        </div>
+      </aside>
+    </div>
+    <footer className="exam-footer" aria-label="Điều hướng bài thi">
+      <button type="button" disabled={!current || activeIndex === 0} onClick={() => jump(activeIndex - 1)} aria-label="Câu trước">
+        <ArrowLeft size={20}/><span className="exam-step-label">Câu trước</span>
+      </button>
+      <button type="button" className="exam-footer-flag" disabled={!current} aria-pressed={Boolean(current?.flagged)}
+        onClick={() => onFlag(current.id)} aria-label={current?.flagged ? 'Bỏ đánh dấu xem lại' : 'Đánh dấu xem lại'}>
+        <Bookmark size={19} fill={current?.flagged ? 'currentColor' : 'none'}/>
+        <span className="exam-flag-label">{current?.flagged ? 'Đã đánh dấu' : 'Đánh dấu xem lại'}</span>
+      </button>
+      <button type="button" className="exam-list-toggle" ref={navToggle} aria-controls="exam-question-list"
+        aria-expanded={navOpen} aria-label="Danh sách câu hỏi" onClick={() => setNavOpen(open => !open)}>
+        <ListOrdered size={20}/><span>{completed}/{cards.length}</span>
+      </button>
+      <button type="button" className="exam-next" disabled={!current || activeIndex === cards.length - 1}
+        onClick={() => jump(activeIndex + 1)} aria-label="Câu tiếp theo">
+        <span className="exam-step-label">Câu tiếp theo</span><ArrowRight size={20}/>
+      </button>
+    </footer>
   </div>;
 }

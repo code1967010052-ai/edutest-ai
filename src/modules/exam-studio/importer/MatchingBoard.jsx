@@ -38,7 +38,8 @@ export function MatchingBoard({matching:m,value={},onChange,feedback,locked={}})
     const j=side?left.findIndex(y=>links[y.id]===x.id):i;
     const linked=j>=0&&links[left[j].id];
     const status=linked&&feedback&&!isFixed?(feedback[left[j].id]===linked?'hit':'miss'):'';
-    return <button key={x.id} type="button" className={'match-card '+status} disabled={!onChange || isFixed}
+    return <button key={x.id} type="button" className={'match-card '+status} data-side={side ? 'right' : 'left'}
+      data-linked={Boolean(linked)} disabled={!onChange || isFixed}
       aria-pressed={picked?.id===x.id} draggable={!!onChange && !isFixed} onClick={()=>select(side,x.id)}
       onDragStart={e=>{pick({side,id:x.id});e.dataTransfer.setData('application/x-match',x.id);}}
       onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();select(side,x.id,{side:1-side,id:e.dataTransfer.getData('application/x-match')});}}>
@@ -58,7 +59,7 @@ export function MatchingBoard({matching:m,value={},onChange,feedback,locked={}})
         })}
       </svg>
     </div>
-    {onChange&&<div>Đã nối {Object.keys(value).length}/{m.left.length} {feedback&&' · '+attempts+' lượt thử'}
+    {onChange&&<div>Đã nối {m.left.filter(item=>!fixed[item.id]&&value[item.id]).length}/{m.left.filter(item=>!fixed[item.id]).length} {feedback&&' · '+attempts+' lượt thử'}
       <button type="button" onClick={()=>{onChange({...locked});pick(null);count(0);}}>Làm lại</button></div>}
   </div>;
 }
