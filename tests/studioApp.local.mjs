@@ -353,7 +353,9 @@ try{
   act(()=>listeners.focus());
   const player=tree.root.findAllByType('audio')[0];
   const playback={currentTarget:{pause(){}}};
+  assert(tree.root.findAllByType('button').some(button=>text(button)==='Nghe bài'));
   act(()=>player.props.onPlay(playback));
+  assert(tree.root.findAllByType('button').some(button=>text(button)==='Tạm dừng'));
   assert(text(tree.root).includes('Còn 2/2'));
   act(()=>player.props.onPlaying(playback));
   act(()=>player.props.onPlaying(playback));

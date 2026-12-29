@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {allocate,cents} from './scores.js';
+import {allocate,cents,scoringPairs,splitScore} from './scores.js';
 
 export function ScoreInput({value,label,field,onChange}){
   const [editing,setEditing]=useState(null);
@@ -16,11 +16,15 @@ export function QuestionScore({q,patch}){
   const [warning,warn]=useState('');
   if(q.isExample)return null;
   return <label>Điểm <ScoreInput field="points" label={'Điểm câu '+q.questionRef} value={q.points} onChange={points=>{
-    if(!q.pairs)return patch({points});
-    const n=Math.round(points*100);
-    if(n<q.pairs.length){warn('Điểm nhóm quá nhỏ để chia đều.');return;}
-    warn('');
-    patch({pairs:q.pairs.map((p,i)=>({...p,points:(Math.floor(n/q.pairs.length)+(i<n%q.pairs.length?1:0))/100}))});
+    const pairs = scoringPairs(q);
+    if (!pairs) return patch({ points });
+    try {
+      const scores = splitScore(points, pairs.length);
+      warn('');
+      patch({ points, pairs: pairs.map((pair, index) => ({ ...pair, points: scores[index] })) });
+    } catch (error) {
+      warn(error.message);
+    }
   }}/>{warning&&<span className="text-amber-800">{warning}</span>}</label>;
 }
 export function Scores({doc,change,summary}){

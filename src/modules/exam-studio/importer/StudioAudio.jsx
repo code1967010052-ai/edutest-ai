@@ -1,4 +1,5 @@
 import React, {useRef,useState} from 'react';
+import { Pause, Play, Volume2 } from 'lucide-react';
 
 let playing;
 function exclusive(player) {
@@ -63,7 +64,8 @@ export function AudioPanel({node,scope,patch,upload,onBusy,expanded,compact=fals
   </details>;
 }
 
-function Player({track,counts,setCounts}) {
+export function ExamAudioPlayer({track,counts,setCounts}) {
+  const audioRef = useRef(null);
   const time=useRef(0);
   const started=useRef(false);
   const key=track.countKey||track.id;
@@ -71,12 +73,34 @@ function Player({track,counts,setCounts}) {
   const capped=track.maxPlays>0 && count>=track.maxPlays;
   const [done,setDone]=useState(false);
   const [failed,setFailed]=useState(false);
-  return <div className="exam-track rounded-lg bg-indigo-50 text-xs text-indigo-900">
-    <strong>{track.scope==='Câu'?'Nghe':track.scope} {track.maxPlays>0 ? '· Còn '+Math.max(0,track.maxPlays-count)+'/'+track.maxPlays+' lượt nghe':''}</strong>
-    {failed && <p role="alert">Không phát được tệp. Hãy kiểm tra đường dẫn và quyền truy cập.</p>}
-    {capped && (!started.current || done) ? <p>Đã hết lượt nghe</p> :
-      <audio controls preload="none" onError={()=>setFailed(true)} src={track.url} className="w-full h-10" controlsList="nodownload"
-        onPlay={e=>exclusive(e.currentTarget)}
+  const [isPlaying,setIsPlaying]=useState(false);
+  const locked = capped && (!started.current || done);
+  async function togglePlayback() {
+    const audio = audioRef.current;
+    if (!audio || locked) return;
+    if (!audio.paused) {
+      audio.pause();
+      return;
+    }
+    try {
+      setFailed(false);
+      await audio.play();
+    } catch (error) {
+      if (error.name !== 'AbortError') setFailed(true);
+    }
+  }
+  return <div className="exam-track">
+    <button type="button" className="exam-listen-button" disabled={locked} onClick={togglePlayback}>
+      {locked ? <Volume2 size={26} aria-hidden="true"/> : isPlaying
+        ? <Pause size={26} fill="currentColor" aria-hidden="true"/>
+        : <Play size={26} fill="currentColor" aria-hidden="true"/>}
+      <span>{locked ? 'Đã hết lượt nghe' : isPlaying ? 'Tạm dừng' : 'Nghe bài'}</span>
+    </button>
+    {!locked && track.maxPlays > 0 && <span className="exam-listen-count">Còn {Math.max(0,track.maxPlays-count)}/{track.maxPlays} lượt nghe</span>}
+    {!locked &&
+      <audio ref={audioRef} controls preload="none" aria-label="Điều khiển bài nghe" onError={()=>{setIsPlaying(false);setFailed(true)}} src={track.url} controlsList="nodownload"
+        onPlay={e=>{exclusive(e.currentTarget);setIsPlaying(true)}}
+        onPause={()=>setIsPlaying(false)}
         onPlaying={e=>{
           setFailed(false);
           if(started.current) return;
@@ -86,7 +110,8 @@ function Player({track,counts,setCounts}) {
         }}
         onTimeUpdate={e=>{if(!e.currentTarget.seeking) time.current=e.currentTarget.currentTime;}}
         onSeeking={e=>{if(!track.seek && Math.abs(e.currentTarget.currentTime-time.current)>.3) e.currentTarget.currentTime=time.current;}}
-        onEnded={()=>{time.current=0;started.current=false;setDone(true);}}/>}
+        onEnded={()=>{time.current=0;started.current=false;setDone(true);setIsPlaying(false)}}/>}
+    {failed && <p role="alert" className="w-full text-sm text-red-800">Không phát được âm thanh. Em kiểm tra kết nối rồi thử lại nhé.</p>}
   </div>;
 }
 
@@ -100,5 +125,5 @@ export function StudioTracks({questions,index,counts,setCounts,shared=false,item
     if(seen.has(a.id))return false;
     seen.add(a.id);
     return Boolean(header&&['Task','Section','Toàn đề'].includes(a.scope))===shared;
-  }).map(a=><Player key={a.id} track={a} counts={counts} setCounts={setCounts}/>);
+  }).map(a=><ExamAudioPlayer key={a.id} track={a} counts={counts} setCounts={setCounts}/>);
 }

@@ -73,3 +73,27 @@ test('integer cents, examples, groups, insufficient precision and saved target',
   assert.deepEqual(restored.sections[0].tasks[0].questions.map(q=>q.points),[9.8,10,0]);
   assert.equal(d.sections[0].tasks[0].questions[0].points,.25);
 });
+
+test('all 20 questions receive points even if old question types left empty pairs arrays', () => {
+  const questions = Array.from({ length: 20 }, (_, index) => ({
+    id: 'q' + index,
+    type: index % 2 === 0 ? 'short_answer' : 'image_choice',
+    points: 0,
+    ...(index >= 3 ? { pairs: [] } : {}),
+  }));
+  const doc = { sections: [{ tasks: [{ questions }] }] };
+  const scored = allocate(doc, 10);
+  assert.deepEqual(scored.sections[0].tasks[0].questions.map(question => question.points), Array(20).fill(0.5));
+  assert.equal(questions[0].points, 0);
+});
+
+test('distribute by real matching pairs while other questions count once', () => {
+  const questions = [
+    { type: 'image_choice', pairs: [{ points: 0 }, { points: 0 }] },
+    { type: 'matching', pairs: [{id: 'a'}, {id: 'b'}] },
+    { type: 'short_answer', isExample: true, points: 1 },
+  ];
+  const scored = allocate({ sections: [{ tasks: [{ questions }] }] }, '10,00').sections[0].tasks[0].questions;
+  assert.deepEqual(scored.map(question => question.points), [3.34, 6.66, 0]);
+  assert.deepEqual(scored[1].pairs.map(pair => pair.points), [3.33, 3.33]);
+});

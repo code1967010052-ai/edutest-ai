@@ -54,7 +54,7 @@ import {indices,canonical,selectChoice,describeChoices} from './modules/exam-stu
 import {importStudio,hasTasks} from './modules/exam-studio/importer/studioImport';
 import {mergeMaterial,splitMaterial} from './modules/exam-studio/importer/teacherMaterial';
 import { fromQuestions, projectStudio, prepareStudioPublication, unpackStudio, validateStudio } from './modules/exam-studio/importer/studioModel';
-import { StudioTracks } from './modules/exam-studio/importer/StudioAudio';
+import { ExamAudioPlayer, StudioTracks } from './modules/exam-studio/importer/StudioAudio';
 import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
 import { serializeReviewDraft, useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
@@ -6528,7 +6528,9 @@ useEffect(() => {
                         </button>
                       </div>
 
-                      {mediaInfo && (
+                      {mediaInfo?.kind === 'audio' && <ExamAudioPlayer key={q.id} track={{ id: q.id, url: mediaInfo.src, maxPlays: q.maxPlays, seek: true }}
+                        counts={audioPlayCounts} setCounts={setAudioPlayCounts} />}
+                      {mediaInfo && mediaInfo.kind !== 'audio' && (
                         <div className="p-3 bg-slate-900 text-white rounded-xl space-y-2">
                           <div className="flex items-center justify-between text-xs">
                             <span className="flex items-center gap-1.5 font-bold text-blue-300">
@@ -6540,14 +6542,6 @@ useEffect(() => {
                           </div>
                           {playLocked ? (
                             <div className="text-xs text-red-300 py-2 font-semibold">Bạn đã hết số lượt nghe cho phần này.</div>
-                          ) : mediaInfo.kind === 'audio' ? (
-                            <audio
-                              controls
-                              controlsList="nodownload"
-                              src={mediaInfo.src}
-                              onPlay={() => setAudioPlayCounts(prev => ({ ...prev, [q.id]: (prev[q.id] || 0) + 1 }))}
-                              className="w-full h-10"
-                            />
                           ) : mediaInfo.kind === 'video' ? (
                             <video
                               controls
