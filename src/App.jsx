@@ -53,7 +53,7 @@ import { fromQuestions, projectStudio, prepareStudioPublication, unpackStudio, v
 import { ExamAudioPlayer, StudioTracks } from './modules/exam-studio/importer/StudioAudio';
 import { summarizeImportDocument } from './modules/exam-studio/importer/primaryTaskTypes';
 import { revokePageObjectUrls, formatBytes } from './modules/exam-studio/importer/mediaBudget';
-import { serializeReviewDraft, useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
+import { recallStudioSource, rememberStudioSource, serializeReviewDraft, useReviewDraft } from './modules/exam-studio/importer/useReviewDraft';
 import ImportReviewWorkspace from './modules/exam-studio/importer/ImportReviewWorkspace';
 import { sanitizeFormattedHtml } from './modules/exam-studio/importer/richText.js';
 
@@ -2174,7 +2174,9 @@ export default function App() {
   const [primaryPreviewScoreOverrides, setPrimaryPreviewScoreOverrides] = useState({});
   const [primaryPreviewTeacherEditMode, setPrimaryPreviewTeacherEditMode] = useState(false);
   const [primaryExtractedRaw, setPrimaryExtractedRaw] = useState(null);
-  const reviewDraft = useReviewDraft(JSON.stringify([currentUser?.id, selectedWorkspaceId]));
+  const studioScope = JSON.stringify([currentUser?.id, selectedWorkspaceId]);
+  const reviewDraft = useReviewDraft(studioScope);
+  const studioOpenRequest = useRef(0);
   const primaryImportDoc = reviewDraft.current;
   const [sourceOpen,setSourceOpen]=useState(false);
   const [sourceChanged,setSourceChanged]=useState(false);
@@ -4192,11 +4194,22 @@ export default function App() {
   const publishStudio = async doc => {
     if(!selectedWorkspaceId) throw Error('Hãy chọn đơn vị trước khi lưu.');
     if(doc.aiReview&&!window.confirm('Đề có nội dung AI đề xuất. Thầy cô đã kiểm tra đáp án và lời giải trước khi lưu?'))return;
-    const original=doc;
-    await handleSaveExam(null, await prepareStudioPublication({...doc,aiReview:false}));
-    setSetup(prev=>({...prev,source:original,fromStudioDraftId:studioDraftId || prev?.fromStudioDraftId}));
+    await handleSaveExam(null, await prepareStudioPublication({...doc,aiReview:false}), doc);
     reviewDraft.reset(null);
     setPrimaryImportReviewOpen(false);
+  };
+
+  const loadStudioSource = async (source, file) => {
+    const expected = source.fileName?.match(/\.(pdf|docx)$/i)?.[1]?.toLowerCase();
+    if (!expected || !file.name.toLowerCase().endsWith('.'+expected))
+      throw Error('Hãy chọn lại tệp '+source.fileName+'.');
+    const raw = expected === 'pdf'
+      ? await extractPdfDocument(file,{maxPages:20,scale:1.5})
+      : await extractDocxDocument(file);
+    const attach = doc => ({...doc, pages:raw.pages,
+      mediaMap:expected === 'docx' ? {...raw.mediaMap,...doc.mediaMap} : doc.mediaMap});
+    reviewDraft.change(attach);
+    if (editingExamId) await rememberStudioSource(studioScope, editingExamId, attach(source)).catch(() => {});
   };
 
   const restoreStudio = async () => {
@@ -4632,19 +4645,28 @@ export default function App() {
     await batch.commit();
   };
 
-  const openEditExistingExam = (exam,keepSetup=false) => {
+  const openEditExistingExam = async (exam,keepSetup=false) => {
+    const request = ++studioOpenRequest.current;
     if (!keepSetup) setStudioDraftId('');
     if(!keepSetup&&exam.hasWorkingCopy)return openSetup(exam);
+    let restored;
+    if(exam.studioV2){
+      const source=keepSetup&&setup?.source
+        ? {...setup.source,title:exam.title,grade:exam.grade,duration:exam.duration,subject:exam.subject}
+        : unpackStudio(exam);
+      restored=await recallStudioSource(studioScope,exam.id,source).catch(()=>source);
+      if(request!==studioOpenRequest.current){
+        if (restored !== source) revokePageObjectUrls(restored.pages);
+        return;
+      }
+    }
     if(!keepSetup)setSetup(null);
     setEditingExamId(exam.id);
     setActiveDraftId('');
     setAutoSaveStatus('');
     setPrimaryImportReviewOpen(false);
     setCreateStep(exam.studioV2 ? 'input' : 'editor');
-    if(exam.studioV2){
-      const restored=keepSetup&&setup.source
-        ? {...setup.source,title:exam.title,grade:exam.grade,duration:exam.duration,subject:exam.subject}
-        : unpackStudio(exam);
+    if(restored){
       setPrimaryRawText(restored.sourceText||'');setSourceOpen(false);setSourceChanged(false);
       reviewDraft.reset(restored,true);
       setPrimaryExtractedRaw(null);
@@ -4678,7 +4700,7 @@ export default function App() {
     setActiveTab('exams');
   };
 
-  const handleSaveExam = async (e, studio=null) => {
+  const handleSaveExam = async (e, studio=null, source=null) => {
     if (e) e.preventDefault();
     if ((!studio && (!examTitle.trim() || questions.length === 0)) || !selectedWorkspaceId) return;
     const computedTotal = Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2)) || Number(examTotalScore) || 10;
@@ -4711,7 +4733,9 @@ export default function App() {
       const ref=await addDoc(EXAMS_COL(),next);
       next.id=ref.id;
     }
-    setSetup({...next,password:prior?.password||''});
+    if (source) await rememberStudioSource(studioScope, next.id, source).catch(() => {});
+    setSetup({...next,password:prior?.password||'',
+      ...(source ? {source,fromStudioDraftId:studioDraftId || prior?.fromStudioDraftId} : {})});
     setPublished(false);
     setEditingExamId(next.id);
     setActiveTab('publishing');
@@ -7248,13 +7272,7 @@ useEffect(() => {
             onChangeDoc={reviewDraft.change}
             folders={myFolders}
             importNotice={importReviewNotice}
-            loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.(pdf|docx)$/i.test(uploadedFile?.name || '') ? async () => {
-              const raw=/\.pdf$/i.test(uploadedFile.name)
-                ? await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5})
-                : await extractDocxDocument(uploadedFile);
-              setPrimaryExtractedRaw(raw);
-              reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:raw.sourceType,mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
-            } : null}
+            loadSource={/\.(pdf|docx)$/i.test(primaryImportDoc.fileName || '') ? loadStudioSource : null}
             upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
             onPreview={previewStudio}
             onPublish={publishStudio}

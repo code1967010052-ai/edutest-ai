@@ -1123,7 +1123,7 @@ export default function ImportReviewWorkspace({
   const [sourceZoom, setSourceZoom] = useState(100);
   const hasVisualSource =
     Boolean(source.pages?.some((p) => p.previewUrl || p.docxBlocks?.length)) ||
-    Object.keys(source.mediaMap || {}).length > 0;
+    Object.keys(source.mediaMap || {}).length > 0 || Boolean(loadSource);
   const [hidden, setHidden] = useState(!hasVisualSource);
   const [splitPct, setSplitPct] = useState(40); // Mặc định 40% đề gốc / 60% biên tập
   const [resizing, setResizing] = useState(false);
@@ -1172,6 +1172,7 @@ export default function ImportReviewWorkspace({
   const [busyConfirm, setBusyConfirm] = useState(false);
   const pageContainerRef = useRef(null);
   const workspaceRef = useRef(null);
+  const sourceFileInput = useRef(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -1597,11 +1598,6 @@ export default function ImportReviewWorkspace({
           </button>
         )}
         <button type="button" onClick={() => setHidden(!hidden)}>{hidden ? 'Hiện' : 'Ẩn'} đề gốc</button>
-        {loadSource && !pages.length && (
-          <button type="button" disabled={busy} onClick={() => run(async () => { await loadSource(); setHidden(false); })}>
-            Mở PDF &amp; kho ảnh
-          </button>
-        )}
         <button type="button" disabled={!draft.undo} onClick={draft.undo}>↶ Hoàn tác</button>
         <button type="button" disabled={!draft.redo} onClick={draft.redo}>↷ Làm lại</button>
       </nav>
@@ -1836,6 +1832,25 @@ export default function ImportReviewWorkspace({
                     <FileText className="w-4 h-4 text-blue-600" />
                     {importDoc.fileName || 'Đề gốc'}
                   </div>
+                  {loadSource && <>
+                    <p className="text-sm text-slate-600">Chọn lại tệp gốc để xem đúng bố cục từng trang và cắt ảnh. Các câu hỏi và đáp án đã lưu sẽ được giữ.</p>
+                    <button type="button" disabled={busy} className="teacher-outline" onClick={() => sourceFileInput.current?.click()}>
+                      Mở lại {importDoc.fileName?.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Word'} gốc
+                    </button>
+                    <input ref={sourceFileInput} type="file" hidden
+                      aria-label="Chọn lại tệp đề gốc"
+                      accept={importDoc.fileName?.toLowerCase().endsWith('.pdf') ? '.pdf' : '.docx'}
+                      onChange={event => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = '';
+                        if (!file) return;
+                        run(async doc => {
+                          await loadSource(doc, file);
+                          setActivePageNum(1);
+                          setSourceZoom(100);
+                        });
+                      }}/>
+                  </>}
                   <p className="text-xs text-slate-500 whitespace-pre-wrap">
                     {importDoc.sourceText || 'Ảnh và nội dung đã nhập được giữ trong bản nháp.'}
                   </p>

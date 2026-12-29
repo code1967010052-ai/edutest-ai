@@ -28,6 +28,26 @@ async function portable(url, reading) {
   return url;
 }
 
+export async function rememberStudioSource(scope, examId, doc) {
+  if (!doc.pages?.some(page => page.previewUrl || page.docxBlocks?.length)) return;
+  const pages = await Promise.all(doc.pages.map(async ({aiPreviewDataUrl, ...page}) => ({
+    ...page,
+    previewUrl: await portable(page.previewUrl, false)
+  })));
+  await storeDraft(JSON.stringify(['exam-source', scope, examId, doc.fileName]), {pages});
+}
+
+export async function recallStudioSource(scope, examId, doc) {
+  if (doc.pages?.some(page => page.previewUrl || page.docxBlocks?.length)) return doc;
+  const cached = await storeDraft(JSON.stringify(['exam-source', scope, examId, doc.fileName]));
+  if (!cached) return doc;
+  const pages = await Promise.all(cached.pages.map(async page => ({
+    ...page,
+    previewUrl: await portable(page.previewUrl, true)
+  })));
+  return {...doc, pages};
+}
+
 async function transferMedia(doc, reading) {
   const copy = structuredClone(doc);
   if (copy.examAudio?.audioUrl) copy.examAudio.audioUrl = await portable(copy.examAudio.audioUrl, reading);
