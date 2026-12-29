@@ -1006,6 +1006,15 @@ function DraggableTaskCard({
           {task.example && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
               <strong>Ví dụ · 0 điểm</strong>
+              <input type="text" aria-label="Nội dung câu ví dụ" placeholder="Nhập nội dung ví dụ"
+                value={task.example.text || ''}
+                onChange={event => {
+                  const text = event.currentTarget.value;
+                  updateTask(sec.id, task.id, current => current.example
+                    ? {...current, example: {...current.example, text}}
+                    : current);
+                }}
+                className="min-w-[9rem] flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm" />
               {task.example.mediaIds?.map(id => importDoc.mediaMap[id]?.dataUrl && (
                 <img key={id} src={importDoc.mediaMap[id].dataUrl} alt="Ảnh ví dụ" className="max-h-24 max-w-full object-contain" />
               ))}
@@ -1019,6 +1028,10 @@ function DraggableTaskCard({
               {canCrop && <button type="button" className="rounded border px-2 py-1 text-blue-700"
                 onClick={() => onStartCrop({sectionId: sec.id, taskId: task.id, example: true,
                   pageNumber: task.pageNumber || 1, label: 'Ví dụ'})}>Cắt ảnh</button>}
+              <button type="button" className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-red-700 hover:bg-red-50"
+                onClick={() => updateTask(sec.id, task.id, current => ({...current, example: null}))}>
+                <Trash2 size={14} aria-hidden="true" /> Xóa ví dụ
+              </button>
             </div>
           )}
           </>}

@@ -102,7 +102,7 @@ export async function projectStudio(source) {
           groupExampleImage: doc.mediaMap[tickExample.mediaIds?.[0]]?.dataUrl || '',
         } : {}),
         ...(q.type === 'matching' && example?.matchNumber && exampleImage
-          ? {matching: {...item.matching, example: {text: '0', imageUrl: exampleImage}}}
+          ? {matching: {...item.matching, example: {text: example.text?.trim() || '0', imageUrl: exampleImage}}}
           : q === firstQuestion && exampleImage ? {studioExampleImage: exampleImage} : {}),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
