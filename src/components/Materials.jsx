@@ -1,6 +1,6 @@
 import {transfer,category,fold} from '../materialTransfer';
 import React,{useState,useRef,useEffect} from 'react';
-import {ArrowLeft, Check, FileText, Folder, Image as ImageIcon, Music, RotateCw} from 'lucide-react';
+import {ArrowLeft, Check, ChevronDown, CloudUpload, FileText, Folder, FolderPlus, Image as ImageIcon, Music, RotateCw, Trash2} from 'lucide-react';
 import {ensureAuth} from '../firebase';
 
 async function verifyFile(blob,checksum) {
@@ -11,7 +11,7 @@ async function verifyFile(blob,checksum) {
   return true;
 }
 
-export default function Materials({account,onUse,embedded=false}) {
+export default function Materials({account,onUse,embedded=false,compact=false}) {
   const [open,show]=useState(embedded), [files,setFiles]=useState([]);
   const [busy,setBusy]=useState(false), [message,status]=useState('');
   const [pendingUpload,setPendingUpload]=useState(null), uploadInput=useRef(null);
@@ -277,11 +277,14 @@ export default function Materials({account,onUse,embedded=false}) {
   useEffect(() => {
     if (embedded) run(list);
   }, [embedded]);
-  return <section ref={materialsPanel} className={embedded ? 'text-sm text-slate-700' : 'm-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4 text-sm text-slate-700'}>
+  return <section ref={materialsPanel} className={compact ? 'teacher-drive-picker' + (open ? ' is-open' : '') : embedded
+    ? 'text-sm text-slate-700' : 'teacher-panel p-4 text-sm text-slate-700'}>
     <div className="flex flex-wrap items-center gap-3">
-    {embedded ? <h3 className="font-bold text-slate-900">Học liệu Google Drive</h3> : <button type="button" className="font-bold text-indigo-700" aria-expanded={open} disabled={busy}
-      onClick={()=>{show(!open);if(!open)run(()=>list())}}>{onUse?'Chọn học liệu từ Google Drive':'Kho học liệu Google Drive'} {open?'▴':'▾'}</button>}
-    {open && <button type="button" disabled={busy} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50" onClick={()=>run(list)}>
+    {embedded ? <h3 className="teacher-outline"><span className="teacher-drive-mark" aria-hidden="true"/> Học liệu Google Drive</h3>
+      : <button type="button" className="teacher-outline" aria-expanded={open} disabled={busy}
+        onClick={()=>{show(!open);if(!open)run(()=>list())}}><span className="teacher-drive-mark" aria-hidden="true"/>
+        {compact ? 'Google Drive' : onUse ? 'Chọn học liệu từ Google Drive' : 'Kho học liệu Google Drive'} <ChevronDown size={14} aria-hidden="true"/></button>}
+    {open && <button type="button" disabled={busy} className="teacher-outline disabled:opacity-50" onClick={()=>run(list)}>
       <RotateCw size={16} aria-hidden="true"/> Tải lại
     </button>}
     </div>
@@ -291,14 +294,14 @@ export default function Materials({account,onUse,embedded=false}) {
         <select className="rounded-lg border p-2" aria-label="Sắp xếp" value={order} onChange={e=>setOrder(e.target.value)}>
           <option value="new">Mới nhất</option><option value="name">Tên A–Z</option><option value="size">Lớn nhất</option>
         </select>
-        <button type="button" disabled={busy} className="rounded-lg px-3 py-2 font-semibold text-red-700 hover:bg-red-50" onClick={trashSelected}>Xóa{selected.size ? ' ('+selected.size+')' : ''}</button>
+        <button type="button" disabled={busy} className="teacher-outline" onClick={trashSelected}><Trash2 size={16} aria-hidden="true"/> Xóa{selected.size ? ' ('+selected.size+')' : ''}</button>
         <button type="button" disabled={busy || !activeFolder} {...(activeFolder ? folderDropHandlers(null) : {})}
           className={'inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 disabled:opacity-50 '+(dropTarget===''?'border-indigo-500 bg-indigo-100 text-indigo-800':'border-slate-200 hover:bg-slate-100')}
           onClick={()=>openFolder('')} title={activeFolder?'Quay về Học liệu hoặc thả tệp để chuyển ra ngoài':undefined}>
           <ArrowLeft size={16} aria-hidden="true"/> Quay lại
         </button>
         <details className="relative">
-          <summary className="cursor-pointer rounded-lg bg-indigo-50 px-3 py-2 font-semibold text-indigo-700">Tạo thư mục</summary>
+          <summary className="teacher-button cursor-pointer"><FolderPlus size={16} aria-hidden="true"/> Tạo thư mục</summary>
           <form className="absolute right-0 top-full z-10 mt-1 flex gap-2 rounded-lg border bg-white p-2 shadow-lg" onSubmit={e=>{
             e.preventDefault();
             if(!folderName.trim() || busy) return;
@@ -313,17 +316,14 @@ export default function Materials({account,onUse,embedded=false}) {
           </form>
         </details>
       </div>
-      <nav aria-label="Vị trí thư mục" className="flex flex-wrap items-center gap-2 text-sm">
-        <button type="button" disabled={busy || !activeFolder} className="font-semibold text-indigo-700" onClick={()=>openFolder('')}>Học liệu</button>
-        {activeFolder && <span> / {activeFolder.name}</span>}
-      </nav>
-      <div className="space-y-2 rounded-lg border-2 border-dashed border-indigo-200 p-4 text-center"
+      <div className="teacher-material-drop space-y-2"
         onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect=!busy && event.dataTransfer.types.includes('Files')?'copy':'none';}}
         onDrop={event=>{event.preventDefault();if(!busy && event.dataTransfer.types.includes('Files'))chooseUpload(event.dataTransfer.files);}}>
-        <p>Kéo thả Word, PDF, ảnh hoặc MP3 từ máy · Tối đa 50 MiB</p>
+        <CloudUpload className="mx-auto h-11 w-11 text-blue-700" aria-hidden="true"/>
+        <p className="font-bold">Kéo thả Word, PDF, ảnh hoặc MP3 từ máy · Tối đa 50 MiB</p>
         <input ref={uploadInput} type="file" hidden accept=".pdf,.docx,.png,.jpg,.jpeg,.mp3"
           onChange={event=>{chooseUpload(event.target.files);event.target.value='';}}/>
-        <button type="button" disabled={busy} className="font-medium text-indigo-700 underline"
+        <button type="button" disabled={busy} className="teacher-button"
           onClick={()=>uploadInput.current.click()}>Chọn tệp từ máy</button>
         {pendingUpload && <div className="flex flex-wrap items-center justify-center gap-3">
           <span className="break-all">{pendingUpload.file.name} · Lưu vào {pendingUpload.target?.name || 'Học liệu'}</span>
@@ -332,6 +332,10 @@ export default function Materials({account,onUse,embedded=false}) {
           <button type="button" disabled={busy} onClick={()=>setPendingUpload(null)}>Bỏ chọn</button>
         </div>}
       </div>
+      {activeFolder && <nav aria-label="Vị trí thư mục" className="flex flex-wrap items-center gap-2 text-sm">
+        <button type="button" disabled={busy} className="font-semibold text-blue-700" onClick={()=>openFolder('')}>Học liệu</button>
+        <strong> / {activeFolder.name}</strong>
+      </nav>}
       {moving && <button type="button" className="ml-3 rounded-lg bg-indigo-50 px-3 py-2 text-indigo-800" onClick={()=>{
         pause.current=!pause.current;setPaused(pause.current);
       }}>{paused?'Tiếp tục':'Tạm dừng'}</button>}
@@ -344,27 +348,27 @@ export default function Materials({account,onUse,embedded=false}) {
          <iframe title={preview.name} src={preview.url} className="h-96 w-full" />}
       </section>}
       <p role="status">{message || (!items.length && 'Thư mục này chưa có tệp phù hợp.')}</p>
-      <div className="grid min-h-44 grid-cols-2 content-start gap-3 sm:grid-cols-3 xl:grid-cols-5">
+      <div className={activeFolder ? 'grid content-start gap-2' : 'teacher-material-items'}>
         {items.map(item=>{
           const isFolder=item.mimeType==='application/vnd.google-apps.folder';
           const type=category(item.name);
           const checked=selected.has(item.id);
           const Icon=isFolder?Folder:type==='Âm thanh'?Music:type==='Ảnh'?ImageIcon:FileText;
-          const label=<><Icon aria-hidden="true" className={isFolder?'h-10 w-10 fill-amber-100 text-amber-600':'h-10 w-10 text-indigo-600'}/><span className="break-all text-center font-medium">{item.name}</span></>;
-          const openClass='flex w-full flex-col items-center gap-2 rounded-lg px-2 pb-2 pt-6 hover:bg-indigo-50';
+          const label=<><Icon aria-hidden="true" className={isFolder?'h-10 w-10 shrink-0 fill-amber-300 text-amber-500':'h-8 w-8 shrink-0 text-blue-600'}/><span className="break-words font-semibold">{item.name}</span></>;
+          const openClass='flex min-w-0 flex-1 items-center gap-3 rounded-lg p-2 text-left hover:bg-blue-50';
           const highlighted=isFolder && dropTarget===item.id;
           return <article key={item.id} {...(isFolder ? folderDropHandlers(item) : {})}
-            className={'relative min-w-0 rounded-xl border p-2 '+(highlighted?'border-indigo-500 bg-indigo-100 ring-2 ring-indigo-400':checked?'border-indigo-500 bg-indigo-50':'border-slate-200 bg-white')+(drag?.item.id===item.id?' opacity-40':'')}>
+            className={'flex min-w-0 flex-wrap items-center gap-2 rounded-xl border px-2 py-1.5 sm:flex-nowrap '+(highlighted?'border-indigo-500 bg-indigo-100 ring-2 ring-indigo-400':checked?'border-indigo-500 bg-indigo-50':'border-blue-100 bg-white')+(drag?.item.id===item.id?' opacity-40':'')}>
             <button type="button" aria-label={'Chọn '+item.name} aria-pressed={checked} disabled={busy}
-              className={'absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border '+(checked?'border-indigo-600 bg-indigo-600 text-white':'border-slate-400 bg-white')}
+              className={'flex h-5 w-5 shrink-0 items-center justify-center rounded border '+(checked?'border-indigo-600 bg-indigo-600 text-white':'border-slate-400 bg-white')}
               onClick={()=>toggleSelected(item.id)}>{checked && <Check aria-hidden="true" size={14}/>}</button>
             {isFolder ? <button type="button" disabled={busy} className={openClass} onClick={()=>openFolder(item.id)}>{label}</button> :
               <a className={openClass+' cursor-grab select-none active:cursor-grabbing'} href={'https://drive.google.com/file/d/'+encodeURIComponent(item.id)+'/view'} target="_blank" rel="noopener noreferrer"
                 draggable={false} {...filePointerHandlers(item)}
                 title="Bấm để mở trên Google Drive hoặc kéo vào thư mục">{label}</a>}
-            {!isFolder && <details className="px-2 text-xs">
-              <summary className="cursor-pointer text-slate-600">Tùy chọn</summary>
-              <div className="mt-2 flex flex-col items-start gap-2">
+            {!isFolder && <details className="relative px-1 text-xs">
+              <summary className="teacher-outline cursor-pointer">Tùy chọn</summary>
+              <div className="absolute right-0 top-full z-10 mt-1 flex w-max max-w-[225px] flex-col items-start gap-2 rounded-lg border bg-white p-3 shadow-lg">
                 {onUse && (type==='Word' || type==='PDF') && <details>
                   <summary className="cursor-pointer font-semibold text-indigo-700">Chỉnh sửa bài thi</summary>
                   <div className="mt-2 flex flex-col items-start gap-2 pl-3">

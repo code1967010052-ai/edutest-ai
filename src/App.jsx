@@ -25,7 +25,7 @@ import {
   ChevronRight, ChevronDown, ChevronLeft, User, Type, ArrowLeft, FileText,
   Plus, Underline, Image as ImageIcon, Volume2, Camera, PenTool, Save,
   Eye, EyeOff, Ban, ShieldAlert, ExternalLink, BarChart3, Globe, Share2, Download, TrendingUp, Bell, VolumeX,
-  Calendar, Shuffle, Trophy, ListOrdered, CheckSquare, Square, UserCog
+  Calendar, Shuffle, Trophy, ListOrdered, CheckSquare, Square, UserCog, Layers
 } from 'lucide-react';
 import {
   collection, doc, writeBatch, runTransaction, getDoc, setDoc, updateDoc, deleteDoc,
@@ -38,15 +38,11 @@ import Publishing from './modules/exam-studio/ExamPublishingPage.jsx';
 import {settings,eligible,assignmentFor,prepareAttempt} from './modules/exam-studio/publishing.js';
 import { staffSession, uploadListeningFile } from './modules/listening/client';
 import {
-  EduTestBrandLogo,
-  SidebarMascotRobot,
   DashboardWaveBackdrop,
-  PaperPlaneTrailAccent,
-  StatCardWave,
-  PrimaryActionWave,
   LoginHeaderBanner,
   LoginCardBottomWave
 } from './components/EduTestVisuals';
+import { CreateModes, ExamSteps, TeacherArt, TeacherArrow, TeacherBrand, TeacherHeading, TeacherQuickAction } from './components/TeacherDesign.jsx';
 import { extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
 import { extractDocxDocument } from './modules/exam-studio/importer/docxImporter';
 import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/documentAnalyzer';
@@ -3806,6 +3802,16 @@ export default function App() {
       }
       // V25: Gemini hoàn tất thì mở trang chỉnh sửa độc lập, không render bản đề phía dưới chỗ tải file.
       if (!formattedWithSolutions.length) throw new Error('Chưa nhận diện được câu nào từ tài liệu.');
+      if (mode === 'prompt') {
+        const total = Number(examTotalScore) || 10;
+        const generated = formattedWithSolutions.map(({selected, ...question}) => question);
+        openImportedItems(recalcScores([...questions, ...generated], total), {
+          preservePoints: true, aiReview: true, targetScore: total, sourceText: '', fileName: '',
+          ...(detectedTitle ? { title: detectedTitle } : {}),
+        });
+        setAiPreviewList([]);
+        return;
+      }
       if (createMode==='ai_file') {
         openImportedItems(formattedWithSolutions.map(({selected,...q})=>q),{aiReview:true,...(detectedTitle?{title:detectedTitle}:{})});
         setAiPreviewList([]);
@@ -6872,13 +6878,10 @@ useEffect(() => {
     .sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt))
     .filter(sub => !dismissedNoticeIds.includes(String(sub.id)));
   const notifCount = recentSubs.length;
+  const studioVisible = activeTab === 'create_exam' && primaryImportReviewOpen && Boolean(primaryImportDoc);
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-[#F5F8FF] via-[#EEF4FE] to-[#E6F0FE] flex relative overflow-x-clip">
-      {/* Nền sóng xanh trắng mềm mại phía sau không gian làm việc */}
-      <DashboardWaveBackdrop />
-
-
+    <div className="teacher-app min-h-screen flex relative overflow-x-clip">
       {/* Mobile overlay backdrop */}
       {sidebarOpen && (
         <div
@@ -6889,21 +6892,21 @@ useEffect(() => {
 
       {/* SIDEBAR XANH HOÀNG GIA GIỐNG ẢNH MẪU */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[256px] ${sidebarCollapsed ? 'lg:!w-[76px]' : 'lg:!w-[256px]'} h-[100dvh] max-h-[100dvh] shrink-0 bg-gradient-to-b from-[#04246E] via-[#07338E] to-[#0B43B0] text-white flex flex-col overflow-y-auto overscroll-contain touch-pan-y shadow-[6px_0_32px_rgba(4,36,110,0.22)] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:max-h-screen lg:overflow-hidden lg:translate-x-0 ${
+        className={`teacher-sidebar fixed inset-y-0 left-0 z-40 w-[244px] ${sidebarCollapsed ? 'lg:!w-[72px]' : 'lg:!w-[244px]'} h-[100dvh] max-h-[100dvh] shrink-0 flex flex-col overflow-y-auto overscroll-contain touch-pan-y transition-transform duration-200 lg:sticky lg:top-0 lg:overflow-hidden lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {/* Brand Header */}
-        <div className="px-5 pt-6 pb-5 flex items-center justify-between shrink-0 touch-pan-y">
-          <div className={sidebarCollapsed ? 'lg:hidden' : ''}><EduTestBrandLogo size="md" /></div>
-          <button type="button" onClick={() => setSidebarCollapsed(p => !p)} title={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} aria-label={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} className="hidden lg:flex p-2 rounded-xl text-white hover:bg-white/15">
+        <div className="min-h-[62px] px-3 flex items-center justify-between gap-2 shrink-0 touch-pan-y">
+          <div className={sidebarCollapsed ? 'lg:hidden' : ''}><TeacherBrand /></div>
+          <button type="button" onClick={() => setSidebarCollapsed(p => !p)} title={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} aria-label={sidebarCollapsed ? 'Mở rộng thanh công cụ' : 'Thu gọn thanh công cụ'} className="teacher-sidebar-button hidden lg:flex p-2">
             {sidebarCollapsed ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="lg:hidden p-1.5 rounded-xl text-blue-200 hover:bg-white/10 hover:text-white transition"
+            className="teacher-sidebar-button lg:hidden p-1.5"
             aria-label="Đóng thanh điều hướng"
           >
             <X className="w-5 h-5" />
@@ -6911,7 +6914,7 @@ useEffect(() => {
         </div>
 
         {/* Navigation Links */}
-        <nav className={`flex-1 py-2 space-y-1.5 overscroll-contain touch-pan-y lg:min-h-0 lg:overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-4' : 'px-4'}`}>
+        <nav className={`flex-1 py-4 space-y-1 overscroll-contain touch-pan-y lg:min-h-0 lg:overflow-y-auto ${sidebarCollapsed ? 'lg:px-2 px-2.5' : 'px-2.5'}`}>
           {navItems.map(item => {
             const Icon = item.icon;
             const active = activeTab === item.id || (item.id === 'reports' && activeTab === 'assign_detail') || (item.id === 'exams' && activeTab === 'assign_config');
@@ -6931,14 +6934,11 @@ useEffect(() => {
                   setSidebarOpen(false);
                 }}
                 title={item.label}
-                className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-[18px] text-[15px] transition-all duration-200 whitespace-nowrap ${sidebarCollapsed ? 'lg:!px-3 lg:justify-center' : ''} ${
-                  active
-                    ? 'bg-gradient-to-r from-[#0C71FF] via-[#1B84FF] to-[#3299FF] text-white font-semibold shadow-nav-glow ring-1 ring-white/25'
-                    : 'text-blue-100/90 font-medium hover:bg-white/10 hover:text-white'
-                }`}
+                aria-current={active ? 'page' : undefined}
+                className={`teacher-nav-link w-full flex items-center gap-3 px-4 py-3 text-sm transition-colors whitespace-nowrap ${sidebarCollapsed ? 'lg:!px-3 lg:justify-center' : ''}`}
               >
                 <Icon
-                  className={`w-5 h-5 shrink-0 ${active ? 'text-white' : 'text-blue-200/90'}`}
+                  className="w-5 h-5 shrink-0"
                   strokeWidth={active ? 2.2 : 1.8}
                 />
                 <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
@@ -6948,13 +6948,13 @@ useEffect(() => {
         </nav>
 
         {/* Linh vật Robot đọc sách góc dưới Sidebar giống ảnh mẫu + nút Đăng xuất tinh gọn */}
-        <div className="relative mt-auto shrink-0">
-          {!sidebarCollapsed && <SidebarMascotRobot />}
+        <div className="teacher-sidebar-footer shrink-0">
+          {!sidebarCollapsed && <TeacherArt name="mascot" eager />}
           <button
             type="button"
             onClick={handleLogout}
             title="Đăng xuất khỏi hệ thống"
-            className="absolute bottom-3 right-3 z-20 p-2 rounded-full bg-white/10 hover:bg-white/20 text-blue-100 hover:text-white backdrop-blur-sm border border-white/15 transition"
+            className="teacher-sidebar-button ml-auto border border-blue-100 p-2"
             aria-label="Đăng xuất"
           >
             <LogOut className="w-4 h-4" />
@@ -6963,39 +6963,9 @@ useEffect(() => {
       </aside>
 
       {/* MAIN VIEWPORT */}
-      <div className="flex-1 flex flex-col min-w-0 relative z-10">
-        {activeTab === 'create_exam' && primaryImportReviewOpen && primaryImportDoc ? (
-          <ImportReviewWorkspace
-            embedded
-            onToggleMobileSidebar={() => setSidebarOpen(true)}
-            importDoc={primaryImportDoc}
-            draft={reviewDraft}
-            onChangeDoc={reviewDraft.change}
-            folders={myFolders}
-            importNotice={importReviewNotice}
-            loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.(pdf|docx)$/i.test(uploadedFile?.name || '') ? async () => {
-              const raw=/\.pdf$/i.test(uploadedFile.name)
-                ? await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5})
-                : await extractDocxDocument(uploadedFile);
-              setPrimaryExtractedRaw(raw);
-              reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:raw.sourceType,mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
-            } : null}
-            upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
-            onPreview={previewStudio}
-            onPublish={publishStudio}
-            onSaveDraft={saveStudioDraft}
-            leaveRequested={studioDestination}
-            onCancelLeave={() => setStudioDestination('')}
-            onClose={closeStudio}
-            onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
-            geminiEnhancing={primaryGeminiEnhancing}
-            geminiError={primaryGeminiError}
-            defaultPoints={Number(primaryPointsPerQuestion) || 0.25}
-          />
-        ) : (
-        <>
+      <div className={`flex-1 flex flex-col min-w-0 relative z-10 ${studioVisible ? 'h-[100dvh]' : ''}`}>
         {/* TOP HEADER BAR */}
-        <header className="sticky top-0 z-20 bg-[#F4F8FF]/85 backdrop-blur-md border-b border-[#DCE7FA]/80 px-4 sm:px-5 lg:px-9 py-3">
+        <header className="teacher-topbar sticky top-0 z-20 shrink-0 px-3 sm:px-5 py-2">
           <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,auto)_minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 md:gap-x-4 gap-y-2.5">
             {/* Nút mở menu trên Mobile & Tablet */}
             <button
@@ -7312,176 +7282,79 @@ useEffect(() => {
           </div>
         </header>
 
-        <main className="flex-1 px-5 lg:px-9 py-6 lg:py-8 space-y-6">
-          {/* TAB: TRANG CHỦ THIẾT KẾ THEO ẢNH MẪU */}
+        {studioVisible ? (
+          <ImportReviewWorkspace
+            embedded
+            importDoc={primaryImportDoc}
+            draft={reviewDraft}
+            onChangeDoc={reviewDraft.change}
+            folders={myFolders}
+            importNotice={importReviewNotice}
+            loadSource={uploadedFile?.name===primaryImportDoc.fileName && /\.(pdf|docx)$/i.test(uploadedFile?.name || '') ? async () => {
+              const raw=/\.pdf$/i.test(uploadedFile.name)
+                ? await extractPdfDocument(uploadedFile,{maxPages:20,scale:1.5})
+                : await extractDocxDocument(uploadedFile);
+              setPrimaryExtractedRaw(raw);
+              reviewDraft.change(doc=>({...doc,pages:raw.pages,sourceType:raw.sourceType,mediaMap:{...raw.mediaMap,...doc.mediaMap}}));
+            } : null}
+            upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
+            onPreview={previewStudio}
+            onPublish={publishStudio}
+            onSaveDraft={saveStudioDraft}
+            leaveRequested={studioDestination}
+            onCancelLeave={() => setStudioDestination('')}
+            onClose={closeStudio}
+            onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
+            geminiEnhancing={primaryGeminiEnhancing}
+            geminiError={primaryGeminiError}
+            defaultPoints={Number(primaryPointsPerQuestion) || 0.25}
+          />
+        ) : (
+        <main className="teacher-main flex-1 space-y-5">
           {activeTab === 'dashboard' && currentUser.role !== 'student' && (
-            <div className="w-full max-w-none space-y-9 relative pb-14">
-              {/* 4 Thẻ thống kê trắng sáng với sóng pastel góc phải & icon tròn */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
-                <button
-                  type="button"
-                  onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
-                >
-                  <StatCardWave tone="blue" />
-                  <div className="w-14 h-14 rounded-full bg-[#DCEBFF] text-[#1D5FD6] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
-                    <Users className="w-6 h-6" strokeWidth={2.2} />
-                  </div>
-                  <div className="relative z-10 min-w-0">
-                    <div className="text-[14px] font-medium text-slate-500 whitespace-nowrap">Tổng số lớp</div>
-                    <div className="text-[30px] leading-none font-extrabold text-[#0F1E3D] mt-2 tabular-nums tracking-tight">
-                      {wsClasses.length}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
-                >
-                  <StatCardWave tone="green" />
-                  <div className="w-14 h-14 rounded-full bg-[#D7F5E3] text-[#16A360] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
-                    <GraduationCap className="w-6 h-6" strokeWidth={2.2} />
-                  </div>
-                  <div className="relative z-10 min-w-0">
-                    <div className="text-[14px] font-medium text-slate-500 whitespace-nowrap">Tổng học sinh</div>
-                    <div className="text-[30px] leading-none font-extrabold text-[#0F1E3D] mt-2 tabular-nums tracking-tight">
-                      {wsStudents.length}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
-                >
-                  <StatCardWave tone="amber" />
-                  <div className="w-14 h-14 rounded-full bg-[#FEF0D4] text-[#F59E0B] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
-                    <ShieldCheck className="w-6 h-6" strokeWidth={2.2} />
-                  </div>
-                  <div className="relative z-10 min-w-0">
-                    <div className="text-[14px] font-medium text-slate-500 whitespace-nowrap">Đề chính thức</div>
-                    <div className="text-[30px] leading-none font-extrabold text-[#0F1E3D] mt-2 tabular-nums tracking-tight">
-                      {myPrivateExams.length}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('reports')}
-                  className="group relative overflow-hidden bg-white p-6 xl:p-7 min-h-[152px] rounded-[24px] border border-white/90 shadow-card-soft hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-4 text-left"
-                >
-                  <StatCardWave tone="purple" />
-                  <div className="w-14 h-14 rounded-full bg-[#EAE2FF] text-[#6D4AFF] flex items-center justify-center shrink-0 relative z-10 group-hover:scale-105 transition-transform">
-                    <BarChart3 className="w-6 h-6" strokeWidth={2.4} />
-                  </div>
-                  <div className="relative z-10 min-w-0">
-                    <div className="text-[14px] font-medium text-slate-500 whitespace-nowrap">Bài đã nộp</div>
-                    <div className="text-[30px] leading-none font-extrabold text-[#0F1E3D] mt-2 tabular-nums tracking-tight">
-                      {wsSubmissions.length}
-                    </div>
-                  </div>
-                </button>
+            <section className="space-y-6">
+              <TeacherHeading>Tổng quan</TeacherHeading>
+              <div className="teacher-stats">
+                {[
+                  { label: 'Tổng số lớp', value: wsClasses.length, icon: Layers, tone: 'blue', tab: 'classes' },
+                  { label: 'Tổng học sinh', value: wsStudents.length, icon: Users, tone: 'green', tab: 'classes' },
+                  { label: 'Đề chính thức', value: myPrivateExams.length, icon: FileText, tone: 'violet', tab: 'exams' },
+                  { label: 'Bài đã nộp', value: wsSubmissions.length, icon: CheckSquare, tone: 'amber', tab: 'reports' },
+                ].map(({ label, value, icon: Icon, tone, tab }) => (
+                  <button type="button" key={label} className="teacher-panel teacher-stat" onClick={() => {
+                    if (tab === 'classes') { setViewingClassId(''); setInspectingStudentId(''); }
+                    if (tab === 'exams') setInspectingExamId('');
+                    setActiveTab(tab);
+                  }}>
+                    <span className={'teacher-stat-icon ' + tone}><Icon size={27} aria-hidden="true" /></span>
+                    <span className="teacher-stat-label">{label}<strong>{value}</strong></span>
+                  </button>
+                ))}
               </div>
 
               {wsDrafts.length > 0 && (
-                <div className="px-5 py-4 bg-white/90 backdrop-blur-sm border border-amber-200/80 rounded-[20px] shadow-card-soft flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-sm text-amber-950">
-                    Bạn đang có <strong className="tabular-nums">{wsDrafts.length} đề đang thiết kế (bản nháp)</strong> được lưu tự động trong Kho đề.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedFolderId(DRAFTS_FOLDER_ID); setInspectingExamId(''); setActiveTab('exams'); }}
-                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-sm transition whitespace-nowrap"
-                  >
-                    Mở đề đang thiết kế
-                  </button>
+                <div className="teacher-panel flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                  <span><strong>{wsDrafts.length} đề đang thiết kế</strong> trong Kho đề</span>
+                  <button type="button" className="teacher-outline" onClick={() => {
+                    setSelectedFolderId(DRAFTS_FOLDER_ID); setInspectingExamId(''); setActiveTab('exams');
+                  }}>Mở đề đang thiết kế</button>
                 </div>
               )}
 
-              {/* Khu vực Thao tác nhanh giống hệt ảnh mẫu */}
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <span className="w-[5px] h-7 rounded-full bg-[#1C64F2] shrink-0" />
-                  <h2 className="text-[22px] font-bold text-[#0F1E3D] tracking-tight whitespace-nowrap">
-                    Thao tác nhanh
-                  </h2>
-                  <div className="flex-1 h-px bg-gradient-to-r from-[#D3E2FA] via-[#DCE8FC]/60 to-transparent ml-2" />
-                  <PaperPlaneTrailAccent />
+              <section className="space-y-4">
+                <h2 className="teacher-title">Thao tác nhanh</h2>
+                <div className="teacher-quick-actions">
+                  <TeacherQuickAction primary picture="create" onClick={openNewExamEditor}>Tạo đề mới<br />(AI / Ảnh)</TeacherQuickAction>
+                  <TeacherQuickAction picture="library" onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}>Kho đề &amp;<br />Bản nháp</TeacherQuickAction>
+                  <TeacherQuickAction picture="results" onClick={() => setActiveTab('reports')}>Giao bài &amp;<br />Xem điểm</TeacherQuickAction>
+                  <TeacherQuickAction picture="classroom" onClick={() => {
+                    setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes');
+                  }}>Quản lý lớp &amp;<br />Học sinh</TeacherQuickAction>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 2xl:gap-7">
-                  <button
-                    type="button"
-                    onClick={openNewExamEditor}
-                    className="group relative overflow-hidden px-6 xl:px-8 py-7 min-h-[152px] bg-gradient-to-br from-[#007BFF] via-[#0B66FF] to-[#1D4ED8] text-white rounded-[22px] shadow-cta-blue hover:shadow-[0_20px_38px_-6px_rgba(14,102,255,0.48)] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
-                  >
-                    <PrimaryActionWave />
-                    <div className="relative z-10 flex items-center gap-4">
-                      <Sparkles className="w-8 h-8 text-white shrink-0 drop-shadow-sm" strokeWidth={2} />
-                      <span className="text-[15.5px] font-bold leading-snug">
-                        Tạo đề mới<br />(AI / Ảnh)
-                      </span>
-                    </div>
-                    <span className="relative z-10 w-8 h-8 rounded-full bg-white/15 border border-white/40 flex items-center justify-center shrink-0 group-hover:bg-white/25 transition">
-                      <ChevronRight className="w-4 h-4" />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => { setInspectingExamId(''); setActiveTab('exams'); }}
-                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
-                  >
-                    <div className="flex items-center gap-4">
-                      <Folder className="w-8 h-8 text-[#F59E0B] shrink-0" strokeWidth={2} />
-                      <span className="text-[15.5px] font-semibold text-[#132240] leading-snug">
-                        Kho đề &<br />Bản nháp
-                      </span>
-                    </div>
-                    <span className="w-8 h-8 rounded-full bg-[#F2F6FC] text-slate-600 flex items-center justify-center shrink-0 group-hover:bg-blue-50 group-hover:text-blue-600 transition">
-                      <ChevronRight className="w-4 h-4" />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('reports')}
-                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
-                  >
-                    <div className="flex items-center gap-4">
-                      <Send className="w-8 h-8 text-[#6346F5] shrink-0" strokeWidth={2} />
-                      <span className="text-[15.5px] font-semibold text-[#132240] leading-snug">
-                        Giao bài &<br />Xem điểm
-                      </span>
-                    </div>
-                    <span className="w-8 h-8 rounded-full bg-[#F2F6FC] text-slate-600 flex items-center justify-center shrink-0 group-hover:bg-blue-50 group-hover:text-blue-600 transition">
-                      <ChevronRight className="w-4 h-4" />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => { setViewingClassId(''); setInspectingStudentId(''); setActiveTab('classes'); }}
-                    className="group px-6 xl:px-8 py-7 min-h-[152px] bg-white border border-white rounded-[22px] shadow-card-soft hover:shadow-card-hover hover:border-blue-100 hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between gap-3 text-left"
-                  >
-                    <div className="flex items-center gap-4">
-                      <UserPlus className="w-8 h-8 text-[#10B981] shrink-0" strokeWidth={2} />
-                      <span className="text-[15.5px] font-semibold text-[#132240] leading-snug">
-                        Quản lý Lớp &<br />Học sinh
-                      </span>
-                    </div>
-                    <span className="w-8 h-8 rounded-full bg-[#F2F6FC] text-slate-600 flex items-center justify-center shrink-0 group-hover:bg-blue-50 group-hover:text-blue-600 transition">
-                      <ChevronRight className="w-4 h-4" />
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
+              </section>
+            </section>
           )}
+
 
           {/* TAB: LỚP HỌC (CẤP 1: 2 CỘT TẠO LỚP & DANH SÁCH LỚP; CẤP 2: DANH SÁCH HS; CẤP 3: CHI TIẾT TỪNG HS) */}
           {activeTab === 'classes' && (
@@ -7967,11 +7840,12 @@ useEffect(() => {
 
               {/* CẤP 1: BỐ CỤC 2 CỘT THEO BẢN VẼ TAY (CỘT TRÁI: TẠO LỚP HỌC | CỘT PHẢI: DANH SÁCH LỚP) */}
               {!viewingClassId && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  <div className="lg:col-span-12"><TeacherHeading>Quản lý lớp học</TeacherHeading></div>
                   {/* CỘT TRÁI: TẠO LỚP HỌC */}
-                  <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
-                    <h2 className="text-lg font-bold text-slate-900 border-b border-slate-100 pb-3">Tạo lớp học</h2>
-                    <form onSubmit={handleCreateClass} className="space-y-4">
+                  <div className="teacher-panel lg:col-span-5 p-4 sm:p-6 space-y-5">
+                    <h2 className="teacher-panel-title flex items-center gap-3"><GraduationCap className="text-blue-700" /> Tạo lớp học</h2>
+                    <form onSubmit={handleCreateClass} className="teacher-form space-y-5">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Tên lớp</label>
                         <input
@@ -8018,7 +7892,7 @@ useEffect(() => {
                       <button
                         type="submit"
                         disabled={visibleWorkspaces.length === 0}
-                        className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-sm transition disabled:opacity-50"
+                        className="teacher-button w-full"
                       >
                         + Tạo lớp học mới
                       </button>
@@ -8026,10 +7900,9 @@ useEffect(() => {
                   </div>
 
                   {/* CỘT PHẢI: DANH SÁCH LỚP (LỚP — SỐ HS) */}
-                  <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
+                  <div className="teacher-panel lg:col-span-7 p-4 sm:p-6 space-y-4">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <h2 className="text-lg font-bold text-slate-900">Danh sách lớp ({wsClasses.length})</h2>
-                      <span className="text-xs text-slate-500">Ấn vào từng lớp để xem danh sách học sinh</span>
+                      <h2 className="teacher-panel-title flex items-center gap-3"><ListOrdered className="text-blue-700" /> Danh sách lớp ({wsClasses.length})</h2>
                     </div>
 
                     {wsClasses.length === 0 ? (
@@ -8037,7 +7910,7 @@ useEffect(() => {
                         Chưa có lớp học nào. Hãy tạo lớp ở khung bên trái.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid gap-3">
                         {wsClasses.map(c => {
                           const count = wsStudents.filter(s => s.classId === c.id).length;
                           return (
@@ -8047,13 +7920,13 @@ useEffect(() => {
                               onClick={() => setViewingClassId(c.id)}
                               className="p-4 rounded-2xl border-2 border-slate-200 hover:border-blue-600 bg-slate-50/40 hover:bg-blue-50/50 text-left flex items-center justify-between transition group"
                             >
-                              <div>
-                                <div className="font-bold text-slate-900 text-base group-hover:text-blue-700">
-                                  {c.name} — {count} HS
-                                </div>
-                                <div className="text-xs text-slate-500 mt-1">Môn: {c.subject}</div>
-                              </div>
-                              <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-blue-600" />
+                              <span className="teacher-mode-icon"><GraduationCap size={21} /></span>
+                              <span className="flex-1 min-w-0 px-2">
+                                <strong className="block break-words">{c.name}</strong>
+                                <span className="text-sm text-slate-600">{c.subject}</span>
+                              </span>
+                              <span className="flex items-center gap-1 text-sm text-blue-800"><Users size={16} /> {count} học sinh</span>
+                              <ChevronRight className="ml-2 w-5 h-5 shrink-0 text-blue-700" />
                             </button>
                           );
                         })}
@@ -8067,12 +7940,9 @@ useEffect(() => {
 
           {/* TAB: KHO ĐỀ DẠNG CÂY THƯ MỤC */}
           {activeTab === 'exams' && !inspectedExam && (
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-              <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">Kho của tôi</h2>
-                  <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-full">{myPrivateExams.length} đề riêng</span>
-                </div>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <TeacherHeading subtitle={`Kho của tôi · ${myPrivateExams.length} đề riêng`}>Kho đề</TeacherHeading>
                 {selectedFolderId !== MATERIALS_FOLDER_ID && <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
                     <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn nhiều đề'}
@@ -8111,9 +7981,8 @@ useEffect(() => {
                 </form>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-12 min-h-[460px]">
-                <div className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/70 p-3 space-y-1">
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-400 px-2 py-1">Thư mục lưu trữ</div>
+              <div className="teacher-panel grid grid-cols-1 md:grid-cols-12 min-h-[460px]">
+                <div className="teacher-library-tabs md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-blue-100 rounded-xl p-3 space-y-1">
                   {staff && <button type="button" aria-pressed={selectedFolderId === MATERIALS_FOLDER_ID}
                     onClick={() => { setSelectedFolderId(MATERIALS_FOLDER_ID); setCreatingFolder(false); }}
                     className={`w-full flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${selectedFolderId === MATERIALS_FOLDER_ID ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-200/70'}`}>
@@ -8123,6 +7992,7 @@ useEffect(() => {
 
                   <button
                     type="button"
+                    aria-current={selectedFolderId === DRAFTS_FOLDER_ID ? 'page' : undefined}
                     onClick={() => setSelectedFolderId(DRAFTS_FOLDER_ID)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition ${selectedFolderId === DRAFTS_FOLDER_ID ? 'bg-amber-600 text-white shadow-sm' : 'text-amber-800 bg-amber-50/70 hover:bg-amber-100/80'}`}
                   >
@@ -8138,6 +8008,7 @@ useEffect(() => {
                   {/* Kho đề chung chia sẻ cộng đồng */}
                   <button
                     type="button"
+                    aria-current={selectedFolderId === SHARED_BANK_FOLDER_ID ? 'page' : undefined}
                     onClick={() => setSelectedFolderId(SHARED_BANK_FOLDER_ID)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition ${selectedFolderId === SHARED_BANK_FOLDER_ID ? 'bg-emerald-600 text-white shadow-sm' : 'text-emerald-800 bg-emerald-50/70 hover:bg-emerald-100/80'}`}
                   >
@@ -8152,6 +8023,7 @@ useEffect(() => {
 
                   <button
                     type="button"
+                    aria-current={selectedFolderId === DEFAULT_FOLDER_ID ? 'page' : undefined}
                     onClick={() => setSelectedFolderId(DEFAULT_FOLDER_ID)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition ${selectedFolderId === DEFAULT_FOLDER_ID ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 hover:bg-slate-200/70'}`}
                   >
@@ -8373,6 +8245,7 @@ useEffect(() => {
                 <ArrowLeft className="w-4 h-4" /> Quay lại Kho đề
               </button>
 
+              <TeacherHeading>Chi tiết đề kiểm tra</TeacherHeading>
               {canManageInspectedExam && keyHistory?.id===inspectedExam.id &&
                 <div className="rounded-xl border bg-white p-4 space-y-3">
                   <button className="float-right text-blue-700" onClick={()=>setKeyHistory(null)}>Đóng</button>
@@ -8403,15 +8276,15 @@ useEffect(() => {
                     <button
                       type="button"
                       onClick={() => startTakingExam(inspectedExam, true)}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-sm rounded-xl transition"
+                      className="teacher-button w-full"
                     >
-                      <Play className="w-4 h-4 text-amber-600" /> Làm thử đề (Kiểm tra trước khi giao)
+                      <Play className="w-4 h-4" /> Làm thử đề (Kiểm tra trước khi giao)
                     </button>
                 }
                 gradeButton={<>
                     {canRecordPaper(inspectedExam) && inspectedExam.questions?.some(q => !q.isExample && q.primarySubType !== 'speaking' && q.type !== 'speaking') && (
                       <button type="button" onClick={() => setGradingSheetExamId(inspectedExam.id)}
-                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-emerald-50 text-emerald-800 font-semibold text-sm rounded-xl transition">
+                        className="teacher-button w-full">
                         <Camera className="w-4 h-4" /> Chấm bài
                       </button>
                     )}
@@ -8466,7 +8339,7 @@ useEffect(() => {
                       </button>
                     )}
                 </>}>
-                <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
+                <div className="teacher-panel xl:col-span-7 p-4 sm:p-6 space-y-4">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <h3 className="font-bold text-slate-900">Nội dung đề & Đáp án ({inspectedExam.questions?.length || 0} câu)</h3>
                     {canManageInspectedExam && <button
@@ -8525,27 +8398,31 @@ useEffect(() => {
               back={()=>openEditExistingExam({...setup,...setup.settings},true)}
               close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
-            <div className="w-full max-w-none space-y-6">
-              {staff && <Materials account={currentUser.id} onUse={openMaterialExam} />}
+            <div className="w-full max-w-none space-y-5">
+              <TeacherHeading subtitle="Nhập học liệu, chỉnh sửa và xuất bản đề thi">Tạo đề kiểm tra</TeacherHeading>
+              <ExamSteps current={createStep === 'input' ? 1 : 2} />
               {createStep === 'input' ? (
-                <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_210px] 2xl:grid-cols-[minmax(0,1fr)_230px] gap-3 xl:gap-4 items-start w-full">
-                  {/* CỘT TRÁI (CHIẾM DIỆN TÍCH LỚN NHẤT): VÙNG NHẬP BẰNG AI */}
-                  <div className="studio-input min-w-0 bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 xl:p-6 space-y-5 shadow-card-soft">
+                <div className="space-y-5">
+                  <CreateModes selected={createMode} onSelect={mode => {
+                    if (mode === 'primary' && createMode === 'ai_file') switchImageMode();
+                    else setCreateMode(mode);
+                  }} modes={[
+                    { id: 'ai_file', title: 'Tạo đề không có hình ảnh', icon: FileText },
+                    { id: 'primary', title: 'Tạo đề có hình ảnh', icon: ImageIcon },
+                    { id: 'ai_prompt', title: 'AI tự soạn đề', icon: Sparkles },
+                    { id: 'manual', title: 'Sửa câu hỏi và dán ảnh', icon: Edit3 },
+                  ]} />
+                  <div className="studio-input teacher-panel teacher-create-card space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
-                      <div>
-                        <h2 className="text-xl font-extrabold text-[#0F1E3D] flex items-center gap-2">
-                          <Sparkles className="w-6 h-6 text-blue-600" />
-                          {createMode === 'ai_file'
-                            ? 'Tạo đề không có hình ảnh'
-                            : createMode === 'primary'
-                            ? 'Tạo đề có hình ảnh'
-                            : createMode === 'ai_prompt'
-                            ? 'AI tự động biên soạn đề theo yêu cầu'
-                            : 'Soạn thủ công & Dán ảnh chụp đề thi'}
-                        </h2>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          1. Nhập tài liệu → 2. Chỉnh sửa trong Exam Studio → 3. Thiết lập → 4. Xuất bản
-                        </p>
+                      {createMode !== 'manual' && <h2 className="teacher-panel-title flex items-center gap-2">
+                        {createMode === 'ai_prompt' ? <Sparkles className="w-6 h-6 text-blue-600" /> : <FileUp className="w-6 h-6 text-blue-600" />}
+                        {createMode === 'ai_prompt' ? 'AI tự soạn đề theo yêu cầu' : 'Nhập tài liệu'}
+                      </h2>}
+                      <div className="teacher-create-tools">
+                        {staff && createMode !== 'manual' && <Materials account={currentUser.id} onUse={openMaterialExam} compact />}
+                        {['ai_file','primary'].includes(createMode) && <button type="button" className="teacher-outline" onClick={restoreStudio}>
+                          <Save size={16} /> Mở nháp trên máy
+                        </button>}
                       </div>
                       {questions.length > 0 && (
                         <button
@@ -8557,11 +8434,8 @@ useEffect(() => {
                         </button>
                       )}
                     </div>
-                    {['ai_file','primary'].includes(createMode) && <div className="flex flex-wrap gap-3 text-sm font-semibold text-indigo-700">
-                      <button type="button" onClick={restoreStudio}>Mở nháp trên máy</button>
-                      {primaryImportDoc && <button type="button" onClick={()=>setPrimaryImportReviewOpen(true)}>Tiếp tục Exam Studio</button>}
-                      {createMode==='ai_file' && <button type="button" onClick={switchImageMode}>Chuyển sang đề có hình ảnh</button>}
-                    </div>}
+                    {['ai_file','primary'].includes(createMode) && primaryImportDoc && <button type="button"
+                      className="teacher-outline" onClick={() => setPrimaryImportReviewOpen(true)}>Tiếp tục Exam Studio</button>}
 
                     {createMode === 'ai_file' && (
                       <div className="space-y-4" onPaste={e=>{
@@ -8578,6 +8452,7 @@ useEffect(() => {
                           </div>
                           <p className="text-xs text-slate-500">PDF: chọn trang, khoanh câu và lời giải ngay trên ảnh gốc. Word/TXT: dùng chế độ thủ công hoặc dán nội dung rồi chỉnh sửa; không tự đoán công thức từ ảnh.</p>
                         </div>
+                        <div className="grid gap-3 lg:grid-cols-2">
                         <div
                           onDragEnter={e => { e.preventDefault(); e.stopPropagation(); setFileDragActive(true); }}
                           onDragOver={e => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; setFileDragActive(true); }}
@@ -8589,7 +8464,7 @@ useEffect(() => {
                             acceptImportedFile(e.dataTransfer.files?.[0]);
                             if (importFileRef.current) importFileRef.current.value = '';
                           }}
-                          className={`border-2 border-dashed rounded-2xl w-full min-h-56 px-5 py-10 text-center space-y-3.5 transition-colors ${fileDragActive ? 'border-blue-600 bg-blue-100 ring-4 ring-blue-100' : 'border-blue-300 bg-gradient-to-b from-blue-50/60 to-indigo-50/30'}`}
+                          className={`teacher-material-drop flex flex-col items-center justify-center min-h-48 w-full space-y-3 transition-colors ${fileDragActive ? 'ring-4 ring-blue-200' : ''}`}
                           role="region"
                           aria-label="Kéo thả tệp đề Word, PDF hoặc ảnh tại đây"
                         >
@@ -8598,15 +8473,15 @@ useEffect(() => {
                           </div>
                           <div>
                             <p className="text-base font-bold text-slate-900">
-                              Kéo thả hoặc tải lên tệp Word (.docx), PDF, Ảnh chụp đề thi
+                              Kéo thả tệp vào đây
                             </p>
                             <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
-                              AI tự động giữ nguyên gạch chân phát âm, nhận diện câu trắc nghiệm, sửa lỗi sai, điền từ và câu tự luận.
+                              Word, PDF, TXT hoặc ảnh chụp đề thi
                             </p>
                           </div>
-                          <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-blue-300 text-blue-700 font-bold text-sm rounded-xl cursor-pointer hover:bg-blue-50 shadow-sm transition">
+                          <label className="teacher-outline cursor-pointer break-all">
                             <Upload className="w-4 h-4" />
-                            <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp Word / PDF / Ảnh từ máy...'}</span>
+                            <span>{uploadedFile ? uploadedFile.name : 'Chọn tệp từ máy'}</span>
                             <input
                               ref={importFileRef}
                               type="file"
@@ -8615,7 +8490,6 @@ useEffect(() => {
                               onChange={e => acceptImportedFile(e.target.files?.[0])}
                             />
                           </label>
-                          <p className="text-[11px] text-slate-500">Thả tệp từ Explorer trực tiếp vào vùng nét đứt, hoặc nhấn nút Chọn tệp. Mỗi lần chọn 1 tệp.</p>
                           {uploadedFile && (
                             <div className="text-xs text-emerald-700 font-bold">
                               ✓ Đã chọn tệp: {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
@@ -8623,21 +8497,21 @@ useEffect(() => {
                           )}
                           {uploadedFile&&/\.pdf$/i.test(uploadedFile.name)&&<button type="button" className="text-blue-800 font-bold" onClick={handleImportTextWithoutAI}>Mở Exam Studio</button>}
                         </div>
-                        {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
-                          <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
-                        )}
                         {freeImportMode === 'manual' && (!uploadedFile || !/\.pdf$/i.test(uploadedFile.name)) && (
-                          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
-                            <p className="font-bold text-sm text-emerald-900">Nhập Word / TXT / văn bản không dùng AI</p>
-                            <p className="text-xs text-slate-600">Với Word: tự nhận dạng câu được đánh số, A–D, True / False, Reading và phần hướng dẫn chấm (Việt/Anh). Không gọi Gemini. Các đáp án chưa chắc chắn sẽ được báo để thầy kiểm tra; Word có công thức phức tạp vẫn nên dùng chế độ khoanh PDF.</p>
+                          <div className="teacher-panel p-3 space-y-2">
+                            <p className="teacher-panel-title">Dán nội dung đề</p>
                             {primaryFileBusy&&<p role="status">Đang phân tích tài liệu…</p>}
                             {primarySplitStatus&&<p role="status">{primarySplitStatus}</p>}
                             {primaryImportDoc&&<button type="button" onClick={()=>{if(!sourceOpen)setRawPasteText(primaryImportDoc.sourceText||'');setSourceOpen(x=>!x);}}>Xem nội dung nguồn</button>}
                             {(!primaryImportDoc||sourceOpen)&&
                             <textarea value={rawPasteText} onChange={e=>setRawPasteText(e.target.value)} rows={4} placeholder="Hoặc dán nội dung đề vào đây..." className="w-full p-3 border rounded-lg text-sm" />
                             }
-                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="rounded-lg bg-emerald-600 text-white px-4 py-2 font-bold text-sm disabled:opacity-50">Quét Word / Tách câu · Mở Exam Studio</button>
+                            <button type="button" disabled={aiProcessing || (!uploadedFile && !rawPasteText.trim())} onClick={handleImportTextWithoutAI} className="teacher-button sm:ml-auto">Tách câu và mở Exam Studio <TeacherArrow /></button>
                           </div>
+                        )}
+                        </div>
+                        {freeImportMode === 'manual' && uploadedFile && /\.pdf$/i.test(uploadedFile.name) && (
+                          <EduManualPdfImporter file={uploadedFile} subject={examSubject} onImport={handleImportManualQuestions}/>
                         )}
                         {freeImportMode === 'manual' && wordImportPreview && (
                           <div className="rounded-2xl border-2 border-emerald-300 bg-white p-4 space-y-3">
@@ -8714,24 +8588,22 @@ useEffect(() => {
                             setPrimaryFileDragActive(false);
                             handlePrimaryImportFiles(e.dataTransfer.files);
                           }}
-                          tabIndex={0} className={`w-full min-w-0 rounded-xl border-2 border-dashed min-h-56 px-4 py-10 sm:p-12 transition-colors space-y-4 ${
+                          tabIndex={0} className={`teacher-material-drop w-full min-w-0 transition-colors ${
                             primaryFileDragActive
                               ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
-                              : 'border-slate-300 bg-slate-50/70'
+                              : ''
                           }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-col items-center gap-3">
                             <div>
-                              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                                <FileUp className="w-4 h-4 text-blue-600" />
-                                Tải / Kéo thả / Dán (<kbd className="px-1.5 py-0.5 bg-white border rounded text-[11px]">Ctrl+V</kbd>) ảnh minh họa &amp; tệp đề
-                              </div>
+                              <FileUp className="w-10 h-10 text-blue-600 mx-auto mb-2" aria-hidden="true" />
+                              <p className="teacher-panel-title">Kéo thả tệp hoặc dán ảnh (Ctrl + V)</p>
                               <p className="text-xs text-slate-500 mt-0.5">
                                 Hỗ trợ ảnh <b>PNG, JPG, WEBP</b> để gắn cho từng phần/câu và tệp đề <b>.docx, .pdf, .txt</b>.
                               </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
-                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 text-xs font-bold cursor-pointer hover:bg-blue-50">
+                              <label className="teacher-outline cursor-pointer">
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>{primaryFileBusy ? 'Đang đọc...' : 'Tải file đề (.docx/.pdf/.txt)'}</span>
                                 <input
@@ -8745,7 +8617,7 @@ useEffect(() => {
                                   }}
                                 />
                               </label>
-                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-700 text-xs font-bold cursor-pointer hover:bg-emerald-50">
+                              <label className="teacher-outline cursor-pointer">
                                 <ImageIcon className="w-3.5 h-3.5" />
                                 <span>Tải ảnh (PNG/JPG/WEBP)</span>
                                 <input
@@ -8762,7 +8634,8 @@ useEffect(() => {
                               </label>
                             </div>
                           </div>
-
+                        </div>
+                        <div className="space-y-2">
                           <button type="button" className="font-semibold text-blue-800" onClick={()=>setSourceOpen(x=>!x)}>
                             {sourceOpen?'Ẩn nội dung nguồn':primaryImportDoc?'Xem nội dung nguồn':'Dán nội dung thủ công'}
                           </button>
@@ -8771,7 +8644,7 @@ useEffect(() => {
                             onChange={e=>{setPrimaryRawText(e.target.value);setSourceChanged(true);}}/>}
                           {primaryFileBusy&&<p role="status">Đang đọc tài liệu và đối chiếu đáp án…</p>}
                           {primaryUploadedFileName && (
-                            <div className="text-xs font-semibold text-blue-700">
+                            <div className="teacher-panel px-3 py-2 text-sm font-semibold text-blue-700">
                               ✓ Tệp đề hiện tại: {primaryUploadedFileName}
                             </div>
                           )}
@@ -8812,7 +8685,6 @@ useEffect(() => {
                         </div>
 
                         <div className="flex flex-wrap gap-4 text-sm text-slate-700">
-                          <span>Exam Studio tự ghép đáp án, kịch bản nghe và lời giải khi mở.</span>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -8825,7 +8697,7 @@ useEffect(() => {
                         </div>
 
                         <div className="flex flex-wrap gap-2 items-center">
-                          <button type="button" className="px-4 py-2 bg-blue-700 text-white rounded-xl font-bold" disabled={primaryFileBusy} onClick={openStudioSource}>Mở Exam Studio</button>
+                          <button type="button" className="teacher-button" disabled={primaryFileBusy} onClick={openStudioSource}>Mở Exam Studio <TeacherArrow /></button>
                           {primaryImportDoc&&<button type="button" className="text-blue-800" onClick={()=>previewStudio(primaryImportDoc).catch(e=>setPrimarySplitStatus(e.message))}>Xem trước chế độ thi</button>}
                           {!primaryImportDoc&&!primaryDraftQuestions.length&&<button type="button" onClick={()=>handlePrimaryAddQuestion(false)}>+ Thêm câu thủ công</button>}
                           {primarySplitStatus&&<p role="status" className="text-sm">{primarySplitStatus}</p>}
@@ -9163,8 +9035,8 @@ useEffect(() => {
                     )}
 
                     {createMode === 'ai_prompt' && (
-                      <div className="space-y-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="teacher-create-fields space-y-5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                           <div>
                             <label className="block text-xs font-bold text-slate-700 mb-1">Khối / Trình độ</label>
                             <select
@@ -9200,7 +9072,7 @@ useEffect(() => {
 
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                            Mô tả chủ đề, ma trận kiến thức hoặc dạng bài muốn AI soạn:
+                            Yêu cầu soạn đề
                           </label>
                           <textarea
                             rows={5}
@@ -9211,22 +9083,23 @@ useEffect(() => {
                           />
                         </div>
 
-                        <button
+                        <div className="teacher-form-actions"><button
                           type="button"
                           disabled={aiProcessing}
                           onClick={() => callGeminiExtractOrGenerate({ mode: 'prompt' })}
-                          className="w-full sm:w-auto px-6 py-3.5 bg-gradient-to-r from-[#0F62FE] to-[#2575FC] hover:brightness-105 text-white font-bold text-sm rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 disabled:opacity-50"
+                          className="teacher-button w-full sm:w-auto"
                         >
-                          <Sparkles className="w-5 h-5" />
-                          {aiProcessing ? aiStatusText : 'Phân tích & Tạo đề sang trang chỉnh sửa'}
-                        </button>
+                          {aiProcessing ? aiStatusText : 'Tạo đề và mở Exam Studio'} <TeacherArrow />
+                        </button></div>
                       </div>
                     )}
 
                     {createMode === 'manual' && (
-                      <div className="p-6 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 text-center">
-                        <p className="text-sm text-slate-700">
-                          Chế độ này mở trực tiếp trình soạn thảo câu hỏi để thầy cô tự nhập từng câu, chọn dạng câu hỏi hoặc dán thẳng ảnh chụp đề bài (`Ctrl + V`).
+                      <div className="teacher-manual space-y-3">
+                        <TeacherArt name="editor" eager />
+                        <h2 className="teacher-title">Soạn thủ công và dán ảnh đề thi</h2>
+                        <p className="text-sm text-slate-600">
+                          Nhập từng câu hỏi, chọn dạng câu hoặc dán ảnh chụp đề bằng Ctrl + V.
                         </p>
                         <button
                           type="button"
@@ -9236,9 +9109,9 @@ useEffect(() => {
                             }
                             setCreateStep('editor');
                           }}
-                          className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-2xl inline-flex items-center gap-2 shadow-sm"
+                          className="teacher-button"
                         >
-                          <Edit3 className="w-4 h-4" /> Mở trang soạn câu hỏi & Dán ảnh đề
+                          <Edit3 className="w-4 h-4" /> Mở trang soạn câu hỏi &amp; Dán ảnh đề
                         </button>
                       </div>
                     )}
@@ -9269,84 +9142,7 @@ useEffect(() => {
                     )}
                   </div>
 
-                  {/* CỘT PHẢI: 3 MỤC LỰA CHỌN PHƯƠNG THỨC TẠO ĐỀ */}
-                  <div className="min-w-0 space-y-2 xl:sticky xl:top-20 xl:justify-self-stretch">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
-                      Chọn phương thức tạo đề
-                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode('ai_file')}
-                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
-                        createMode === 'ai_file'
-                          ? 'bg-blue-50/90 border-blue-600 shadow-sm'
-                          : 'bg-white border-slate-200 hover:border-blue-300'
-                      }`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'ai_file' ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-600'}`}>
-                        <FileUp className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="font-bold text-slate-900 text-xs">Tạo đề không có hình ảnh</div>
-                        <div className="text-[11px] text-slate-500 mt-1">Nhập Word, PDF, ảnh hoặc văn bản, có hoặc không dùng AI.</div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={()=>createMode==='ai_file' ? switchImageMode() : setCreateMode('primary')}
-                      className={`w-full text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
-                        createMode === 'primary'
-                          ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500'
-                          : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 font-bold text-sm">
-                        ★
-                      </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-800">Tạo đề có hình ảnh</div>
-                        <div className="text-xs text-slate-500 mt-0.5 leading-snug">
-                          Trích xuất ảnh, đối chiếu tài liệu và chỉnh sửa cho mọi môn học, khối lớp.
-                        </div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode('ai_prompt')}
-                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
-                        createMode === 'ai_prompt'
-                          ? 'bg-blue-50/90 border-blue-600 shadow-sm'
-                          : 'bg-white border-slate-200 hover:border-blue-300'
-                      }`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'ai_prompt' ? 'bg-blue-600 text-white' : 'bg-purple-100 text-purple-600'}`}>
-                        <Sparkles className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="font-bold text-slate-900 text-xs">AI tự soạn đề</div>
-                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Nhập chủ đề, khối lớp và số câu để AI tự tạo mới bộ câu hỏi.</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode('manual')}
-                      className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-start gap-2 ${
-                        createMode === 'manual'
-                          ? 'bg-blue-50/90 border-blue-600 shadow-sm'
-                          : 'bg-white border-slate-200 hover:border-blue-300'
-                      }`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${createMode === 'manual' ? 'bg-blue-600 text-white' : 'bg-amber-100 text-amber-600'}`}>
-                        <ImageIcon className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="font-bold text-slate-900 text-xs">Sửa câu hỏi và dán ảnh</div>
-                        <div className="text-[11px] leading-snug text-slate-500 mt-1">Dùng khi cần bổ sung câu hoặc ảnh còn thiếu.</div>
-                      </div>
-                    </button>
-                  </div>
                 </div>
               ) : (
                 /* BƯỚC 2: TRANG CHỈNH SỬA ĐỀ, CHIA ĐIỂM TRẮC NGHIỆM / TỰ LUẬN, KHUNG TÊN ĐỀ + LƯU / HỦY */
@@ -11240,27 +11036,25 @@ useEffect(() => {
             });
 
             return (
-              <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-card-soft">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3">
                   <div>
                     <button type="button" onClick={() => setActiveTab('dashboard')} className="mb-2 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 hover:underline"><ArrowLeft className="w-4 h-4" /> Quay lại trang chủ</button>
-                    <h2 className="text-xl font-extrabold text-[#0F1E3D]">Thống kê báo cáo các đợt giao bài ({allTeacherAssignments.length})</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Bấm vào từng đợt để xem chi tiết học sinh đang làm / đã xong, xếp hạng điểm và xuất Excel. Xóa đợt giao bài sẽ không làm mất đề gốc trong Kho đề.
-                    </p>
+                    <TeacherHeading>Thống kê báo cáo</TeacherHeading>
                   </div>
 
-                  <button type="button" onClick={() => { setReportSelectMode(p => !p); setSelectedReportIds([]); }} className="px-3 py-2 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl text-sm font-bold flex items-center gap-2"><CheckSquare className="w-4 h-4" />{reportSelectMode ? 'Hủy chọn' : 'Chọn nhiều thống kê'}</button>
+                  <button type="button" onClick={() => { setReportSelectMode(p => !p); setSelectedReportIds([]); }} className="teacher-button"><CheckSquare className="w-4 h-4" />{reportSelectMode ? 'Hủy chọn' : 'Chọn nhiều thống kê'}</button>
+                </div>
                   {/* Thanh bộ lọc */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-auto">
+                  <div className="teacher-form grid grid-cols-2 lg:grid-cols-4 gap-2 w-full">
                     <select
                       value={assignSortBy}
                       onChange={e => setAssignSortBy(e.target.value)}
                       className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none"
                     >
-                      <option value="newest">🕒 Gần đây nhất</option>
-                      <option value="oldest">📅 Cũ nhất trước</option>
-                      <option value="most_subs">👥 Nhiều bài nộp</option>
+                      <option value="newest">Gần đây nhất</option>
+                      <option value="oldest">Cũ nhất trước</option>
+                      <option value="most_subs">Nhiều bài nộp</option>
                     </select>
 
                     <select
@@ -11268,10 +11062,10 @@ useEffect(() => {
                       onChange={e => setAssignFilterOrgType(e.target.value)}
                       className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none"
                     >
-                      <option value="all">🏢 Tất cả đơn vị</option>
-                      <option value="school">🏫 Trường học</option>
-                      <option value="center">🏛️ Trung tâm</option>
-                      <option value="freelance">🏠 Học thêm / Tự do</option>
+                      <option value="all">Tất cả đơn vị</option>
+                      <option value="school">Trường học</option>
+                      <option value="center">Trung tâm</option>
+                      <option value="freelance">Học thêm / Tự do</option>
                     </select>
 
                     <select
@@ -11279,7 +11073,7 @@ useEffect(() => {
                       onChange={e => setAssignFilterClassId(e.target.value)}
                       className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none"
                     >
-                      <option value="all">🎓 Tất cả các lớp</option>
+                      <option value="all">Tất cả các lớp</option>
                       {classes.filter(c => visibleWorkspaces.some(w => w.id === c.workspaceId)).map(c => (
                         <option key={c.id} value={c.id}>Lớp: {c.name}</option>
                       ))}
@@ -11296,8 +11090,7 @@ useEffect(() => {
                       />
                     </div>
                   </div>
-                </div>
-
+                <h2 className="teacher-panel-title">Đợt giao bài ({allTeacherAssignments.length})</h2>
                 {reportSelectMode && (
                   <div className="p-3 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 text-sm">
                     <label className="flex items-center gap-2"><input type="checkbox" checked={allTeacherAssignments.length > 0 && allTeacherAssignments.every(a => selectedReportIds.includes(a.id))} onChange={e => setSelectedReportIds(e.target.checked ? [...new Set([...selectedReportIds, ...allTeacherAssignments.map(a => a.id)])] : selectedReportIds.filter(id => !allTeacherAssignments.some(a => a.id === id)))} /> Chọn tất cả ({selectedReportIds.length})</label>
@@ -11333,49 +11126,48 @@ useEffect(() => {
                         <div
                           key={a.id}
                           onClick={() => { if (reportSelectMode) setSelectedReportIds(prev => prev.includes(a.id) ? prev.filter(id => id !== a.id) : [...prev, a.id]); else { setSelectedAssignmentId(a.id); setAssignDetailSubTab('overview'); setActiveTab('assign_detail'); } }}
-                          className="p-4 sm:p-5 border border-slate-200 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-blue-400 hover:bg-blue-50/30 cursor-pointer transition"
+                          className="teacher-panel teacher-report-card hover:border-blue-400 cursor-pointer"
                         >
-                          <div className="space-y-1.5">
+                          <span className="teacher-mode-icon"><FileText size={23} aria-hidden="true"/></span>
+                          <div className="teacher-report-contents min-w-0 space-y-2">
                             <div className="flex flex-wrap items-center gap-2">
                               {reportSelectMode && <input type="checkbox" aria-label={`Chọn thống kê ${a.examTitle}`} checked={selectedReportIds.includes(a.id)} onClick={e => e.stopPropagation()} onChange={e => setSelectedReportIds(prev => e.target.checked ? [...prev, a.id] : prev.filter(id => id !== a.id))} className="w-5 h-5" />}
-                              <span className="font-extrabold text-slate-900 text-base">{a.examTitle}</span>
+                              <h3 className="teacher-panel-title break-words">{a.examTitle}</h3>
+                            </div>
+                            <div className="teacher-report-meta">
                               <span className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full ${isExpired ? 'bg-slate-100 text-slate-600' : 'bg-emerald-100 text-emerald-700'}`}>
                                 {isExpired ? 'Đã kết thúc' : 'Đang mở thi'}
                               </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                              <span className="px-2 py-0.5 bg-blue-50 text-blue-700 font-semibold rounded">
-                                {wsObj?.name || 'Đơn vị'}
-                              </span>
-                              <span>• Đối tượng: <strong>{a.className}</strong></span>
-                              <span>• Thời gian: <strong>{a.duration} phút</strong></span>
-                              <span>• Đã xong: <strong className="text-emerald-600">{assignSubs.length} bài</strong></span>
+                              <span><Building2 size={15}/> {wsObj?.name || 'Đơn vị'}</span>
+                              <span><Clock size={15}/> {a.duration} phút</span>
+                              <span><CheckSquare size={15}/> Đã nộp {assignSubs.length} bài</span>
+                              <span><Users size={15}/> {a.targetType === 'public' ? 'Link công khai' : a.className}</span>
                               {expectedRoster.length > 0 && (
                                 <span>• Chưa nộp / Đang làm: <strong className="text-amber-600">{notDoneCount} HS</strong></span>
                               )}
                             </div>
                           </div>
 
-                          {!reportSelectMode && <div className="flex flex-wrap items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
+                          {!reportSelectMode && <div className="teacher-report-actions" onClick={e => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => copyShareUrl(a.shareCode || a.id)}
-                              className="px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5"
+                              className="teacher-outline text-blue-700"
                             >
                               <Copy className="w-3.5 h-3.5" />
-                              {copiedLinkMsg === (a.shareCode || a.id) ? 'Đã copy!' : 'Copy link'}
+                              {copiedLinkMsg === (a.shareCode || a.id) ? 'Đã sao chép' : 'Sao chép link'}
                             </button>
                             <button
                               type="button"
                               onClick={() => { setSelectedAssignmentId(a.id); setAssignDetailSubTab('stats'); setActiveTab('assign_detail'); }}
-                              className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 text-xs font-bold rounded-xl flex items-center gap-1.5"
+                              className="teacher-outline text-blue-700"
                             >
                               <Trophy className="w-3.5 h-3.5" /> Thống kê & Xếp hạng
                             </button>
                             <button
                               type="button"
                               onClick={() => { setSelectedAssignmentId(a.id); setAssignDetailSubTab('overview'); setActiveTab('assign_detail'); }}
-                              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl"
+                              className="teacher-outline text-blue-700"
                             >
                               Chi tiết ({assignSubs.length})
                             </button>
@@ -11385,7 +11177,7 @@ useEffect(() => {
                     })}
                   </div>
                 )}
-              </div>
+              </section>
             );
           })()}
 
@@ -12243,12 +12035,12 @@ useEffect(() => {
 
           {/* TAB: ĐƠN VỊ / TRƯỜNG (BỐ CỤC 2 CỘT: DANH SÁCH ĐƠN VỊ BÊN TRÁI | TẠO ĐƠN VỊ MỚI BÊN PHẢI) */}
           {activeTab === 'settings' && (
-            <div className="w-full max-w-none grid grid-cols-1 xl:grid-cols-12 gap-6 xl:gap-8 items-start">
+            <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-12"><TeacherHeading>Quản lý đơn vị</TeacherHeading></div>
               {/* CỘT TRÁI: DANH SÁCH ĐƠN VỊ */}
-              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
+              <div className="teacher-panel lg:col-span-6 p-4 sm:p-6 space-y-4 min-h-[310px]">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h3 className="text-lg font-extrabold text-[#0F1E3D]">Danh sách đơn vị ({visibleWorkspaces.length})</h3>
-                  <span className="text-xs text-slate-500">Chọn đơn vị để quản lý lớp & đề</span>
+                  <h2 className="teacher-panel-title">Danh sách đơn vị ({visibleWorkspaces.length})</h2>
                 </div>
 
                 {visibleWorkspaces.length === 0 ? (
@@ -12271,7 +12063,8 @@ useEffect(() => {
                               : 'border-slate-200 hover:border-blue-300 bg-white'
                           }`}
                         >
-                          <div className="min-w-0">
+                          <span className="teacher-mode-icon"><Users size={22} /></span>
+                          <div className="flex-1 min-w-0">
                             <div className="font-bold text-slate-900 text-base truncate">{w.name}</div>
                             <div className="text-xs text-slate-500 mt-0.5">
                               {w.type} • Mã: <strong className="font-mono">{w.code}</strong> • {clsCnt} lớp, {stuCnt} HS
@@ -12319,13 +12112,12 @@ useEffect(() => {
               </div>
 
               {/* CỘT PHẢI: KHUNG TẠO TRƯỜNG HỌC / TRUNG TÂM / LỚP ĐỘC LẬP */}
-              <div className="xl:col-span-6 w-full min-w-0 min-h-[370px] bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 space-y-5 shadow-card-soft">
+              <div className="teacher-panel lg:col-span-6 p-4 sm:p-6 space-y-4">
                 <div className="border-b border-slate-100 pb-3">
-                  <h2 className="text-lg font-extrabold text-[#0F1E3D]">Tạo Trường học / Trung tâm / Lớp độc lập</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">Tạo không gian quản lý riêng cho từng trường, trung tâm ngoại ngữ hoặc lớp dạy thêm.</p>
+                  <h2 className="teacher-panel-title">Tạo đơn vị mới</h2>
                 </div>
 
-                <form onSubmit={handleCreateWorkspace} className="space-y-4">
+                <form onSubmit={handleCreateWorkspace} className="teacher-form space-y-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">Tên đơn vị *</label>
                     <input
@@ -12352,11 +12144,12 @@ useEffect(() => {
                   </div>
                   <button
                     type="submit"
-                    className="w-full py-3 bg-gradient-to-r from-[#0F62FE] to-[#2575FC] hover:brightness-105 text-white font-bold text-sm rounded-xl shadow-sm transition"
+                    className="teacher-button w-full"
                   >
                     + Tạo đơn vị mới
                   </button>
                 </form>
+                <TeacherArt name="school" className="teacher-school-art" />
               </div>
             </div>
           )}
@@ -12676,7 +12469,6 @@ useEffect(() => {
             </div>
           )}
         </main>
-        </>
         )}
       </div>
     </div>

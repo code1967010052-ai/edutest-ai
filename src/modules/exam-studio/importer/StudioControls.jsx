@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check } from 'lucide-react';
+import { ArrowLeft, Check, Eye, Save, Send } from 'lucide-react';
 import { useCardDrag } from './DragSupport.jsx';
 import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 
@@ -19,10 +19,10 @@ export function StudioMeta({doc,change,folders}) {
 
 export function StudioActions({busy,save,preview,publish,leave}) {
   return <div className="studio-actions flex flex-wrap items-center gap-2 text-xs font-bold">
-    <button type="button" disabled={busy} onClick={leave}>← Quay lại</button>
-    <button type="button" disabled={busy} onClick={save}>Lưu bản nháp</button>
-    <button type="button" disabled={busy} onClick={preview}>Xác nhận &amp; Xem trước</button>
-    <button type="button" disabled={busy} onClick={publish}>Lưu và Xuất bản</button>
+    <button type="button" disabled={busy} onClick={leave}><ArrowLeft size={15} aria-hidden="true"/>Quay lại</button>
+    <button type="button" disabled={busy} onClick={save}><Save size={15} aria-hidden="true"/>Lưu bản nháp</button>
+    <button type="button" disabled={busy} onClick={preview}><Eye size={15} aria-hidden="true"/>Xác nhận &amp; Xem trước</button>
+    <button type="button" disabled={busy} onClick={publish}><Send size={15} aria-hidden="true"/>Lưu và Xuất bản</button>
   </div>;
 }
 

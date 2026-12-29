@@ -1,10 +1,11 @@
 import React,{useState} from 'react';
 import {summary} from './publishing.js';
+import { ExamSteps, TeacherHeading } from '../../components/TeacherDesign.jsx';
 
 const field='block w-full min-w-0 mt-1 rounded-xl border border-slate-300 px-3 py-2 bg-white text-slate-900';
 const button='rounded-xl bg-blue-50 text-blue-800 px-4 py-3 font-bold';
 function Group({title,children}){
-  return <section className="rounded-2xl bg-white border p-4 space-y-3">
+  return <section className="teacher-panel p-4 space-y-3">
     <h3 className="font-bold text-blue-900">{title}</h3>{children}
   </section>;
 }
@@ -45,8 +46,8 @@ export default function Publishing({exam,classes,students,change,save,back,close
     finally{setBusy(false)}
   }
   return <div className="w-full max-w-4xl mx-auto min-w-0 text-slate-800 space-y-4 break-words">
-    <p className="text-sm text-blue-700 font-bold">{done?'4 / 4 · Đã xuất bản':'3 / 4 · '+(exam.status==='published'?'Đang sửa bản đã xuất bản':'Bản nháp')}</p>
-    <h2 className="font-bold text-xl">{done?c.title:'THIẾT LẬP BÀI THI'}</h2>
+    <TeacherHeading>{done ? c.title : 'Thiết lập bài thi'}</TeacherHeading>
+    <ExamSteps current={done ? 4 : 3} />
     {exam.liveOnly&&!done&&<p>Đang thay đổi thiết lập cho bản đã xuất bản. Bản sửa trong kho vẫn được giữ riêng.</p>}
     <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
     {done?<Group title="Xuất bản thành công">

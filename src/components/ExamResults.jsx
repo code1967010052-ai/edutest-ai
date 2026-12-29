@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
-import {ArrowLeft, CheckSquare, Download, Edit3, FileText, Filter, LayoutGrid, List, Search, Share2, Trash2, Trophy, Users} from 'lucide-react';
+import {ArrowLeft, CheckSquare, Clock, Download, Edit3, FileText, Filter, LayoutGrid, List, Search, Share2, Trash2, Trophy, Users} from 'lucide-react';
+import { TeacherArt } from './TeacherDesign.jsx';
 
 const control = 'inline-flex items-center gap-2 border border-slate-200 rounded-lg bg-white py-2 px-3 text-xs font-semibold hover:bg-blue-50 disabled:opacity-50';
 const menu = 'w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-slate-100 text-slate-800 font-semibold text-sm rounded-xl';
@@ -81,23 +82,22 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
     try {await navigator.clipboard.writeText(url);setNotice('Đã sao chép link làm bài.')}
     catch {window.prompt('Sao chép link làm bài',url)}
   }
-  return <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-    <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 space-y-4 shadow-sm">
-      <div className="border-b border-slate-100 pb-4 space-y-2">
-        <div className="flex items-center gap-2 flex-wrap text-xs font-bold">
-          <span className="flex gap-1 items-center text-amber-600 mr-auto"><FileText size={15}/> CHI TIẾT ĐỀ KIỂM TRA</span>
-          <button className="flex gap-1 items-center text-red-600 p-1" onClick={onDelete}><Trash2 size={14}/> Xóa đề này</button>
-          <button className={control} title="Sao chép link làm bài" onClick={share}><Share2 size={14}/> Chia sẻ</button>
-        </div>
-        <h2 className="text-lg font-bold text-slate-900 break-words">{exam.title}</h2>
-        <div className="text-xs text-slate-600 space-y-1">
-          <p>• Môn học: <strong>{exam.subject}</strong></p>
-          <p>• Số lượng: <strong>{exam.questions?.length || 0} câu hỏi</strong></p>
-          <p>• Thời gian: <strong>{exam.duration} phút</strong> · Thang <strong>{exam.totalScore} điểm</strong></p>
+  return <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+    <aside className="teacher-panel xl:col-span-5 p-4 sm:p-5 space-y-4">
+      <div className="flex gap-3 items-start">
+        <span className="teacher-stat-icon violet"><FileText size={30} aria-hidden="true" /></span>
+        <div className="space-y-2 min-w-0">
+          <h2 className="teacher-panel-title break-words">{exam.title}</h2>
+          <div className="teacher-report-meta text-sm">
+            <span><List size={15} /> {exam.questions?.length || 0} câu hỏi</span>
+            <span><Clock size={15} /> {exam.duration} phút</span>
+            <span><Trophy size={15} /> {exam.totalScore} điểm</span>
+          </div>
         </div>
       </div>
-      <div className="space-y-1">
-        <h3 className="text-xs font-bold uppercase text-slate-500 px-2">Menu thao tác</h3>
+      <div className="teacher-exam-actions grid grid-cols-2 gap-2">
+        <button className="teacher-outline" title="Sao chép link làm bài" onClick={share}><Share2 size={16}/> Chia sẻ</button>
+        <button className="teacher-outline text-red-700" onClick={onDelete}><Trash2 size={16}/> Xóa đề này</button>
         {previewButton}{gradeButton}
         <button className={menu} onClick={()=>change(setPage,ranking?'results':'rank')}><Trophy size={16}/>{ranking?'Danh sách đã thi':'Bảng xếp hạng'}</button>
         {editButtons}{assignButton}
@@ -121,9 +121,9 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
         {notice&&<p role="status" className="text-sm text-blue-700 p-2">{notice}</p>}
       </div>
     </aside>
-    {page==='content'?children:<section className="lg:col-span-8 min-w-0 min-h-[60vh] p-4 sm:p-5 bg-white border border-slate-200 shadow-sm rounded-2xl space-y-4">
+    {page==='content'?children:<section className="teacher-panel xl:col-span-7 min-h-[57vh] p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-bold text-slate-900 flex gap-2 items-center">
+        <h2 className="teacher-panel-title w-full flex gap-2 items-center">
           {ranking&&<button aria-label="Trở lại danh sách" onClick={()=>change(setPage,'results')}><ArrowLeft size={18}/></button>}
           {ranking?'Bảng xếp hạng':'Danh sách đã thi'} ({visible.length}/{ranking?new Set(rows.filter(r=>r.sub.finalScore!=null).map(r=>r.sub.studentId)).size:rows.length})
         </h2>
@@ -145,7 +145,10 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
         {chosen.length>0&&<button className="font-bold text-blue-700" onClick={exportExcel}>Xuất Excel ({chosen.length})</button>}
         <span className="ml-auto text-slate-500">{new Set(visible.map(r=>r.sub.studentId)).size} học sinh · {visible.length} lượt{ranking?' tốt nhất':''}</span>
       </div>
-      {!visible.length&&<p className="text-center py-12 text-slate-500 text-sm">{rows.length?'Không có bài phù hợp.':'Chưa có học sinh nộp bài.'}</p>}
+      {!visible.length && <div className="teacher-inbox">
+        {!rows.length && <TeacherArt name="inbox" />}
+        <p>{rows.length ? 'Không có bài phù hợp.' : 'Chưa có học sinh nộp bài.'}</p>
+      </div>}
       <div className={compact?'space-y-2':'grid gap-3'} style={compact?undefined:{gridTemplateColumns:'repeat(auto-fill,minmax(min(100%, 270px),1fr))'}}>
         {visible.map(({sub,attempt,className},index)=>{
           const checked=selected.includes(sub.id);

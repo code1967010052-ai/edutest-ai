@@ -47,8 +47,9 @@ export function MaterialPanel({doc,change,jump,summary}){
   const link=x=><button type="button" key={x.part||x.id} className="mx-1 underline text-blue-800" onClick={()=>jump(x)}>Câu {x.ref} {x.label}</button>;
   return <details className="rounded-xl border bg-white p-3 text-sm">
     <summary className="cursor-pointer font-semibold text-indigo-900">
-      Ghép đáp án · {summary.cardCount} thẻ / {summary.questionCount} thành phần · {stats.answer} tự ghép · {missing.length} thiếu · {warnings.length} cần xem · {stats.audioScript} script · {stats.explanation} lời giải
+      Ghép đáp án{missing.length > 0 ? ` · ${missing.length} thiếu` : ''}
     </summary>
+    <p className="mt-2 text-xs text-slate-600">{summary.cardCount} thẻ · {summary.questionCount} thành phần · {stats.answer} tự ghép · {warnings.length} cần xem · {stats.audioScript} kịch bản · {stats.explanation} lời giải</p>
     {!!missing.length&&<div className="my-2">Thiếu đáp án {missing.map(link)}</div>}
     {warnings.map((w,i)=><div key={i} className="bg-amber-50 rounded p-2 my-1">
       {w.reason} · {w.task&&'Task '+w.task+' · '}{w.ref} {w.text}

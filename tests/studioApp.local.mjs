@@ -121,7 +121,7 @@ try{
   await click('Tạo đề không có hình ảnh');
   const area=tree.root.findAllByType('textarea').find(a=>a.props.rows===4);
   act(()=>area.props.onChange({target:{value:'Câu 1. 2 + 3 = ?\nA. 4\nB. 5\nC. 6\nD. 7'}}));
-  await click('Quét');
+  await click('Tách câu và mở Exam Studio');
   const firstType=tree.root.findAllByType('select').find(s=>s.findAllByProps({value:'single_choice'}).length);
   act(()=>firstType.props.onChange({target:{value:'single_choice'}}));
   for(const [i,label] of ['A','B','C'].entries()){
@@ -211,7 +211,7 @@ try{
   assert.equal(saved.workspaceId,'ws');
   assert.equal(saved.questions[0].studioAudio.length,3);
   assert.equal(saved.status,'draft');
-  assert(text(tree.root).includes('THIẾT LẬP BÀI THI'));
+  assert(text(tree.root).includes('Thiết lập bài thi'));
   const duration=()=>tree.root.findAllByType('input').find(x=>x.props.type==='number'&&x.props.min===1);
   act(()=>duration().props.onChange({target:{value:'42'}}));
   await click('Lưu bản nháp');

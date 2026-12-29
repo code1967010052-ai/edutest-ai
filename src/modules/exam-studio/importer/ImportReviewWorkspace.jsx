@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Check, AlertTriangle, Volume2, Image as ImageIcon, Plus, Trash2,
-  ChevronDown, ChevronRight, Sparkles, FileText, Copy, Menu, Scissors, MoreHorizontal
+  ChevronDown, ChevronLeft, ChevronRight, Sparkles, FileText, Copy, Menu, Minus, Scissors, MoreHorizontal
 } from 'lucide-react';
 import {
   PRIMARY_TASK_TYPES,
@@ -881,7 +881,7 @@ function DraggableTaskCard({
     <div
       {...props}
       id={'studio-task-' + task.id}
-      className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 ${dragClass}`}
+      className={`studio-draggable-card teacher-studio-task rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 ${dragClass}`}
     >
       {/* HÀNG 1: TÊN TASK GỌN | ĐỀ BÀI SONG NGỮ CHIẾM TOÀN BỘ CHIỀU RỘNG CÒN LẠI */}
       {!task.ungrouped && <div className="studio-drag-header flex items-start gap-2">
@@ -1120,6 +1120,7 @@ export default function ImportReviewWorkspace({
   useStudioDragScroll();
   const importDoc = useMemo(() => numbered(source), [source]);
   const [activePageNum, setActivePageNum] = useState(1);
+  const [sourceZoom, setSourceZoom] = useState(100);
   const hasVisualSource =
     Boolean(source.pages?.some((p) => p.previewUrl || p.docxBlocks?.length)) ||
     Object.keys(source.mediaMap || {}).length > 0;
@@ -1213,6 +1214,7 @@ export default function ImportReviewWorkspace({
 
   const pages = importDoc.pages || [];
   const activePage = pages.find((p) => p.pageNumber === activePageNum) || pages[0] || null;
+  const pageIndex = pages.indexOf(activePage);
   const canCrop = pages.some((p) => Boolean(p.previewUrl || p.docxBlocks?.length));
   const mediaList = useMemo(
     () => sortStudioMediaList(importDoc.mediaMap, importDoc),
@@ -1578,12 +1580,12 @@ export default function ImportReviewWorkspace({
     : null;
 
   const rootLayoutClass = embedded
-    ? 'primary-review w-full h-[100dvh] min-w-0 bg-slate-100 flex flex-col overflow-hidden'
-    : 'primary-review fixed inset-0 z-[100] bg-slate-100 flex flex-col overflow-hidden';
+    ? 'primary-review teacher-studio w-full flex-1 min-h-0 min-w-0 bg-slate-100 flex flex-col overflow-hidden'
+    : 'primary-review teacher-studio fixed inset-0 z-[100] bg-slate-100 flex flex-col overflow-hidden';
 
   return (
     <div className={rootLayoutClass}>
-      <nav className="flex flex-wrap items-center gap-2 p-2 bg-slate-900 text-white text-xs font-bold shrink-0">
+      <nav className="teacher-studio-tools flex flex-wrap items-center gap-2 px-3 py-1.5 bg-blue-50 border-b border-blue-100 text-slate-800 text-xs font-bold shrink-0">
         {embedded && onToggleMobileSidebar && (
           <button
             type="button"
@@ -1628,15 +1630,12 @@ export default function ImportReviewWorkspace({
 
       {savedNotice && !draft.dirty && <p role="status" className="bg-emerald-50 px-4 py-1 text-xs text-emerald-800">Đã lưu vào Kho đề → Đề đang thiết kế.</p>}
       {/* HEADER TỔNG QUAN & XÁC NHẬN */}
-      <header className="max-h-[20dvh] overflow-y-auto bg-white border-b border-slate-200 px-4 sm:px-5 py-2.5 shadow-sm shrink-0">
+      <header className="teacher-studio-header overflow-y-auto bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shadow-sm shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-bold uppercase tracking-wide">
                 Exam Studio
-              </span>
-              <span className="text-xs font-semibold text-slate-600">
-                {importDoc.sourceType?.toUpperCase()} • {importDoc.fileName}
               </span>
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                 {summary.cardCount} thẻ • {summary.questionCount} thành phần ({summary.totalPoints}đ)
@@ -1644,20 +1643,21 @@ export default function ImportReviewWorkspace({
               <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
                 {summary.mediaCount} ảnh
               </span>
-              <span
+              {!budget.safe && <span
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
                   budget.safe ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-800 border-amber-300'
                 }`}
                 title="Dung lượng ước tính khi xuất bản. Bản nháp lưu riêng cả trang đề gốc."
               >
                 Firestore: {formatBytes(budget.bytes)} / 850 KB
-              </span>
+              </span>}
             </div>
             <input
               type="text"
+              aria-label="Tên đề kiểm tra"
               value={importDoc.title || ''}
               onChange={(e) => onChangeDoc({ ...importDoc, title: e.target.value })}
-              className="mt-1 text-base font-extrabold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 outline-none w-full max-w-xl"
+              className="mt-1 text-lg sm:text-xl font-extrabold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 outline-none w-full max-w-xl"
               placeholder="Tên đề kiểm tra..."
             />
           </div>
@@ -1707,18 +1707,23 @@ export default function ImportReviewWorkspace({
       {/* HAI KHUNG LÀM VIỆC CÓ THANH PHÂN CÁCH DỌC KÉO ĐƯỢC (MẶC ĐỊNH 40% / 60%) */}
       <div
         ref={workspaceRef}
-        className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden"
+        className="teacher-studio-frame flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden"
       >
         {/* KHUNG TRÁI: ĐỀ GỐC THEO TỪNG TRANG (PDF & DOCX) + KHO ẢNH */}
         {!hidden && (
           <section
             aria-label="Khung đề gốc"
             style={isDesktop ? { flexBasis: `${splitPct}%`, width: `${splitPct}%` } : undefined}
-            className="flex flex-col min-w-0 min-h-0 h-1/2 lg:h-full lg:shrink-0 bg-slate-200/70 overflow-hidden"
+            className="teacher-studio-panel flex flex-col min-w-0 min-h-0 h-1/2 lg:h-full lg:shrink-0 overflow-hidden"
           >
             <div className="bg-white border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-slate-700 mr-1">Đề gốc:</span>
+              <div className="flex w-full min-w-0 items-center gap-2">
+                <FileText size={19} className="shrink-0 text-blue-700" />
+                <strong className="truncate text-sm">Đề gốc{importDoc.fileName ? ' · ' + importDoc.fileName : ''}</strong>
+              </div>
+              <div className="flex items-center gap-1 flex-wrap">
+                {pages.length > 0 && <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang trước"
+                  disabled={pageIndex <= 0} onClick={() => switchCropPage(pages[pageIndex - 1].pageNumber)}><ChevronLeft size={16} /></button>}
                 {pages.map((pg) => (
                   <button
                     key={pg.pageNumber}
@@ -1733,7 +1738,17 @@ export default function ImportReviewWorkspace({
                     Trang {pg.pageNumber}
                   </button>
                 ))}
+                {pages.length > 0 && <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang sau"
+                  disabled={pageIndex >= pages.length - 1} onClick={() => switchCropPage(pages[pageIndex + 1].pageNumber)}><ChevronRight size={16} /></button>}
               </div>
+              {activePage && <div className="flex items-center gap-1">
+                <button type="button" aria-label="Thu nhỏ đề gốc" className="teacher-outline teacher-icon-button" disabled={sourceZoom <= 75}
+                  onClick={() => setSourceZoom(value => value - 25)}><Minus size={15} /></button>
+                <button type="button" aria-label="Đặt thu phóng 100%" className="teacher-outline teacher-icon-button"
+                  onClick={() => setSourceZoom(100)}>{sourceZoom}%</button>
+                <button type="button" aria-label="Phóng to đề gốc" className="teacher-outline teacher-icon-button" disabled={sourceZoom >= 200}
+                  onClick={() => setSourceZoom(value => value + 25)}><Plus size={15} /></button>
+              </div>}
             </div>
 
             {cropTarget && (
@@ -1782,11 +1797,12 @@ export default function ImportReviewWorkspace({
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 space-y-4">
+            <div className="flex-1 overflow-auto bg-slate-100/70 p-3 space-y-3">
               {activePage?.previewUrl || activePage?.docxBlocks?.length ? (
                 <div
                   ref={pageContainerRef}
                   data-crop-surface="true"
+                  style={{ width: `${sourceZoom}%` }}
                   onMouseDown={handleCropMouseDown}
                   onMouseMove={handleCropMouseMove}
                   onMouseUp={handleCropMouseUp}
@@ -1837,7 +1853,7 @@ export default function ImportReviewWorkspace({
                       {cropWarning.text}
                     </p>
                   )}
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  <div className="teacher-source-gallery">
                     {mediaList.map((m, idx) => {
                       const cropped = isManualCropMedia(m);
                       return (
@@ -1904,7 +1920,7 @@ export default function ImportReviewWorkspace({
         )}
 
         {/* KHUNG PHẢI: BIÊN TẬP CẤU TRÚC & NỘI DUNG CÂU HỎI */}
-        <section aria-label="Khung biên tập đề" className="flex-1 min-w-0 min-h-0 flex flex-col bg-slate-50 overflow-hidden">
+        <section aria-label="Khung biên tập đề" className="teacher-studio-panel flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <Scores doc={importDoc} summary={summary} change={onChangeDoc} />
           </div>
@@ -1916,17 +1932,17 @@ export default function ImportReviewWorkspace({
                 AI đề xuất · Cần kiểm tra và xác nhận đáp án, lời giải trước khi lưu.
               </p>
             )}
-            <MaterialPanel doc={importDoc} summary={summary} change={onChangeDoc} jump={(x) => setMaterialJump({ ...x })} />
-            <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
-            <AudioPanel
-              compact
-              scope="Toàn đề"
-              node={importDoc.examAudio || {}}
-              patch={(v) => onChangeDoc({ ...importDoc, examAudio: { id: 'exam', ...importDoc.examAudio, ...v } })}
-              upload={upload}
-              onBusy={(n) => setUploads((x) => x + n)}
-            />
-            <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
+            <div className="teacher-studio-options">
+              <MaterialPanel doc={importDoc} summary={summary} change={onChangeDoc} jump={(x) => setMaterialJump({ ...x })} />
+              <details className="rounded-lg bg-white">
+                <summary>Mô tả và thư mục</summary>
+                <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
+              </details>
+              <AudioPanel compact scope="Toàn đề" node={importDoc.examAudio || {}}
+                patch={v => onChangeDoc({ ...importDoc, examAudio: { id: 'exam', ...importDoc.examAudio, ...v } })}
+                upload={upload} onBusy={n => setUploads(x => x + n)} />
+              <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
+            </div>
 
             {importDoc.sections.map(sec => <React.Fragment key={sec.id}>
               {sec.audioUrl && sec.tasks.length > 0 && (
