@@ -1510,6 +1510,7 @@ function normalizeAnswer(str) {
     .trim()
     .toLowerCase()
     .replace(/[.?!]+$/g, '')
+    .trimEnd()
     .replace(/\s+/g, ' ');
 }
 
