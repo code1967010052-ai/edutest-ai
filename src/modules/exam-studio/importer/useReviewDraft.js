@@ -34,7 +34,9 @@ export async function rememberStudioSource(scope, examId, doc) {
     ...page,
     previewUrl: await portable(page.previewUrl, false)
   })));
-  await storeDraft(JSON.stringify(['exam-source', scope, examId, doc.fileName]), {pages});
+  const wordImageIds = new Set(pages.flatMap(page => page.docxBlocks?.length ? page.mediaIds || [] : []));
+  const wordImages = Object.fromEntries(Object.entries(doc.mediaMap || {}).filter(([id]) => wordImageIds.has(id)));
+  await storeDraft(JSON.stringify(['exam-source', scope, examId, doc.fileName]), {pages, wordImages});
 }
 
 export async function recallStudioSource(scope, examId, doc) {
@@ -45,7 +47,7 @@ export async function recallStudioSource(scope, examId, doc) {
     ...page,
     previewUrl: await portable(page.previewUrl, true)
   })));
-  return {...doc, pages};
+  return {...doc, pages, mediaMap:{...cached.wordImages, ...doc.mediaMap}};
 }
 
 async function transferMedia(doc, reading) {
