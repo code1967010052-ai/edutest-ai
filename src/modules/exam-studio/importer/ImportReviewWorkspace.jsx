@@ -490,7 +490,7 @@ function DraggableQuestionCard({
 
   const missingAnswer =
     !['writing_paragraph', 'speaking'].includes(q.type) &&
-    !(q.statements?.length && q.statements.every((s) => s.answer)) &&
+    !(q.statements?.length && q.statements.every((s) => s.isExample || s.answer)) &&
     !String(q.answer ?? '').trim();
 
   return (
@@ -514,10 +514,19 @@ function DraggableQuestionCard({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-slate-400 select-none" title="Giữ và kéo khung câu hỏi đến vị trí mong muốn">⋮⋮</span>
           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">
-            Câu {q.questionRef || qIdx + 1}
+            {q.isExample ? 'Câu mẫu' : 'Câu ' + (q.questionRef || qIdx + 1)}
           </span>
-          <QuestionScore q={q} patch={patch} />
+          {!q.isExample && <QuestionScore q={q} patch={patch} />}
           <QuestionTypeSelect q={q} patch={patch}/>
+          {q.type === 'true_false' && <label className="inline-flex items-center gap-1 text-xs font-semibold">
+            <input type="checkbox" checked={Boolean(q.isExample)}
+              onChange={event => {
+                const isExample = event.target.checked;
+                patch({isExample,showBinaryExample:isExample,
+                  ...(!isExample && q.statements?.length && q.statements.every(s=>s.isExample)
+                    ? {statements:q.statements.map(s=>({...s,isExample:false}))} : {})});
+              }}/> Câu mẫu (0 điểm)
+          </label>}
           {missingAnswer && (
             <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
               Thiếu đáp án
@@ -748,7 +757,7 @@ function DraggableQuestionCard({
       {q.type === 'listen_tick_cross' && <fieldset className="flex flex-wrap items-center gap-2">
         <legend className="text-xs font-semibold text-slate-700">Đáp án đúng</legend>
         <label className="order-last flex w-full items-center gap-2 text-xs">
-          <input type="checkbox" checked={Boolean(q.isExample)} onChange={e=>patch({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)
+          <input type="checkbox" checked={Boolean(q.isExample)} onChange={e=>patch({isExample:e.target.checked,showBinaryExample:e.target.checked})}/>Câu mẫu (0 điểm)
         </label>
         {(q.binaryStyle==='words'?['True','False']:['✓','✗']).map((label,index)=><button key={label} type="button"
           aria-pressed={String(q.answer)===String(index)}
@@ -767,7 +776,7 @@ function DraggableQuestionCard({
         }}>Tách thành một ý cho mỗi ảnh</button>}
       </fieldset>}
 
-      <QuestionTypeExtras q={q} patch={patch} change={change} />
+      <QuestionTypeExtras q={q} patch={patch} change={change} mediaList={mediaList} />
 
       {isBuilder(q) && <BuilderEditor key={q.type} q={q} patch={patch} />}
 
@@ -818,7 +827,7 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
     <div className="w-full pb-2">
       <div className="flex w-full flex-wrap items-stretch gap-3">
         {items.map(q=>{
-          const label=q.isExample?'0 · Mẫu':String(++number);
+          const label=q.isExample?'Mẫu':String(++number);
           const selected=picked.includes(q.id);
           return <div key={q.id} className="flex min-w-0 flex-[1_1_13rem] items-start gap-2">
             <input type="checkbox" aria-label={'Chọn để xóa hình '+label} checked={selected}
@@ -847,7 +856,7 @@ function TickCrossEditor({items, importDoc, mediaList, patch, attachImage, add, 
                 })}
               </div>
               <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={Boolean(q.isExample)}
-                onChange={e=>patch(q.id)({isExample:e.target.checked})}/>Ảnh mẫu (0 điểm)</label>
+                onChange={e=>patch(q.id)({isExample:e.target.checked,showBinaryExample:e.target.checked})}/>Câu mẫu (0 điểm)</label>
               {!q.isExample && <label className="flex items-center gap-1 text-xs">Điểm
                 <input type="number" min="0" step="0.01" aria-label={'Điểm hình '+label} value={q.points ?? ''}
                   className="w-16 rounded border px-1" onChange={e=>patch(q.id)({points:e.target.value})}/>
@@ -1025,6 +1034,16 @@ function DraggableTaskCard({
               {task.example.mediaIds?.map(id => importDoc.mediaMap[id]?.dataUrl && (
                 <img key={id} src={importDoc.mediaMap[id].dataUrl} alt="Ảnh ví dụ" className="max-h-24 max-w-full object-contain" />
               ))}
+              {mediaList.length > 0 && <select aria-label="Chọn ảnh từ tài liệu gốc cho ví dụ"
+                className="max-w-full rounded border border-slate-200 px-2 py-1"
+                value={task.example.mediaIds?.[0] || ''}
+                onChange={event => {
+                  const id = event.target.value;
+                  updateTask(sec.id, task.id, current => ({...current, example: {...current.example, mediaIds:id ? [id] : []}}));
+                }}>
+                <option value="">Ảnh từ tài liệu gốc…</option>
+                {mediaList.map((image, index) => <option key={image.id} value={image.id}>{formatStudioMediaOptionLabel(image, index)}</option>)}
+              </select>}
               <label className="cursor-pointer rounded border px-2 py-1 text-blue-700">
                 {task.example.mediaIds?.length ? 'Thay ảnh' : 'Thêm ảnh'}
                 <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={e => {
@@ -1172,7 +1191,7 @@ export default function ImportReviewWorkspace({
       for (const [taskIndex, task] of section.tasks.entries()) {
         const label = `${section.title || 'Phần ' + (sectionIndex + 1)} / ${task.title || 'Nhóm ' + (taskIndex + 1)}`;
         for (const [index, question] of task.questions.entries()) {
-          if (!references(question)) continue;
+          if (!references(question) && !question.statements?.some(statement => statement.imageUrl === image.dataUrl)) continue;
           const options = (question.options || []).filter(references).map(option => option.label).filter(Boolean);
           locations.push(`${label}, câu ${question.questionRef || index + 1}${options.length ? ', đáp án ' + options.join(', ') : ''}`);
         }

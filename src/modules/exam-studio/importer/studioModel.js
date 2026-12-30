@@ -76,6 +76,7 @@ export async function projectStudio(source) {
   const base=await convertImportDocToPrimaryQuestions(doc,{keepExample:false});
   const byId=new Map(base.questions.map(q=>[q.id,q]));
   const questions=[];
+  let pendingExamples=[];
   for (const sec of doc.sections) for (const task of sec.tasks) for (const [runIndex, run] of taskRuns(sec, task).entries()) {
     const { context, questions: rows } = run;
     const sectionAudio = context ? audio(context.sectionAudio, 'Section') : audio(sec, 'Section');
@@ -88,16 +89,34 @@ export async function projectStudio(source) {
     const exampleImage = doc.keepExample !== false && doc.mediaMap[example?.mediaIds?.[0]]?.dataUrl;
     const firstQuestion = rows.find(q => !q.isExample);
     const firstTick = rows.find(q => q.type === 'listen_tick_cross' && !q.isExample);
+    const binaryExamples = rows.filter(q => q.isExample && (doc.keepExample !== false || q.showBinaryExample) &&
+      ['true_false','listen_tick_cross'].includes(q.type)).map(q => {
+      const item=byId.get(q.id);
+      const tick=q.type==='listen_tick_cross';
+      return {id:q.id, prompt:q.prompt || '', imageUrl:doc.mediaMap[q.mediaIds?.[0]]?.dataUrl || '',
+        binaryStyle:q.binaryStyle || (tick ? 'tick' : 'words'),
+        statements:tick ? [{id:q.id, answer:({'0':'T','1':'F'})[String(q.answer)] || ''}]
+          : q.statements?.length ? q.statements : item.statements};
+    });
     const tickExample = rows.find(q => q.type === 'listen_tick_cross' && q.isExample);
+    if (!firstQuestion) pendingExamples.push(...binaryExamples);
     const groupId = task.ungrouped && !stem.length && !exampleImage && !taskAudio && !originalAudio && !sectionAudio && !firstTick
       ? '' : context || runIndex ? task.id + '-part-' + runIndex : task.id;
     for (const q of rows) {
-      if(q.isExample) { if (q.prompt && doc.keepExample !== false) stem.push(q.prompt); continue; }
+      if(q.isExample) {
+        if (q.prompt && doc.keepExample !== false && !['true_false','listen_tick_cross'].includes(q.type)) stem.push(q.prompt);
+        continue;
+      }
       const item=byId.get(q.id);
       const complexTF=q.type==='true_false' && q.statements?.length;
+      const sampleStatements = complexTF ? q.statements.filter(statement=>statement.isExample) : [];
+      const examples = q===firstQuestion ? [...pendingExamples.splice(0), ...binaryExamples] : [];
+      if (sampleStatements.length) examples.push({id:q.id+'-sample', prompt:q.prompt || '',
+        imageUrl:doc.mediaMap[q.mediaIds?.[0]]?.dataUrl || '', binaryStyle:q.binaryStyle || 'words', statements:sampleStatements});
       questions.push({
         ...item,...(q.multiple && q.type!=='listen_tick_cross'?{multiple:true}:{}), sectionId:sec.id, groupId,
         groupTitle: groupId ? [sec.title,task.title].filter(Boolean).join(' · ') : '',
+        ...(examples.length ? {studioBinaryExamples:examples} : {}),
         ...(q===firstTick && tickExample && doc.keepExample!==false && ['0','1'].includes(String(tickExample.answer)) ? {
           groupExample: String(tickExample.answer)==='0' ? '✓' : '✗',
           groupExampleImage: doc.mediaMap[tickExample.mediaIds?.[0]]?.dataUrl || '',
@@ -107,7 +126,7 @@ export async function projectStudio(source) {
           : q === firstQuestion && exampleImage ? {studioExampleImage: exampleImage} : {}),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
-        prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements : item.statements,
+        prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements.filter(statement=>!statement.isExample) : item.statements,
         correctionText:cleanVariants(q.correctionText), explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
         prefixText:q.prefixText || '', passage:q.passage || '', answer:item.type==='short' && q.type!=='error_correction' ? cleanVariants(q.answer) : q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
@@ -118,8 +137,20 @@ export async function projectStudio(source) {
     }
   }
   if (!questions.length) throw Error('Hãy thêm ít nhất một câu hỏi.');
+  if (pendingExamples.length) {
+    const last=questions.at(-1);
+    last.studioTrailingExamples=pendingExamples;
+  }
   return {targetScore:doc.targetScore,title:doc.title,grade:doc.grade,subject:doc.subject,duration:Number(doc.duration),folderId:doc.folderId,
     description:doc.description || '',totalScore:Number(questions.reduce((n,q)=>n+q.points,0).toFixed(2)),questions};
+}
+
+function questionImages(q) {
+  return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),
+    ...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),
+    q.groupExampleImage,q.studioExampleImage,q.matching?.example?.imageUrl,
+    ...[...(q.studioBinaryExamples||[]), ...(q.studioTrailingExamples||[])].flatMap(example =>
+      [example.imageUrl,...example.statements.map(statement=>statement.imageUrl)])];
 }
 
 // Store editor structure without duplicating the image data already used by the exam.
@@ -129,7 +160,7 @@ export function packStudio(doc, exam) {
   const {pages,answerKeyRaw,audioScriptRaw,...structure}=numbered(doc);
   const locations=new Map();
   exam.questions.forEach((q,i)=>{
-    [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage,q.studioExampleImage,q.matching?.example?.imageUrl]
+    questionImages(q)
       .forEach((url,j)=>{if(url) locations.set(url,[i,j]);});
   });
   const studioV2=JSON.stringify(structure,(_,v)=>typeof v==='string' && locations.has(v) ? {studioImage:locations.get(v)} : v);
@@ -184,7 +215,7 @@ export function unpackStudio(exam) {
   const doc=JSON.parse(exam.studioV2,(_,v)=>{
     if (!Array.isArray(v?.studioImage)) return v;
     const [i,j]=v.studioImage, q=exam.questions[i];
-    return [q.imageUrl,...q.optionImages,...q.extraImages,q.explanationImageUrl,...q.statements.map(s=>s.imageUrl),...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),q.groupExampleImage,q.studioExampleImage,q.matching?.example?.imageUrl][j];
+    return questionImages(q)[j];
   });
   return {...doc,pages:[],title:exam.title,subject:exam.subject,grade:exam.grade,duration:exam.duration,folderId:exam.folderId,description:exam.description};
 }

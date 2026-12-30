@@ -138,7 +138,7 @@ function eduEssayMaxScore(questions = []) {
   return Number((questions || []).filter(q => q.type === 'essay')
     .reduce((sum, q) => sum + Number(q.points || 0), 0).toFixed(2));
 }
-import {TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
+import {BinaryExamples, TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {useTeacherGreeting} from './modules/exam-studio/importer/useTeacherGreeting.js';
 import {Practice} from './modules/exam-studio/importer/Practice.jsx';
 import {BuilderBoard} from './modules/exam-studio/importer/Builder.jsx';
@@ -1861,7 +1861,8 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
               </span>
             </div>
             {q.groupStem && <EduMathText content={q.groupStem} className="text-xs text-slate-700 whitespace-pre-wrap" />}
-            {q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
+            <BinaryExamples items={q.studioBinaryExamples} Text={EduMathText}/>
+            {!q.studioBinaryExamples?.length && q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
             {q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
             {q.type==='matching'?<>
@@ -6499,10 +6500,11 @@ useEffect(() => {
                           {isTeacherPreview && pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, tổng các ý: {Number(total.toFixed(2))} điểm.</div>}
                           {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
                           {q.studioExampleImage && <img src={q.studioExampleImage} alt="Ảnh ví dụ" className="max-h-32 max-w-full object-contain" />}
-                          {!pictureItems.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
+                          {!pictureItems.length && !q.studioBinaryExamples?.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
                         </div>
                       );
                     })()}
+                    <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioBinaryExamples || []) : q.studioBinaryExamples} Text={EduMathText}/>
                     {q.passage && (
                       <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 md:p-5 space-y-2 shadow-sm">
                         <div className="text-xs font-bold uppercase tracking-wider text-blue-700">Đoạn văn / Ngữ liệu đọc hiểu</div>
@@ -6757,6 +6759,7 @@ useEffect(() => {
                       )}
                       </>}
                     </div>
+                    <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioTrailingExamples || []) : q.studioTrailingExamples} Text={EduMathText}/>
                   </section>
                 );
               })}

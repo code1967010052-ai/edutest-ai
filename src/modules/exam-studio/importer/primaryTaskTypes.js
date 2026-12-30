@@ -212,7 +212,7 @@ export function summarizeImportDocument(doc) {
         questionCount += 1;
         totalPoints += Number(q.points) || 0;
         if (!['writing_paragraph','speaking'].includes(q.type) && (q.type==='true_false' && q.statements?.length
-            ? q.statements.some(st=>!st.answer) : !String(q.answer ?? '').trim())) {
+            ? q.statements.some(st=>!st.isExample && !st.answer) : !String(q.answer ?? '').trim())) {
           missingAnswerQuestions += 1;
         }
         if (q.needsReview || q.type === 'needs_review') {

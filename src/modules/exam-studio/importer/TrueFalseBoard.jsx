@@ -44,3 +44,11 @@ export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
     </div>
   </div>;
 }
+
+export function BinaryExamples({items, Text}) {
+  return items?.map(example => <div key={example.id} className="rounded-xl border border-blue-200 bg-white p-3 space-y-2">
+    <p className="text-sm font-bold text-blue-800">Câu mẫu · 0 điểm</p>
+    <TrueFalseBoard q={example} Text={Text} locked
+      value={Object.fromEntries(example.statements.map(statement=>[statement.id,statement.answer]))} />
+  </div>);
+}

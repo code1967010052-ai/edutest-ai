@@ -52,6 +52,30 @@ const items=[
   {id:'d',type:'essay',prompt:'Chứng minh',points:4},
 ];
 
+test('binary samples retain their selected answers and images without entering grading', async () => {
+  const doc = fromQuestions([
+    {...items[1], id:'sample', imageUrl:'data:image/png;base64,QQ=='},
+    {...items[1], id:'graded'},
+    {id:'tick', type:'mcq', listeningPictureKind:'tick', options:['✓','✗'], answer:'1', prompt:'A pencil', points:2},
+  ], meta);
+  const [sample, graded, tick] = doc.sections[0].tasks[0].questions;
+  sample.isExample = true;
+  sample.showBinaryExample = true;
+  graded.statements = graded.statements.map((statement, index) => ({...statement, isExample:index === 0}));
+  tick.isExample = true;
+  tick.showBinaryExample = true;
+  doc.keepExample = false;
+  const exam = await projectStudio(doc);
+  assert.equal(exam.totalScore, 3);
+  assert.deepEqual(exam.questions.map(q=>q.id), ['graded']);
+  assert.deepEqual(exam.questions[0].statements.map(st=>st.id), ['st2']);
+  const [trueFalse, tickCross, sampleStatement] = exam.questions[0].studioBinaryExamples;
+  assert.equal(trueFalse.imageUrl, 'data:image/png;base64,QQ==');
+  assert.equal(tickCross.statements[0].answer, 'F');
+  assert.equal(sampleStatement.statements[0].answer, 'T');
+  assert.deepEqual(await projectStudio(unpackStudio(packStudio(doc, exam))), exam);
+});
+
 test('plain exam keeps question types, formatting, points and keys on round trip',async()=>{
   const doc=fromQuestions(items,meta);
   assert.equal(Object.keys(doc.mediaMap).length,0);

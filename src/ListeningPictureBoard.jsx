@@ -4,7 +4,8 @@ import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
 
 export default function ListeningPictureBoard({items, answers, setAnswers}) {
   const first = items[0];
-  const example = items.find(item => item.groupExample);
+  const example = items.some(item => item.studioBinaryExamples?.length)
+    ? null : items.find(item => item.groupExample);
   if (first.listeningPictureKind === 'number') {
     const left = items.map((item, imageIndex) => ({id:item.id, text:item.questionRef, imageUrl:item.imageUrl}));
     const right = first.options.map((text,index) => ({text,id:String(index)}));

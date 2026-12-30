@@ -39,7 +39,7 @@ export function ExitDialog({stay,save,discard,busy,error}) {
   </div>;
 }
 
-function DraggableStatementRow({ q, st, index, patch, change }) {
+function DraggableStatementRow({ q, st, index, patch, change, mediaList }) {
   const { props, dragClass } = useCardDrag({
     kind: 'statements',
     parent: q.id,
@@ -47,6 +47,7 @@ function DraggableStatementRow({ q, st, index, patch, change }) {
     change,
   });
   const edit = (data) => patch({ statements: q.statements.map((s) => (s.id === st.id ? { ...s, ...data } : s)) });
+  const remaining = q.statements.filter(s => s.id !== st.id);
 
   return (
     <div {...props} className={`studio-draggable-card rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 ${dragClass}`}>
@@ -61,7 +62,8 @@ function DraggableStatementRow({ q, st, index, patch, change }) {
         />
         <button
           type="button"
-          onClick={() => patch({ statements: q.statements.filter((s) => s.id !== st.id) })}
+          onClick={() => patch({statements:remaining, ...(remaining.length && remaining.every(s=>s.isExample)
+            ? {isExample:true,showBinaryExample:true} : {})})}
           className="text-xs font-semibold text-red-600 hover:underline shrink-0"
         >
           Xóa ý
@@ -70,6 +72,21 @@ function DraggableStatementRow({ q, st, index, patch, change }) {
       {st.imageUrl && (
         <img className="max-h-28 w-auto object-contain rounded-lg border bg-white p-1" src={st.imageUrl} alt={`Nhận định ${index + 1}`} />
       )}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        {!q.isExample && q.statements.length > 1 && <label className="inline-flex items-center gap-1 font-semibold">
+          <input type="checkbox" checked={Boolean(st.isExample)}
+            disabled={!st.isExample && !remaining.some(s=>!s.isExample)}
+            onChange={event => edit({isExample:event.target.checked})}/> Ý mẫu (0 điểm)
+        </label>}
+        {mediaList.length > 0 && <select aria-label={'Chọn ảnh từ tài liệu gốc cho nhận định ' + (index + 1)}
+          value={mediaList.find(image => image.dataUrl === st.imageUrl)?.id || ''}
+          onChange={event => edit({imageUrl:mediaList.find(image => image.id === event.target.value)?.dataUrl || ''})}
+          className="max-w-full rounded border border-slate-200 bg-white px-2 py-1">
+          <option value="">Ảnh từ tài liệu gốc…</option>
+          {mediaList.map((image, position) => <option key={image.id} value={image.id}>{position+1}. {image.name}</option>)}
+        </select>}
+        {st.imageUrl && <button type="button" className="font-semibold text-red-700" onClick={() => edit({imageUrl:''})}>Gỡ ảnh</button>}
+      </div>
       <div className="studio-tf-choices" role="group" aria-label={`Đáp án nhận định ${index + 1}`}>
         {['T', 'F'].map((val) => {
           const active = String(st.answer || '').toUpperCase() === val;
@@ -84,7 +101,7 @@ function DraggableStatementRow({ q, st, index, patch, change }) {
               className="studio-tf-btn"
             >
               {active && <Check className="w-4 h-4" aria-hidden="true" />}
-              <span>{val === 'T' ? 'True' : 'False'}</span>
+              <span>{q.binaryStyle === 'tick' ? (val === 'T' ? '✓' : '✗') : (val === 'T' ? 'True' : 'False')}</span>
             </button>
           );
         })}
@@ -94,13 +111,13 @@ function DraggableStatementRow({ q, st, index, patch, change }) {
 }
 
 // Khối câu hỏi True/False nhiều nhận định & sửa lỗi sai (không còn thanh công cụ Đậm/Nghiêng/Gạch chân hay khung ảnh trùng lặp)
-export function QuestionTypeExtras({ q, patch, change }) {
+export function QuestionTypeExtras({ q, patch, change, mediaList = [] }) {
   return (
     <div className="space-y-2">
       {q.type === 'true_false' && (q.statements || []).length > 0 && (
         <div className="space-y-2">
           {q.statements.map((st, index) => (
-            <DraggableStatementRow key={st.id} q={q} st={st} index={index} patch={patch} change={change} />
+            <DraggableStatementRow key={st.id} q={q} st={st} index={index} patch={patch} change={change} mediaList={mediaList} />
           ))}
         </div>
       )}
