@@ -1,5 +1,6 @@
 import { convertImportDocToPrimaryQuestions } from './adapterToAppQuestions.js';
 import { compressDataUrlImage, estimateUtf8Bytes, FIRESTORE_SAFE_DOC_BYTES } from './mediaBudget.js';
+import { bindReadingSlots, isReadingBlank, readingMode } from './reading.js';
 
 const uid = () => crypto.randomUUID();
 const kinds = { mcq:'single_choice', short:'short_answer', essay:'writing_paragraph', true_false:'true_false', error_correction:'error_correction' };
@@ -37,7 +38,7 @@ import {prepareBuilder,isBuilder,validBuilder} from './builder.js';
 import {groupTask,total,validMatch} from './matching.js';
 export function numbered(doc) {
   let n=0;
-  return {...doc,sections:doc.sections.map(s=>({...s,tasks:s.tasks.map(groupTask).map(t=>({...t,questions:t.questions.map(prepareBuilder).map(q=>({
+  return {...doc,sections:doc.sections.map(s=>({...s,tasks:s.tasks.map(groupTask).map(bindReadingSlots).map(t=>({...t,questions:t.questions.map(prepareBuilder).map(q=>({
     ...(q.type==="matching"?{...q,points:total(q.pairs)}:q),
     taskId:t.id,questionRef:q.isExample ? 'Ví dụ' : String(++n),
   }))}))}))};
@@ -82,7 +83,10 @@ export async function projectStudio(source) {
     const sectionAudio = context ? audio(context.sectionAudio, 'Section') : audio(sec, 'Section');
     const taskAudio = audio(task, 'Task', doc.maxPlays);
     const originalAudio = audio(context, 'Task', doc.maxPlays);
-    const stem = contentOrder(task).map(key => task[key]).filter(Boolean);
+    const mode=readingMode(task);
+    const passageImage=doc.mediaMap[task.readingMediaId]?.dataUrl || '';
+    const reading=mode && (task.passage?.trim() || passageImage);
+    const stem = contentOrder(task).filter(key=>!reading || key!=='passage').map(key => task[key]).filter(Boolean);
     if (context) stem.push(...contentOrder(context).map(key => context[key]).filter(Boolean));
     const example = task.example || context?.example;
     const showExample = example && (doc.keepExample !== false || example.manual);
@@ -102,7 +106,7 @@ export async function projectStudio(source) {
     });
     const tickExample = rows.find(q => q.type === 'listen_tick_cross' && q.isExample);
     if (!firstQuestion) pendingExamples.push(...binaryExamples);
-    const groupId = task.ungrouped && !stem.length && !exampleImage && !taskAudio && !originalAudio && !sectionAudio && !firstTick
+    const groupId = task.ungrouped && !reading && !stem.length && !exampleImage && !taskAudio && !originalAudio && !sectionAudio && !firstTick
       ? '' : context || runIndex ? task.id + '-part-' + runIndex : task.id;
     for (const q of rows) {
       if(q.isExample) {
@@ -118,6 +122,13 @@ export async function projectStudio(source) {
       questions.push({
         ...item,...(q.multiple && q.type!=='listen_tick_cross'?{multiple:true}:{}), sectionId:sec.id, groupId,
         groupTitle: groupId ? [sec.title,task.title].filter(Boolean).join(' · ') : '',
+        ...(reading ? {
+          studioReadingId:groupId,
+          ...(mode==='blanks' && isReadingBlank(q) ? {readingSlot:q.readingSlot} : {}),
+          ...(q===firstQuestion ? {studioReading:{mode,text:task.passage || '',imageUrl:passageImage,
+            words:mode==='blanks' && task.readingInput==='bank'
+              ? [...new Set(String(task.readingWords || '').split(/[\n|]/).map(word=>word.trim()).filter(Boolean))] : []}} : {}),
+        } : {}),
         ...(examples.length ? {studioBinaryExamples:examples} : {}),
         ...(q===firstTick && tickExample && doc.keepExample!==false && ['0','1'].includes(String(tickExample.answer)) ? {
           groupExample: String(tickExample.answer)==='0' ? '✓' : '✗',
@@ -128,7 +139,8 @@ export async function projectStudio(source) {
           : q === firstQuestion && exampleImage ? {studioExampleImage: exampleImage} : {}),
         groupStem:stem.join('\n\n'), points:Number(q.points ?? 0.25),
         type:q.type==='error_correction' ? q.type : item.type,
-        prompt:complexTF ? q.prompt || '' : item.prompt, statements:complexTF ? q.statements.filter(statement=>!statement.isExample) : item.statements,
+        prompt:complexTF ? q.prompt || '' : item.prompt || (reading && mode==='blanks' && q.readingSlot ? '('+q.readingSlot+')' : ''),
+        statements:complexTF ? q.statements.filter(statement=>!statement.isExample) : item.statements,
         correctionText:cleanVariants(q.correctionText), explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
         prefixText:q.prefixText || '', passage:q.passage || '', answer:item.type==='short' && q.type!=='error_correction' ? cleanVariants(q.answer) : q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
@@ -152,7 +164,7 @@ function questionImages(q) {
     ...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),
     q.groupExampleImage,q.studioExampleImage,q.matching?.example?.imageUrl,
     ...[...(q.studioBinaryExamples||[]), ...(q.studioTrailingExamples||[])].flatMap(example =>
-      [example.imageUrl,...example.statements.map(statement=>statement.imageUrl)])];
+      [example.imageUrl,...example.statements.map(statement=>statement.imageUrl)]),q.studioReading?.imageUrl];
 }
 
 // Store editor structure without duplicating the image data already used by the exam.

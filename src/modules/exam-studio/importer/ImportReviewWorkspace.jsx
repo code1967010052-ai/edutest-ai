@@ -43,8 +43,10 @@ import DocxPageSheet from './DocxPageSheet.jsx';
 
 import { selectChoice, indices, canonical } from './choices.js';
 import { MaterialPanel, MaterialFields } from './MaterialPanel.jsx';
-import { QuestionScore, Scores } from './Scores.jsx';
+import { QuestionScore, Scores, ScoreInput } from './Scores.jsx';
 import { IssueBar } from './IssueBar.jsx';
+import { expandReadingBlanks, isReadingBlank, readingMode, readingParts, removeReadingBlank } from './reading.js';
+import { splitScore } from './scores.js';
 
 function SharedPassage({ task, patch }) {
   const [editing, setEditing] = useState(false);
@@ -164,7 +166,7 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
 }
 
 // Khu vực hình ảnh hợp nhất duy nhất trên mỗi câu hỏi (loại bỏ trùng lặp)
-function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, onSelectDocMedia, onRemove, onCrop }) {
+function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, large = false, onUpload, onSelectDocMedia, onRemove, onCrop }) {
   const fileRef = useRef(null);
   const zoomRef = useRef(null);
   const [zoomSrc, setZoomSrc] = useState('');
@@ -173,7 +175,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
   const hasDocMedia = mediaList.length > 0;
 
   return (
-    <div className="space-y-1.5">
+    <div className="studio-question-media space-y-1.5">
       {attachedIds.length > 0 && (
         <div className="flex flex-wrap items-start gap-2">
           {attachedIds.map((id, idx) => {
@@ -190,7 +192,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, onUpload, 
                   <img
                     src={src}
                     alt={`Hình minh họa ${idx + 1}`}
-                    className={`${compact ? 'max-h-28 max-w-full' : 'max-h-36 max-w-[220px]'} w-auto object-contain rounded bg-white`}
+                    className={`${large ? 'max-h-80 max-w-full' : compact ? 'max-h-28 max-w-full' : 'max-h-36 max-w-[220px]'} w-auto object-contain rounded bg-white`}
                   />
                 </button>
                 <button
@@ -467,7 +469,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
 function DraggableQuestionCard({
   q, qIdx, sec, task, importDoc, mediaList, canCrop,
   change, patch, attachImage, upload, onBusy, onDelete, onDuplicate,
-  onStartCrop, audioOpen, onToggleAudio,
+  onStartCrop, audioOpen, onToggleAudio, reading,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
@@ -564,7 +566,8 @@ function DraggableQuestionCard({
       <AudioPanel node={q} scope="Câu hỏi" patch={patch} upload={upload} onBusy={onBusy} expanded={audioOpen} />
 
       {/* 3. NỘI DUNG CÂU HỎI (HỖ TRỢ CTRL+B / CTRL+I / CTRL+U, KHÔNG CÓ THANH CÔNG CỤ RƯỜM RÀ) */}
-      <div className="space-y-1">
+      <div className={reading ? 'studio-reading-question' : 'space-y-2.5'}>
+      <div className="min-w-0 space-y-1">
         <textarea
           data-prompt
           rows={2}
@@ -576,7 +579,7 @@ function DraggableQuestionCard({
               ? 'Hướng dẫn sắp xếp (Ctrl+B / Ctrl+I / Ctrl+U để định dạng chữ)...'
               : 'Nhập nội dung câu hỏi (Ctrl+B đậm, Ctrl+I nghiêng, Ctrl+U gạch chân)...'
           }
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-400/50"
+          className="w-full resize-y px-3 py-2 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-400/50"
         />
         {hasInlineFormatting(q.prompt) && (
           <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap">
@@ -586,25 +589,12 @@ function DraggableQuestionCard({
         )}
       </div>
 
-      {q.needsReview && q.type !== 'needs_review' && (
-        <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-900 p-2 text-xs">
-          {q.reviewReason || 'Cần kiểm tra nội dung nhập.'}
-          <button
-            type="button"
-            className="font-semibold underline ml-2"
-            onClick={() => patch({ needsReview: false, reviewReason: '' })}
-          >
-            Đã kiểm tra
-          </button>
-        </div>
-      )}
-
       {/* 4. HÌNH ẢNH MINH HỌA (MỘT KHU VỰC HỢP NHẤT DUY NHẤT) */}
       <QuestionMediaArea
         q={q}
         mediaMap={importDoc.mediaMap || {}}
         mediaList={mediaList}
-        compact={q.type === 'true_false'}
+        compact={reading || q.type === 'true_false'}
         onUpload={(file) => attachImage(q.id, file)}
         onSelectDocMedia={(mid) =>
           patch({
@@ -624,6 +614,14 @@ function DraggableQuestionCard({
             : null
         }
       />
+      </div>
+      {q.needsReview && q.type !== 'needs_review' && (
+        <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-900 p-2 text-xs">
+          {q.reviewReason || 'Cần kiểm tra nội dung nhập.'}
+          <button type="button" className="font-semibold underline ml-2"
+            onClick={() => patch({ needsReview: false, reviewReason: '' })}>Đã kiểm tra</button>
+        </div>
+      )}
 
       {/* 5. PHƯƠNG ÁN TRẢ LỜI & LỰA CHỌN ĐÁP ÁN ĐÚNG */}
       {(q.type === 'single_choice' || q.type === 'image_choice') && (
@@ -866,6 +864,7 @@ function DraggableTaskCard({
   sec, task, isCollapsed, onToggleCollapse, importDoc, mediaList, canCrop,
   change, patch, upload, onBusy, addQuestionToTask, deleteQuestion, duplicateQuestion,
   updateTask, attachImage, onStartCrop, openTaskPicker, openAudioIds, toggleAudioId,
+  selectedReadingId, selectReading,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'tasks',
@@ -876,7 +875,46 @@ function DraggableTaskCard({
   const tickItems = task.questions.filter(q=>q.type==='listen_tick_cross' && (q.mediaIds?.length || 0)<=1);
   const taskAudioOpen = Boolean(openAudioIds[task.id]);
   const empty = task.questions.length === 0;
-  const hasTaskTools = !task.ungrouped || task.audioUrl || task.passage || task.instruction || task.example;
+  const mode = readingMode(task);
+  const selectedQuestion = task.questions.find(q=>q.id===selectedReadingId) || task.questions[0];
+  const readingText = useRef(null);
+  const [previewReading, setPreviewReading] = useState(false);
+  const [readingTotal, setReadingTotal] = useState(null);
+  const [readingError, setReadingError] = useState('');
+  const updateReading = data => patch(task.id)(data);
+  const missingSlots = readingParts(task.passage).some(part=>part.slot &&
+    !task.questions.some(q=>q.readingSlot===part.slot));
+  const insertBlank = () => {
+    setPreviewReading(false);
+    const slot = Math.max(0,...readingParts(task.passage).map(part=>part.slot || 0),
+      ...task.questions.map(q=>q.readingSlot || 0)) + 1;
+    const input = readingText.current;
+    const text = task.passage || '';
+    const start = input?.selectionStart ?? text.length;
+    const end = input?.selectionEnd ?? start;
+    const id = crypto.randomUUID();
+    updateTask(sec.id,task.id,current=>({...current,
+      passage: text.slice(0,start)+'('+slot+') ___'+text.slice(end),
+      questions:[...current.questions,{id,type:'fill_in_blanks',readingSlot:slot,prompt:'',
+        answer:'',points:.25,options:[],mediaIds:[],pageNumber:current.pageNumber}],
+    }));
+    selectReading(id);
+  };
+  const divideReadingPoints = () => {
+    try {
+      const blanks=task.questions.filter(isReadingBlank);
+      const total=readingTotal ?? blanks.reduce((sum,q)=>sum+Math.round(Number(q.points)*100),0)/100;
+      const weights=splitScore(total,blanks.length);
+      const pointsById=new Map(blanks.map((q,index)=>[q.id,weights[index]]));
+      updateTask(sec.id,task.id,current=>({...current,questions:current.questions.map(q=>
+        pointsById.has(q.id) ? {...q,points:pointsById.get(q.id)} : q)}));
+      setReadingError('');
+      setReadingTotal(null);
+    } catch (error) {
+      setReadingError(error.message);
+    }
+  };
+  const hasTaskTools = mode || !task.ungrouped || task.audioUrl || task.passage || task.instruction || task.example;
   const canAddExample = !task.example && (empty || task.questions.some(q => !['true_false','listen_tick_cross'].includes(q.type)));
   const editExample = update => updateTask(sec.id, task.id, current => ({...current, example:update(current.example)}));
   const addExample = event => {
@@ -985,6 +1023,8 @@ function DraggableTaskCard({
                   className="border-t border-slate-100 pt-1 text-xs font-semibold text-blue-700 hover:underline">
                   + Thêm câu mẫu
                 </button>}
+                {!mode && <button type="button" onClick={()=>updateReading({readingMode:'questions'})}
+                  className="block text-xs font-semibold text-blue-700 hover:underline">Thiết lập bài đọc</button>}
               </div>
             </details>
           </div>
@@ -999,7 +1039,7 @@ function DraggableTaskCard({
             expanded={taskAudioOpen}
           />
 
-          <SharedPassage task={task} patch={patch(task.id)} />
+          {!mode && <SharedPassage task={task} patch={patch(task.id)} />}
           </>}
           {!hasTaskTools && canAddExample && <button type="button" onClick={addExample}
             className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs font-semibold text-blue-700">
@@ -1033,7 +1073,73 @@ function DraggableTaskCard({
           )}
 
           {/* DANH SÁCH CÂU HỎI + NÚT "+ THÊM CÂU HỎI" GIỮA CÁC CÂU VÀ ĐẦU/CUỐI TASK */}
-          <div className="space-y-1">
+          <div className={mode ? 'studio-reading-layout' : 'space-y-1'}>
+            {mode && <section className="min-w-0 space-y-3 rounded-xl border border-blue-200 bg-white p-3" aria-label="Đoạn đọc và các ô">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-sm text-blue-900">Bài đọc</strong>
+                <select aria-label="Dạng bài đọc" value={mode} onChange={e=>updateReading({readingMode:e.target.value})}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">
+                  <option value="questions">Đọc và trả lời câu hỏi</option><option value="blanks">Đọc và điền từ</option>
+                  <option value="">Bố cục thường</option>
+                </select>
+              </div>
+              <button type="button" className="text-xs font-semibold text-blue-700 hover:underline"
+                onClick={()=>setPreviewReading(value=>!value)}>
+                {previewReading ? 'Sửa đoạn đọc' : 'Xem đoạn đọc'}
+              </button>
+              {previewReading ? <div className="whitespace-pre-wrap rounded-lg bg-blue-50 p-3 text-sm leading-relaxed">
+                {readingParts(task.passage).map((part,index)=>{
+                  if (!part.slot) return part.text;
+                  const question=task.questions.find(q=>q.readingSlot===part.slot);
+                  return question ? <button key={index} type="button" aria-pressed={question.id===selectedQuestion?.id}
+                    onClick={()=>selectReading(question.id)}
+                    className="mx-1 rounded border border-blue-300 bg-white px-2 font-semibold text-blue-800 aria-pressed:bg-blue-200">({part.slot})</button>
+                    : '('+part.slot+') ___';
+                })}
+              </div> : <textarea ref={readingText} aria-label="Nội dung đoạn đọc" rows={7} value={task.passage || ''}
+                placeholder="Nhập hoặc dán đoạn đọc"
+                onChange={e=>updateReading({passage:e.target.value})}
+                onPaste={e=>{
+                  const image=Array.from(e.clipboardData?.files||[]).find(file=>file.type.startsWith('image/'));
+                  if (image) {e.preventDefault();attachImage(task.id,image,{reading:true});}
+                }}
+                className="block w-full resize-y rounded-lg border border-slate-300 p-3 text-sm leading-relaxed"/>}
+              <QuestionMediaArea q={{mediaIds:task.readingMediaId ? [task.readingMediaId] : []}}
+                mediaMap={importDoc.mediaMap} mediaList={mediaList} large
+                onUpload={file=>attachImage(task.id,file,{reading:true})}
+                onSelectDocMedia={id=>updateReading({readingMediaId:id})}
+                onRemove={()=>updateReading({readingMediaId:''})}
+                onCrop={canCrop ? ()=>onStartCrop({sectionId:sec.id,taskId:task.id,reading:true,pageNumber:task.pageNumber || 1,label:'Đoạn đọc'}) : null}/>
+              {mode==='blanks' && <div className="space-y-2">
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <button type="button" className="teacher-outline" onClick={insertBlank}>+ Chèn ô trống</button>
+                  {missingSlots && <button type="button" className="teacher-outline"
+                    onClick={()=>updateTask(sec.id,task.id,current=>expandReadingBlanks(current))}>Tạo ô từ đoạn đọc</button>}
+                  <select aria-label="Cách học sinh điền" value={task.readingInput || 'typing'}
+                    onChange={e=>updateReading({readingInput:e.target.value})} className="rounded border px-2">
+                    <option value="typing">Tự gõ</option><option value="bank">Chọn từ cho sẵn</option>
+                  </select>
+                </div>
+                {task.readingInput==='bank' && <textarea rows={3} aria-label="Ngân hàng từ" placeholder="Mỗi từ hoặc cụm từ trên một dòng"
+                  value={task.readingWords || ''} onChange={e=>updateReading({readingWords:e.target.value})}
+                  className="w-full rounded-lg border p-2 text-sm"/>}
+                {task.questions.some(isReadingBlank) && <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span>Tổng điểm các ô</span>
+                  <ScoreInput label="Tổng điểm các ô" field="readingTotal" value={readingTotal ??
+                    task.questions.filter(isReadingBlank).reduce((sum,q)=>sum+Math.round(Number(q.points)*100),0)/100} onChange={setReadingTotal}/>
+                  <button type="button" className="teacher-outline" onClick={divideReadingPoints}>Chia đều</button>
+                </div>}
+                {readingError && <p role="alert" className="text-xs text-red-700">{readingError}</p>}
+              </div>}
+              {!!task.questions.length && <div className="grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-2">
+                {task.questions.map((q,index)=><button key={q.id} type="button" aria-pressed={q.id===selectedQuestion?.id}
+                  onClick={()=>selectReading(q.id)}
+                  className={'rounded-lg border px-2 py-1.5 text-sm font-semibold '+(q.id===selectedQuestion?.id ? 'border-blue-600 bg-blue-100 text-blue-900' : 'border-slate-300 bg-white')}>
+                  {mode==='blanks' && q.readingSlot ? 'Ô ('+q.readingSlot+')' : 'Câu '+(index+1)}
+                </button>)}
+              </div>}
+            </section>}
+            <div className="min-w-0 space-y-1">
             {empty ? (
               <div className="space-y-1.5">
                 {task.ungrouped && <div className="flex justify-end">
@@ -1048,7 +1154,7 @@ function DraggableTaskCard({
             ) : (
               <>
                 <InsertQuestionSlot onGroup={openTaskPicker} compact onClick={() => addQuestionToTask(sec.id, task.id, task, 0)} />
-                {task.questions.map((q, qIdx) => tickItems.includes(q) ? q!==tickItems[0] ? null : (
+                {task.questions.map((q, qIdx) => mode && q.id!==selectedQuestion?.id && !tickItems.includes(q) ? null : tickItems.includes(q) ? q!==tickItems[0] ? null : (
                   <TickCrossEditor key={q.id} items={tickItems} importDoc={importDoc} mediaList={mediaList} patch={patch} attachImage={attachImage}
                     setStyle={binaryStyle=>updateTask(sec.id,task.id,t=>({...t,questions:t.questions.map(item=>item.type==='listen_tick_cross'?{...item,binaryStyle}:item)}))}
                     add={()=>addQuestionToTask(sec.id,task.id,task,task.questions.length,'listen_tick_cross')}
@@ -1079,6 +1185,7 @@ function DraggableTaskCard({
                       />
                     ) : (
                       <DraggableQuestionCard
+                        reading={Boolean(mode)}
                         q={q}
                         qIdx={qIdx}
                         sec={sec}
@@ -1103,6 +1210,7 @@ function DraggableTaskCard({
                 ))}
               </>
             )}
+            </div>
           </div>
         </div>
       )}
@@ -1242,6 +1350,8 @@ export default function ImportReviewWorkspace({
   const [savedNotice, setSavedNotice] = useState(false);
   const [uploads, setUploads] = useState(0);
   const [materialJump, setMaterialJump] = useState(null);
+  const [readingSelections, setReadingSelections] = useState({});
+  const selectReading = (taskId, questionId) => setReadingSelections(prev=>({...prev,[taskId]:questionId}));
   const [validation, setValidation] = useState(null);
   const [error, setError] = useState('');
   const busy = busyConfirm || !!uploads || geminiEnhancing;
@@ -1296,6 +1406,10 @@ export default function ImportReviewWorkspace({
       const asset = { id, name: file.name, dataUrl: reader.result, source: 'upload' };
       onChangeDoc((doc) => {
         if (!doc) return doc;
+        if (option?.reading) {
+          const updated=updateNode(doc,questionId,{readingMediaId:id});
+          return {...updated,mediaMap:{...doc.mediaMap,[id]:asset}};
+        }
         const q = doc.sections.flatMap((s) => s.tasks.flatMap((t) => t.questions)).find((x) => x.id === questionId);
         if (!q) {
           const sections = doc.sections.map(section => ({
@@ -1408,6 +1522,7 @@ export default function ImportReviewWorkspace({
       const questions = [...t.questions];
       const cloned = structuredClone(q);
       cloned.id = crypto.randomUUID();
+      delete cloned.readingSlot;
       if (Array.isArray(cloned.options)) {
         cloned.options = cloned.options.map((o) => ({ ...o, id: crypto.randomUUID() }));
       }
@@ -1438,6 +1553,8 @@ export default function ImportReviewWorkspace({
   const deleteQuestion = (secId, taskId, qId) => {
     updateTask(secId, taskId, (t) => ({
       ...t,
+      passage:readingMode(t)==='blanks'
+        ? removeReadingBlank(t.passage,t.questions.find(q=>q.id===qId)?.readingSlot) : t.passage,
       questions: (t.questions || []).filter((q) => q.id !== qId),
     }));
   };
@@ -1549,6 +1666,7 @@ export default function ImportReviewWorkspace({
         ...sec,
         tasks: (sec.tasks || []).map((t) => {
           if (t.id !== cropTarget.taskId) return t;
+          if (cropTarget.reading) return {...t,readingMediaId:newMediaId};
           if (cropTarget.example && t.example) return {...t, example: {...t.example, mediaIds: [newMediaId]}};
           return {
             ...t,
@@ -1622,7 +1740,10 @@ export default function ImportReviewWorkspace({
         external={materialJump}
         validation={validation}
         dismiss={() => setValidation(null)}
-        expand={(id) => setCollapsedTasks((prev) => ({ ...prev, [id]: false }))}
+        expand={(id, questionId) => {
+          setCollapsedTasks(prev=>({...prev,[id]:false}));
+          if (questionId) selectReading(id,questionId);
+        }}
       />
       {error && (
         <button type="button" role="alert" onClick={() => setError('')} className="bg-red-100 text-red-900 text-sm p-2">
@@ -1987,6 +2108,7 @@ export default function ImportReviewWorkspace({
                 addQuestionToTask={addQuestionToTask} openTaskPicker={() => setTaskPickerOpen(true)}
                 deleteQuestion={deleteQuestion} duplicateQuestion={duplicateQuestion} updateTask={updateTask}
                 attachImage={attachImage} onStartCrop={startCrop}
+                selectedReadingId={readingSelections[task.id]} selectReading={id=>selectReading(task.id,id)}
                 openAudioIds={openAudioIds} toggleAudioId={toggleAudioId}
               />)}
             </React.Fragment>)}

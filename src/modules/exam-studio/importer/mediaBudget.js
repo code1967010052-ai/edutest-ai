@@ -28,6 +28,7 @@ export function estimateImportDocFirestoreBytes(doc) {
   for (const sec of doc.sections || []) {
     for (const task of sec.tasks || []) {
       (task.mediaIds || []).forEach((id) => referenced.add(id));
+      if (task.readingMediaId) referenced.add(task.readingMediaId);
       for (const q of task.questions || []) {
         (q.mediaIds || []).forEach((id) => referenced.add(id));
         (q.options || []).forEach((opt) => {

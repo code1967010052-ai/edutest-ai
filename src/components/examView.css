@@ -382,3 +382,24 @@
   .exam-card .tile-row { margin-block: 3px; }
   .exam-card .tile-bank button, .exam-card .tile-answer button { min-height: 36px; padding: 4px 7px; font-size: 1rem; }
 }
+.reading-student{display:grid;gap:12px}
+.reading-source,.reading-word-bank,.reading-passage-toggle{border:1px solid #cbd9ef;border-radius:12px;background:#f7faff;padding:12px}
+.reading-source{display:grid;gap:8px}
+.reading-source .tf-thumb{justify-self:start;max-width:100%}
+.reading-source .tf-thumb img{width:auto;max-height:60dvh}
+.reading-word-bank{display:grid;gap:8px}
+.reading-paragraph{line-height:2.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.reading-answer{display:inline-flex;align-items:center;gap:5px;vertical-align:middle;margin:2px 3px;max-width:100%;white-space:normal}
+.reading-answer-number{font-size:.84em;font-weight:700;color:#294776}
+.reading-input{display:inline-block;width:clamp(6rem,16vw,11rem);min-height:38px;padding:4px 8px;border:1.5px solid #8ea7d2;border-radius:8px;background:white;color:#121e42}
+button.reading-input{width:auto;max-width:100%;overflow-wrap:anywhere}
+.reading-input[aria-pressed=true]{background:#e9f1ff;border-color:#154bd9;outline:1px solid #154bd9}
+.reading-answer .tf-thumb{min-height:0;width:43px;height:38px;padding:2px}
+.reading-answer .tf-thumb img{height:32px}
+.reading-answer .tf-thumb svg{width:15px;height:15px}
+.reading-separate-answers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:8px}
+.reading-question-layout{display:grid;gap:12px}
+.reading-passage-toggle .reading-source{padding:8px 0 0;border:0}
+@container (min-width:700px){
+  .reading-question-layout{grid-template-columns:minmax(0,5fr) minmax(0,6fr);align-items:start}
+}

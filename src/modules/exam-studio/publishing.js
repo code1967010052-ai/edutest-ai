@@ -75,7 +75,7 @@ export function prepareAttempt(questions,a,seed){
       let end=i+1;
       while(end<result.length&&result[end].groupId===first.groupId&&result[end].sectionId===first.sectionId)end++;
       const group=result.slice(i,end);
-      if(!group.some(q=>q.fixedOrder||q.isExample||q.dependsOn||q.passage||q.groupStem||q.matching||q.mediaUrl||
+      if(!group.some(q=>q.fixedOrder||q.isExample||q.dependsOn||q.passage||q.groupStem||q.studioReadingId||q.matching||q.mediaUrl||
         q.studioAudio?.some(t=>t.scope!=='Toàn đề')||/listen|nghe/i.test(q.groupTitle||'')))
         result.splice(i,group.length,...shuffle(group));
       i=end;

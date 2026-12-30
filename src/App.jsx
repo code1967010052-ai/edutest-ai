@@ -139,6 +139,7 @@ function eduEssayMaxScore(questions = []) {
     .reduce((sum, q) => sum + Number(q.points || 0), 0).toFixed(2));
 }
 import {BinaryExamples, TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
+import ReadingBoard, {ReadingSource} from './components/ReadingBoard.jsx';
 import {useTeacherGreeting} from './modules/exam-studio/importer/useTeacherGreeting.js';
 import {Practice} from './modules/exam-studio/importer/Practice.jsx';
 import {BuilderBoard} from './modules/exam-studio/importer/Builder.jsx';
@@ -1861,6 +1862,7 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
               </span>
             </div>
             {q.groupStem && <EduMathText content={q.groupStem} className="text-xs text-slate-700 whitespace-pre-wrap" />}
+            {q.studioReading && <ReadingSource reading={q.studioReading} Text={EduMathText}/>}
             <BinaryExamples items={q.studioBinaryExamples} Text={EduMathText}/>
             {!q.studioBinaryExamples?.length && q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
@@ -6214,8 +6216,17 @@ useEffect(() => {
     const pictureParts = q => q.listeningPictureKind && q.groupId
       ? qs.filter(item => item.groupId === q.groupId && item.listeningPictureKind === q.listeningPictureKind)
       : [];
+    const readings = new Map(qs.filter(q=>q.studioReading).map(q=>[q.studioReadingId,q.studioReading]));
+    const blankGroups = new Map();
+    for (const q of qs) {
+      if (!q.readingSlot || readings.get(q.studioReadingId)?.mode!=='blanks') continue;
+      const group=blankGroups.get(q.studioReadingId) || [];
+      group.push(q);
+      blankGroups.set(q.studioReadingId,group);
+    }
+    const readingParts = q => q.readingSlot ? blankGroups.get(q.studioReadingId) || [] : [];
     const visibleCards = qs.filter(q => {
-      const parts = pictureParts(q);
+      const parts = q.readingSlot ? readingParts(q) : pictureParts(q);
       return !parts.length || parts[0] === q;
     });
     const hasAnswer = q => {
@@ -6228,7 +6239,7 @@ useEffect(() => {
       return (val ?? '').toString().trim() !== '' || Boolean(img);
     };
     const cards = visibleCards.map(q => {
-      const parts = pictureParts(q);
+      const parts = q.readingSlot ? readingParts(q) : pictureParts(q);
       return {id: q.id, answered: Boolean(parts.length ? parts.every(hasAnswer) : hasAnswer(q)),
         flagged: Boolean(flaggedQs[q.id])};
     });
@@ -6475,7 +6486,10 @@ useEffect(() => {
         <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)}>
               {qs.map((q, idx) => {
                 const pictureItems = pictureParts(q);
+                const blankItems = readingParts(q);
+                const reading = readings.get(q.studioReadingId);
                 if (pictureItems.length && pictureItems[0] !== q) return null;
+                if (blankItems.length && blankItems[0] !== q) return null;
                 const cardNumber = visibleCards.indexOf(q) + 1;
                 const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
                 const playCount = audioPlayCounts[q.id] || 0;
@@ -6516,10 +6530,11 @@ useEffect(() => {
                       <div className="exam-heading">
                         <div className="exam-card-number">
                           <h2>Câu {cardNumber}</h2>
-                          {isTeacherPreview && <span>({pictureItems.length ? pictureItems.reduce((sum,item) => sum + Number(item.points || 0),0) : q.points} điểm)</span>}
+                          {isTeacherPreview && <span>({(blankItems.length ? blankItems : pictureItems.length ? pictureItems : [q])
+                            .reduce((sum,item)=>sum+Number(item.points || 0),0).toFixed(2)} điểm)</span>}
                           {flaggedQs[q.id] && <span className="exam-flag-note">Đã đánh dấu</span>}
                         </div>
-                        <StudioTracks questions={qs} index={idx} items={pictureItems} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
+                        <StudioTracks questions={qs} index={idx} items={blankItems.length ? blankItems : pictureItems} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
                         {mediaInfo?.kind === 'audio' && <ExamAudioPlayer key={q.id} track={{ id: q.id, url: mediaInfo.src, maxPlays: q.maxPlays, seek: true }}
                           counts={audioPlayCounts} setCounts={setAudioPlayCounts} />}
                       </div>
@@ -6558,7 +6573,15 @@ useEffect(() => {
                         </div>
                       )}
 
-                      {pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
+                      {blankItems.length ? <ReadingBoard reading={reading} questions={blankItems} answers={studentAnswers} Text={EduMathText}
+                        onAnswer={(id,value)=>setStudentAnswers(prev=>({...prev,[id]:value}))}/>
+                      : pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
+                      <div className={reading ? 'reading-question-layout' : 'contents'}>
+                      {reading && <details className="reading-passage-toggle" open>
+                        <summary className="cursor-pointer font-semibold text-blue-800">Xem đoạn đọc</summary>
+                        <ReadingSource reading={reading} Text={EduMathText}/>
+                      </details>}
+                      <div className={reading ? 'min-w-0 space-y-3' : 'contents'}>
                       {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
                       {isBuilder(q)&&q.imageUrl&&<div className="exam-builder">
                         <div className="exam-illustration"><ZoomImage src={q.imageUrl} label={'minh họa câu '+cardNumber}/></div>
@@ -6757,6 +6780,8 @@ useEffect(() => {
                           )}
                         </div>
                       )}
+                      </div>
+                      </div>
                       </>}
                     </div>
                     <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioTrailingExamples || []) : q.studioTrailingExamples} Text={EduMathText}/>

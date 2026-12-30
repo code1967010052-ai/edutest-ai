@@ -1,5 +1,6 @@
 import {analyzeExtractedDocument} from './documentAnalyzer.js';
 import {mergeMaterial,splitMaterial} from './teacherMaterial.js';
+import {expandReadingBlanks} from './reading.js';
 
 const header=/^([IVX]+|\d+)\.\s+(?=Listen and|Read and|Write suitable|Fill in|Look and|Speaking|Let.s talk)/i;
 const sourceLine=l=>l.text||l.plainText||'';
@@ -68,6 +69,8 @@ export function importStudio(raw,defaultPoints=.25){
       }
     }
   }
+  for (const section of doc.sections)
+    section.tasks=section.tasks.map(task=>expandReadingBlanks(task,defaultPoints));
   return mergeMaterial({...doc,sourceText,teacherOriginal:teacher},teacher);
 }
 

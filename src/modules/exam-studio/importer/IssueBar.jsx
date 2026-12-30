@@ -40,7 +40,7 @@ export function IssueBar({doc,validation,dismiss,expand,external}){
   function go(issue){
     if(issue.taskId){expand(issue.taskId);setJump({...issue});return;}
     const task=doc.sections.flatMap(s=>s.tasks).find(t=>t.questions.some(q=>q.id===issue.id));
-    if(task){expand(task.id);setJump({...issue});}
+    if(task){expand(task.id,issue.id);setJump({...issue});}
   }
   if(!validation||!current||(!current.issues.length&&!current.error))return null;
   return <div role="alert" className="shrink-0 max-h-[15dvh] overflow-y-auto bg-amber-50 text-amber-950 text-sm p-2">
