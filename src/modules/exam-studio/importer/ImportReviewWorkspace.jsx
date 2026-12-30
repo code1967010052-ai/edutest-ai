@@ -46,36 +46,24 @@ import { MaterialPanel, MaterialFields } from './MaterialPanel.jsx';
 import { QuestionScore, Scores } from './Scores.jsx';
 import { IssueBar } from './IssueBar.jsx';
 
-function SharedPassage({ task, patch, forceOpen = false, onClose }) {
+function SharedPassage({ task, patch }) {
   const [editing, setEditing] = useState(false);
-  const open = editing || forceOpen || Boolean(task.passage);
-  if (!open) return null;
+  if (!task.passage && !editing) return null;
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-        <span>Đoạn đọc chung</span>
-        {!task.passage && (
-          <button
-            type="button"
-            className="text-slate-500 hover:text-slate-800"
-            onClick={() => { setEditing(false); onClose?.(); }}
-          >
-            Ẩn
-          </button>
-        )}
-      </div>
+    <details className="space-y-1 rounded-lg border border-slate-200 bg-white p-2">
+      <summary className="cursor-pointer text-xs font-semibold text-slate-600">Đoạn đọc chung</summary>
       <textarea
         rows={2}
         aria-label="Đoạn đọc chung"
-        autoFocus={editing || forceOpen}
         className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm"
         value={task.passage || ''}
         placeholder="Nhập đoạn đọc chung cho Task..."
         onKeyDown={(e) => handleFormatKeyDown(e, task.passage || '', (val) => patch({ passage: val }))}
-        onBlur={() => { setEditing(false); if (!task.passage) onClose?.(); }}
+        onFocus={() => setEditing(true)}
+        onBlur={() => setEditing(false)}
         onChange={(e) => patch({ passage: e.target.value })}
       />
-    </div>
+    </details>
   );
 }
 
@@ -885,10 +873,17 @@ function DraggableTaskCard({
     id: task.id,
     change,
   });
-  const [showPassageEditor, setShowPassageEditor] = useState(false);
   const tickItems = task.questions.filter(q=>q.type==='listen_tick_cross' && (q.mediaIds?.length || 0)<=1);
   const taskAudioOpen = Boolean(openAudioIds[task.id]);
   const empty = task.questions.length === 0;
+  const hasTaskTools = !task.ungrouped || task.audioUrl || task.passage || task.instruction || task.example;
+  const canAddExample = !task.example && (empty || task.questions.some(q => !['true_false','listen_tick_cross'].includes(q.type)));
+  const editExample = update => updateTask(sec.id, task.id, current => ({...current, example:update(current.example)}));
+  const addExample = event => {
+    event.currentTarget.closest('details')?.removeAttribute('open');
+    const example = {id:crypto.randomUUID(), text:'', points:0, mediaIds:[], manual:true};
+    editExample(current=>current || example);
+  };
   const instructionRows = Math.max(2, Math.min(5, String(task.instruction || '').split('\n').length + (String(task.instruction || '').length > 75 ? 1 : 0)));
 
   return (
@@ -945,7 +940,7 @@ function DraggableTaskCard({
       {(!isCollapsed || task.ungrouped) && (
         <div className="space-y-2.5">
           {/* HÀNG 2: NÚT ÂM THANH GỌN + CẢNH BÁO + MENU BỔ SUNG THU GỌN */}
-          {(!task.ungrouped || task.audioUrl || task.passage || task.instruction || task.example) && <>
+          {hasTaskTools && <>
           {task.ungrouped && task.instruction && <p className="whitespace-pre-wrap text-sm">{task.instruction}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -986,17 +981,10 @@ function DraggableTaskCard({
                   <summary className="cursor-pointer">Kịch bản nghe và giải thích</summary>
                   <MaterialFields node={task} patch={patch(task.id)} />
                 </details>
-                <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-100">
-                  {!task.passage && (
-                    <button
-                      type="button"
-                      onClick={() => setShowPassageEditor(true)}
-                      className="text-xs font-semibold text-blue-700 hover:underline"
-                    >
-                      + Thêm đoạn đọc chung
-                    </button>
-                  )}
-                </div>
+                {canAddExample && <button type="button" onClick={addExample}
+                  className="border-t border-slate-100 pt-1 text-xs font-semibold text-blue-700 hover:underline">
+                  + Thêm câu mẫu
+                </button>}
               </div>
             </details>
           </div>
@@ -1011,56 +999,38 @@ function DraggableTaskCard({
             expanded={taskAudioOpen}
           />
 
-          {/* ĐOẠN ĐỌC CHUNG (LUÔN HIỆN KHI TASK ĐÃ CÓ NGỮ LIỆU ĐỌC HIỂU HOẶC ĐANG THÊM) */}
-          <SharedPassage
-            task={task}
-            patch={patch(task.id)}
-            forceOpen={showPassageEditor}
-            onClose={() => setShowPassageEditor(false)}
-          />
+          <SharedPassage task={task} patch={patch(task.id)} />
+          </>}
+          {!hasTaskTools && canAddExample && <button type="button" onClick={addExample}
+            className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs font-semibold text-blue-700">
+            + Thêm câu mẫu
+          </button>}
 
           {task.example && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
-              <strong>Ví dụ · 0 điểm</strong>
-              <input type="text" aria-label="Nội dung câu ví dụ" placeholder="Nhập nội dung ví dụ"
+            <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-sm" aria-label="Câu mẫu">
+              <div className="flex items-center justify-between gap-2">
+                <strong className="text-sm text-blue-900">Câu mẫu · 0 điểm</strong>
+                <button type="button" className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-red-700 hover:bg-red-50"
+                  onClick={() => editExample(()=>null)}>
+                  <Trash2 size={14} aria-hidden="true" /> Xóa câu mẫu
+                </button>
+              </div>
+              <textarea rows={2} aria-label="Nội dung câu mẫu" placeholder="Nhập nội dung câu mẫu"
+                autoFocus={task.example.manual && !task.example.text}
                 value={task.example.text || ''}
                 onChange={event => {
                   const text = event.currentTarget.value;
-                  updateTask(sec.id, task.id, current => current.example
-                    ? {...current, example: {...current.example, text}}
-                    : current);
+                  editExample(current=>current && {...current,text});
                 }}
-                className="min-w-[9rem] flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm" />
-              {task.example.mediaIds?.map(id => importDoc.mediaMap[id]?.dataUrl && (
-                <img key={id} src={importDoc.mediaMap[id].dataUrl} alt="Ảnh ví dụ" className="max-h-24 max-w-full object-contain" />
-              ))}
-              {mediaList.length > 0 && <select aria-label="Chọn ảnh từ tài liệu gốc cho ví dụ"
-                className="max-w-full rounded border border-slate-200 px-2 py-1"
-                value={task.example.mediaIds?.[0] || ''}
-                onChange={event => {
-                  const id = event.target.value;
-                  updateTask(sec.id, task.id, current => ({...current, example: {...current.example, mediaIds:id ? [id] : []}}));
-                }}>
-                <option value="">Ảnh từ tài liệu gốc…</option>
-                {mediaList.map((image, index) => <option key={image.id} value={image.id}>{formatStudioMediaOptionLabel(image, index)}</option>)}
-              </select>}
-              <label className="cursor-pointer rounded border px-2 py-1 text-blue-700">
-                {task.example.mediaIds?.length ? 'Thay ảnh' : 'Thêm ảnh'}
-                <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={e => {
-                  attachImage(task.example.id, e.target.files?.[0]);
-                  e.target.value = '';
-                }} />
-              </label>
-              {canCrop && <button type="button" className="rounded border px-2 py-1 text-blue-700"
-                onClick={() => onStartCrop({sectionId: sec.id, taskId: task.id, example: true,
-                  pageNumber: task.pageNumber || 1, label: 'Ví dụ'})}>Cắt ảnh</button>}
-              <button type="button" className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-red-700 hover:bg-red-50"
-                onClick={() => updateTask(sec.id, task.id, current => ({...current, example: null}))}>
-                <Trash2 size={14} aria-hidden="true" /> Xóa ví dụ
-              </button>
-            </div>
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400/50" />
+              <QuestionMediaArea q={task.example} mediaMap={importDoc.mediaMap} mediaList={mediaList}
+                onUpload={file=>attachImage(task.example.id,file)}
+                onSelectDocMedia={id=>editExample(current=>current && {...current,mediaIds:id ? [id] : []})}
+                onRemove={id=>editExample(current=>current && {...current,mediaIds:(current.mediaIds||[]).filter(mediaId=>mediaId!==id)})}
+                onCrop={canCrop ? ()=>onStartCrop({sectionId:sec.id,taskId:task.id,example:true,
+                  pageNumber:task.pageNumber || 1,label:'Câu mẫu'}) : null}/>
+            </section>
           )}
-          </>}
 
           {/* DANH SÁCH CÂU HỎI + NÚT "+ THÊM CÂU HỎI" GIỮA CÁC CÂU VÀ ĐẦU/CUỐI TASK */}
           <div className="space-y-1">

@@ -85,8 +85,10 @@ export async function projectStudio(source) {
     const stem = contentOrder(task).map(key => task[key]).filter(Boolean);
     if (context) stem.push(...contentOrder(context).map(key => context[key]).filter(Boolean));
     const example = task.example || context?.example;
-    if (example && !example.matchNumber && doc.keepExample !== false) stem.push(example.text);
-    const exampleImage = doc.keepExample !== false && doc.mediaMap[example?.mediaIds?.[0]]?.dataUrl;
+    const showExample = example && (doc.keepExample !== false || example.manual);
+    const exampleText = showExample ? example.text?.trim() : '';
+    if (exampleText && !example.matchNumber) stem.push(example.manual ? 'Câu mẫu\n'+exampleText : exampleText);
+    const exampleImage = showExample && doc.mediaMap[example.mediaIds?.[0]]?.dataUrl;
     const firstQuestion = rows.find(q => !q.isExample);
     const firstTick = rows.find(q => q.type === 'listen_tick_cross' && !q.isExample);
     const binaryExamples = rows.filter(q => q.isExample && (doc.keepExample !== false || q.showBinaryExample) &&

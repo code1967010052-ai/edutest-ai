@@ -65,13 +65,13 @@ export async function checkUi(pdf){
   for(const initial of [text,pdf]){
     await act(async()=>root.render(h(Editor,{initial:numbered(initial),key:initial.sourceType||'pdf'})));
     assert.equal(all('[aria-label="Đoạn đọc chung"]').length,0);
-    await click(button('+ Thêm đoạn đọc chung'));
-    const passage=query('[aria-label="Đoạn đọc chung"]');
+    await click(button('+ Thêm câu mẫu'));
+    const sample=query('[aria-label="Nội dung câu mẫu"]');
     act(()=>{
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(passage,'Real passage');
-      passage.dispatchEvent(new window.Event('input',{bubbles:true}));
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(sample,'Worked example');
+      sample.dispatchEvent(new window.Event('input',{bubbles:true}));
     });
-    assert.equal(doc.sections[0].tasks[0].passage,'Real passage');
+    assert.equal(doc.sections[0].tasks[0].example.text,'Worked example');
     const toggle=()=>query('[aria-label^="Mở hoặc thu gọn"]');
     await click(toggle());
     await click(button('Lưu vào kho đề'));
@@ -79,7 +79,7 @@ export async function checkUi(pdf){
     assert.equal(issues().length,initial===text?3:25);
     await click(issues()[0]);
     assert.equal(toggle().getAttribute('aria-expanded'),'true');
-    assert.equal(query('[aria-label="Đoạn đọc chung"]').value,'Real passage');
+    assert.equal(query('[aria-label="Nội dung câu mẫu"]').value,'Worked example');
     assert.equal(document.activeElement,scrolled);
     if(initial===text){
       assert.equal(scrolled.name,'rev_ans_single');
@@ -114,7 +114,7 @@ export async function checkUi(pdf){
       dragEvent(taskBars[1].querySelector('[draggable]'),'dragstart');
       dragEvent(taskBars[0],'drop');
       assert.equal(doc.sections[0].tasks[1].id,first.id);
-      assert.equal(doc.sections[0].tasks[1].passage,'Real passage');
+      assert.equal(doc.sections[0].tasks[1].example.text,'Worked example');
       await wait();
       await click(issues().find(x=>x.textContent.includes('cặp 1')));
       assert.equal(scrolled.closest('[data-part]').dataset.part,first.questions[0].pairs[0].id);

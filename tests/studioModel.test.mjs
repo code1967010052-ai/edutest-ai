@@ -52,6 +52,21 @@ const items=[
   {id:'d',type:'essay',prompt:'Chứng minh',points:4},
 ];
 
+test('a manual task example works with imported examples turned off', async () => {
+  const doc=fromQuestions([items[0]], {...meta,keepExample:false});
+  const task=doc.sections[0].tasks[0];
+  task.ungrouped=true;
+  task.passage='Shared reading';
+  task.example={id:'sample',text:'An example with the answer in the text.',points:0,manual:true,mediaIds:['sample-img']};
+  doc.mediaMap['sample-img']={id:'sample-img',dataUrl:'data:image/png;base64,QQ=='};
+  const exam=await projectStudio(doc);
+  assert.equal(exam.questions.length,1);
+  assert.equal(exam.totalScore,items[0].points);
+  assert.equal(exam.questions[0].groupStem,'Shared reading\n\nCâu mẫu\nAn example with the answer in the text.');
+  assert.equal(exam.questions[0].studioExampleImage,doc.mediaMap['sample-img'].dataUrl);
+  assert.deepEqual(await projectStudio(unpackStudio(packStudio(doc,exam))),exam);
+});
+
 test('binary samples retain their selected answers and images without entering grading', async () => {
   const doc = fromQuestions([
     {...items[1], id:'sample', imageUrl:'data:image/png;base64,QQ=='},
