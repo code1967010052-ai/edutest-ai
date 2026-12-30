@@ -201,9 +201,10 @@ export function summarizeImportDocument(doc) {
         }
         cardCount++;
         if(q.type==='matching'){
-          questionCount+=q.pairs.length;
           totalPoints+=q.points;
           for(const p of q.pairs){
+            if(p.isExample) exampleCount++;
+            else questionCount++;
             if(!q.links[p.left.id]) missingAnswerQuestions++;
             for(const x of [p.left,p.right])if(x.mediaId)referencedMediaIds.add(x.mediaId);
           }

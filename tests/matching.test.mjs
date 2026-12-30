@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {newMatch,newPair,connect,groupTask,gradeMatch,validMatch,solution,complete} from '../src/modules/exam-studio/importer/matching.js';
 import {numbered,projectStudio,packStudio,unpackStudio,validateStudio} from '../src/modules/exam-studio/importer/studioModel.js';
 import {relocate} from '../src/modules/exam-studio/importer/structure.js';
+import {allocate} from '../src/modules/exam-studio/importer/scores.js';
 
 test('Import keeps a sentence, excludes Example and never guesses the key from order',()=>{
   const rows=['A sentence with multiple words.','Two'].map((text,i)=>({type:'matching_pair',id:String(i),pair:{leftText:text,rightOptions:[{label:'A',text:'red'},{label:'B',text:'blue'}]},answer:i?'':'B'}));
@@ -21,6 +22,34 @@ test('Grouping older matching questions keeps separate audio and play limits',as
   const exam=await projectStudio({sections:[{id:'s',tasks:[{id:'t',questions:rows}]}],mediaMap:{}});
   assert.equal(exam.questions.length,1);
   assert.deepEqual(exam.questions[0].studioAudio.map(a=>[a.url,a.maxPlays,a.seek]),rows.map(q=>[q.audioUrl,q.maxPlays,false]));
+});
+
+test('Manual sample locks its chosen right side and stays outside grading and point allocation',async()=>{
+  const group=newMatch(.25);
+  group.pairs.push(newPair(.25));
+  const [sample,graded]=group.pairs;
+  sample.isExample=true;
+  sample.left.text='0';
+  sample.right.text='Graded answer';
+  graded.left.text='1';
+  graded.right.mediaId='sample';
+  group.links={[sample.left.id]:graded.right.id,[graded.left.id]:sample.right.id};
+  const image='https://example.invalid/sample.png';
+  const source=allocate({title:'Matching',grade:'3',subject:'English',duration:10,
+    mediaMap:{sample:{dataUrl:image}},sections:[{id:'s',tasks:[{id:'t',questions:[group]}]}]},1);
+  const exam=await projectStudio(source);
+  validateStudio(exam);
+  const [q]=exam.questions;
+  assert.equal(q.points,1);
+  assert.deepEqual(q.matching.right.map(item=>item.id),[sample.right.id]);
+  assert.equal(q.matching.examples[0].right.imageUrl,image);
+  assert.equal(q.matchKey.length,1);
+  assert(!complete(q,{[sample.left.id]:graded.right.id}));
+  assert.equal(gradeMatch(q,{[sample.left.id]:graded.right.id}).earned,0);
+  assert.equal(gradeMatch(q,solution(q)).earned,1);
+  const restored=unpackStudio(packStudio(source,exam));
+  assert.equal(restored.mediaMap.sample.dataUrl,image);
+  assert.equal(restored.sections[0].tasks[0].questions[0].pairs[0].points,.25);
 });
 
 test('Image, text, number and audio matching survives movement and scores weighted pairs by stable IDs',async()=>{

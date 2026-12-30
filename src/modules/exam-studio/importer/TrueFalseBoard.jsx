@@ -2,18 +2,25 @@ import React,{useRef} from 'react';
 import {Check,ZoomIn,X} from 'lucide-react';
 import './trueFalse.css';
 
+export function ImagePreviewDialog({dialog,src,label,onClose}){
+  return <dialog className="tf-dialog" ref={dialog} aria-label={label} onClose={onClose}
+    onClick={e=>{if(e.target===e.currentTarget)dialog.current.close();}}>
+    <div className="tf-dialog-content">
+      <div className="tf-dialog-toolbar">
+        <button type="button" aria-label="Đóng ảnh" onClick={()=>dialog.current.close()}><X size={18}/> Đóng</button>
+      </div>
+      {src&&<img src={src} alt={label}/>}
+    </div>
+  </dialog>;
+}
+
 export function ZoomImage({src,label}){
   const dialog=useRef(null);
   return <>
     <button type="button" className="tf-thumb" aria-label={'Phóng to '+label} onClick={()=>dialog.current.showModal()}>
       <img src={src} alt={label}/><ZoomIn size={22}/>
     </button>
-    <dialog className="tf-dialog" ref={dialog} aria-label={label}
-      onClick={e=>{if(e.target===e.currentTarget)dialog.current.close();}}
-      onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();dialog.current.close();}}}>
-      <button type="button" aria-label="Đóng ảnh" onClick={()=>dialog.current.close()}><X/></button>
-      <img src={src} alt={label}/>
-    </dialog>
+    <ImagePreviewDialog dialog={dialog} src={src} label={label}/>
   </>;
 }
 

@@ -10,7 +10,7 @@ export function splitScore(value,count){
   return Array.from({length:count},(_,i)=>(Math.floor(n/count)+(i<n%count?1:0))/100);
 }
 export function scoringPairs(question) {
-  return question.type === 'matching' && Array.isArray(question.pairs) ? question.pairs : null;
+  return question.type === 'matching' && Array.isArray(question.pairs) ? question.pairs.filter(pair=>!pair.isExample) : null;
 }
 
 export function allocate(doc,value){
@@ -25,8 +25,8 @@ export function allocate(doc,value){
     if (question.isExample) return { ...question, points: 0 };
     const pairs = scoringPairs(question);
     if (!pairs) return { ...question, points: scores[index++] };
-    const scoredPairs = pairs.map(pair => ({ ...pair, points: scores[index++] }));
-    const points = scoredPairs.reduce((sum, pair) => sum + Math.round(pair.points * 100), 0) / 100;
+    const scoredPairs = question.pairs.map(pair => pair.isExample ? pair : { ...pair, points: scores[index++] });
+    const points = scoredPairs.reduce((sum, pair) => sum + (pair.isExample?0:Math.round(pair.points * 100)), 0) / 100;
     return { ...question, points, pairs: scoredPairs };
   }
   return {

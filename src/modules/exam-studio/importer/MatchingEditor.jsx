@@ -6,6 +6,7 @@ import {updateNode} from './studioModel.js';
 import {AudioPanel} from './StudioAudio.jsx';
 import {useCardDrag} from './DragSupport.jsx';
 import {MatchingBoard} from './MatchingBoard.jsx';
+import {ZoomImage} from './TrueFalseBoard.jsx';
 import {sortStudioMediaList,formatStudioMediaOptionLabel} from './mediaOrder.js';
 
 function editGroup(doc,qid,update){
@@ -33,13 +34,19 @@ function DraggablePairRow({q,p,i,mode,media,change,patch,side,upload,onBusy}){
   const {props,dragClass}=useCardDrag({kind:'pairs',parent:q.id,id:p.id,change});
   return <section {...props} className={`studio-draggable-card border-t py-2.5 space-y-2 ${dragClass}`} data-part={p.id}>
     <div className="studio-drag-header flex flex-wrap items-center justify-between gap-2">
-      <span className="text-xs font-bold text-slate-700 select-none">⋮⋮ Cặp {i+1}</span>
+      <span className="text-xs font-bold text-slate-700 select-none">⋮⋮ {p.isExample?'Cặp mẫu':'Cặp '+(i+1)}</span>
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <label>Đáp án <select data-field="link" value={q.links[p.left.id]||''} onChange={e=>patch({links:connect(q.links,p.left.id,e.target.value)})}>
           <option value="">Chưa ghép</option>
           {q.pairs.map((r,j)=><option key={r.id} value={r.right.id}>Phải {j+1} · {r.right.text||'Hình'}</option>)}
         </select></label>
-        <label>Điểm <ScoreInput field="pairPoints" label={'Điểm cặp '+(i+1)} value={p.points} onChange={points=>patch({pairs:q.pairs.map(x=>x===p?{...x,points}:x)})}/></label>
+        <label className="inline-flex items-center gap-1">
+          <input type="checkbox" checked={Boolean(p.isExample)}
+            disabled={!p.isExample && q.pairs.filter(pair=>!pair.isExample).length<2}
+            onChange={e=>patch({pairs:q.pairs.map(x=>x===p?{...x,isExample:e.target.checked}:x)})}/>
+          Câu mẫu (0 điểm)
+        </label>
+        {!p.isExample && <label>Điểm <ScoreInput field="pairPoints" label={'Điểm cặp '+(i+1)} value={p.points} onChange={points=>patch({pairs:q.pairs.map(x=>x===p?{...x,points}:x)})}/></label>}
         {q.pairs.length>1&&<button type="button" className="text-red-600 font-semibold hover:underline" onClick={()=>patch({pairs:q.pairs.filter(x=>x!==p),links:Object.fromEntries(Object.entries(q.links).filter(([l,r])=>l!==p.left.id&&r!==p.right.id))})}>Xóa cặp</button>}
       </div>
     </div>
@@ -79,7 +86,7 @@ export function MatchingEditor({q,media,mediaList,change,patch,crop,upload,onBus
       if(file){e.preventDefault();attach(x.id,file);}
     }}>
       {withImage&&<>
-        {media[x.mediaId]&&<img src={media[x.mediaId].dataUrl} alt={label}/>}
+        {media[x.mediaId]&&<ZoomImage src={media[x.mediaId].dataUrl} label={label}/>}
         <label>{x.mediaId?'Thay ảnh':'Tải ảnh'}<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{attach(x.id,e.target.files[0]);e.target.value='';}}/></label>
         {crop&&<button type="button" onClick={()=>crop(x.id)}>Cắt ảnh</button>}
         <select aria-label={'Kho ảnh '+label} value={x.mediaId||''} onChange={e=>update({mediaId:e.target.value})}>
@@ -106,9 +113,12 @@ export function MatchingEditor({q,media,mediaList,change,patch,crop,upload,onBus
     {q.pairs.map((p,i)=><DraggablePairRow key={p.id} q={q} p={p} i={i} mode={mode} media={media} change={change} patch={patch} side={side} upload={upload} onBusy={onBusy}/>)}
     <div className="flex flex-wrap items-center gap-2 pt-1">
       <button type="button" onClick={()=>patch({pairs:[...q.pairs,newPair()]})}>+ Thêm cặp nối</button>
+      <button type="button" onClick={()=>patch({pairs:[...q.pairs,{...newPair(),isExample:true}]})}>+ Thêm cặp mẫu</button>
     </div>
     <details key={q.pairs.length}><summary className="cursor-pointer">Thử ghép · {q.pairs.length} cặp</summary>
-      <MatchingBoard key={JSON.stringify([q.pairs.map(p=>p.id),q.shuffleLeft,q.shuffleRight])} matching={projected.matching} feedback={solution(projected)} value={Object.fromEntries(Object.entries(trial).filter(([l,r])=>q.pairs.some(p=>p.left.id===l)&&q.pairs.some(p=>p.right.id===r)))} onChange={setTrial}/>
+      <MatchingBoard key={JSON.stringify([projected.matching.left.map(x=>x.id),projected.matching.right.map(x=>x.id),q.shuffleLeft,q.shuffleRight])}
+        matching={projected.matching} feedback={solution(projected)} value={Object.fromEntries(Object.entries(trial)
+          .filter(([l,r])=>projected.matching.left.some(x=>x.id===l)&&projected.matching.right.some(x=>x.id===r)))} onChange={setTrial}/>
     </details>
   </div>;
 }

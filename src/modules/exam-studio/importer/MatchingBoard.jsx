@@ -12,19 +12,19 @@ function order(items,shuffle){
 }
 
 export function MatchingBoard({matching:m,value={},onChange,feedback,locked={}}){
-  const sample = m.example;
-  const sampleLeft = '__match_example_left';
-  const sampleRight = '__match_example_right';
-  const fixed = sample ? {...locked, [sampleLeft]: sampleRight} : locked;
-  const links = sample ? {...value, [sampleLeft]: sampleRight} : value;
+  const examples = [...(m.examples || []).filter(sample=>sample.right)];
+  if (m.example) examples.unshift({
+    left:{id:'__match_example_left',text:m.example.text},
+    right:{id:'__match_example_right',imageUrl:m.example.imageUrl},
+  });
+  const fixed = {...locked,...Object.fromEntries(examples.map(sample=>[sample.left.id,sample.right.id]))};
+  const links = {...value,...fixed};
   const [picked,pick]=useState(null);
   const [attempts,count]=useState(0);
   const [ids]=useState(()=>[order(m.left,onChange&&m.shuffleLeft),order(m.right,onChange&&m.shuffleRight)]);
   const [left,right]=[m.left,m.right].map((items,i)=>[...items].sort((a,b)=>ids[i].indexOf(a.id)-ids[i].indexOf(b.id)));
-  if (sample) {
-    left.unshift({id: sampleLeft, text: sample.text});
-    right.unshift({id: sampleRight, imageUrl: sample.imageUrl});
-  }
+  left.unshift(...examples.map(sample=>sample.left));
+  right.unshift(...examples.map(sample=>sample.right));
   const select=(side,id,start=picked)=>{
     if(!start||start.side===side)return pick(start?.id===id?null:{side,id});
     const l=side?start.id:id,r=side?id:start.id;
@@ -51,7 +51,7 @@ export function MatchingBoard({matching:m,value={},onChange,feedback,locked={}})
   return <div className="match-play">
     {onChange&&<p>Chọn hai thẻ hoặc kéo thả để nối. Chọn lại cùng cặp để gỡ.</p>}
     <div className="match-grid" style={{gridTemplateRows:'repeat('+left.length+', minmax(72px, 1fr))'}}>
-      {left.map((x,i)=><React.Fragment key={x.id}>{card(x,0,i)}{card(right[i],1,i)}</React.Fragment>)}
+      {left.map((x,i)=><React.Fragment key={x.id}>{card(x,0,i)}{right[i] && card(right[i],1,i)}</React.Fragment>)}
       <svg aria-hidden="true" viewBox={'0 0 100 '+100*left.length} preserveAspectRatio="none">
         {left.map((x,i)=>{
           const j=right.findIndex(y=>y.id===links[x.id]);

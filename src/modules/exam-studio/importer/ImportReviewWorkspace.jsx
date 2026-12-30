@@ -45,6 +45,7 @@ import { selectChoice, indices, canonical } from './choices.js';
 import { MaterialPanel, MaterialFields } from './MaterialPanel.jsx';
 import { QuestionScore, Scores, ScoreInput } from './Scores.jsx';
 import { IssueBar } from './IssueBar.jsx';
+import { ImagePreviewDialog } from './TrueFalseBoard.jsx';
 import { expandReadingBlanks, isReadingBlank, readingMode, readingParts, removeReadingBlank } from './reading.js';
 import { splitScore } from './scores.js';
 
@@ -77,12 +78,9 @@ function withOptionImage(options, target, mediaId) {
 function OptionImage({ label, src, media, select, upload, onCrop }) {
   const file = useRef(null);
   const dialog = useRef(null);
-  const [mode, setMode] = useState('');
-  const open = (next) => {
-    setMode(next);
-    dialog.current.showModal();
-  };
-  const images = mode === 'library' ? media.filter((m) => m.dataUrl && m.source !== 'upload') : [];
+  const zoom = useRef(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const images = libraryOpen ? media.filter((m) => m.dataUrl && m.source !== 'upload') : [];
   const action = 'rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50';
   return (
     <div role="group" aria-label={'Ảnh phương án ' + label} className="space-y-1">
@@ -91,7 +89,7 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
           type="button"
           className="w-full cursor-zoom-in rounded-lg border bg-white p-1"
           aria-label={'Phóng to ảnh ' + label}
-          onClick={() => open('zoom')}
+          onClick={() => zoom.current.showModal()}
         >
           <img src={src} alt={'Phương án ' + label} className="w-full h-24 object-contain" />
           <span className="text-[11px] text-blue-700">Phóng to</span>
@@ -99,7 +97,7 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
       )}
       <div className="flex flex-wrap gap-1 items-center">
         {src && <span className="text-[11px] font-semibold text-slate-500">Đổi ảnh:</span>}
-        <button type="button" className={action} onClick={() => open('library')}>+ Ảnh tài liệu</button>
+        <button type="button" className={action} onClick={() => {setLibraryOpen(true);dialog.current.showModal();}}>+ Ảnh tài liệu</button>
         <button type="button" className={action} onClick={() => file.current.click()}>+ Tải ảnh lên</button>
         {onCrop && (
           <button type="button" className={action + ' inline-flex items-center gap-1'} onClick={onCrop}>
@@ -124,15 +122,14 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
         ref={dialog}
         aria-label={'Ảnh cho phương án ' + label}
         className="m-auto w-[92vw] max-w-3xl rounded-2xl p-4 backdrop:bg-slate-950/70"
-        onClose={() => setMode('')}
+        onClose={() => setLibraryOpen(false)}
         onClick={(e) => { if (e.target === e.currentTarget) dialog.current.close(); }}
       >
         <div className="flex items-center justify-between gap-2 mb-3">
-          <strong>{mode === 'library' ? 'Ảnh tài liệu' : 'Xem ảnh'} · Phương án {label}</strong>
+          <strong>Ảnh tài liệu · Phương án {label}</strong>
           <button type="button" className={action} onClick={() => dialog.current.close()}>Đóng</button>
         </div>
-        {mode === 'zoom' && <img src={src} alt={'Phương án ' + label} className="w-full max-h-[75dvh] object-contain" />}
-        {mode === 'library' && (images.length ? (
+        {libraryOpen && (images.length ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[70dvh] overflow-auto">
             {images.map((m, i) => {
               const cropped = isManualCropMedia(m);
@@ -161,6 +158,7 @@ function OptionImage({ label, src, media, select, upload, onCrop }) {
           <p>Chưa có ảnh trích xuất từ Word/PDF. Hãy dùng “+ Tải ảnh lên” để chọn ảnh trên máy.</p>
         ))}
       </dialog>
+      <ImagePreviewDialog dialog={zoom} src={src} label={'Phương án '+label}/>
     </div>
   );
 }
@@ -254,21 +252,7 @@ function QuestionMediaArea({ q, mediaMap, mediaList, compact = false, large = fa
         )}
       </div>
 
-      <dialog
-        ref={zoomRef}
-        aria-label="Xem ảnh câu hỏi"
-        className="m-auto w-[92vw] max-w-3xl rounded-2xl p-4 backdrop:bg-slate-950/70"
-        onClose={() => setZoomSrc('')}
-        onClick={(e) => { if (e.target === e.currentTarget) zoomRef.current.close(); }}
-      >
-        <div className="flex items-center justify-between mb-2">
-          <strong>Ảnh câu hỏi</strong>
-          <button type="button" className="px-2.5 py-1 rounded-lg border text-xs font-semibold" onClick={() => zoomRef.current.close()}>
-            Đóng
-          </button>
-        </div>
-        {zoomSrc && <img src={zoomSrc} alt="Ảnh phóng to" className="w-full max-h-[75dvh] object-contain" />}
-      </dialog>
+      <ImagePreviewDialog dialog={zoomRef} src={zoomSrc} label="Ảnh câu hỏi" onClose={()=>setZoomSrc('')}/>
     </div>
   );
 }

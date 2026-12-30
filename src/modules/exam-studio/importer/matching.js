@@ -1,7 +1,7 @@
 const uid=()=>crypto.randomUUID();
 export const newPair=(points=.25)=>({id:uid(),points,left:{id:uid(),text:''},right:{id:uid(),text:''}});
 export const newMatch=(points)=>({id:uid(),type:'matching',prompt:'Nối các cặp phù hợp.',pairs:[newPair(points)],links:{},shuffleRight:true,mediaIds:[]});
-export const total=pairs=>Number(pairs.reduce((sum,p)=>sum+Number(p.points||0),0).toFixed(2));
+export const total=pairs=>Number(pairs.reduce((sum,p)=>sum+(p.isExample?0:Number(p.points||0)),0).toFixed(2));
 
 export function groupTask(task){
   const rows=(task.questions||[]).filter(q=>q.type==='matching_pair'&&!q.isExample);
@@ -43,17 +43,22 @@ export function connect(links,left,right){
   return next;
 }
 export function projectMatch(q,media){
-  const column=side=>q.pairs.map(p=>{
-    const item=p[side];
-    return {id:item.id,text:item.text||'',imageUrl:media[item.mediaId]?.dataUrl||''};
-  });
-  return {matching:{left:column('left'),right:column('right'),shuffleLeft:!!q.shuffleLeft,shuffleRight:!!q.shuffleRight},
-    matchKey:q.pairs.map(p=>({id:p.id,leftId:p.left.id,rightId:q.links[p.left.id]||'',points:p.points===''?NaN:Number(p.points)})),points:total(q.pairs)};
+  const project=item=>({id:item.id,text:item.text||'',imageUrl:media[item.mediaId]?.dataUrl||''});
+  const right=q.pairs.map(p=>project(p.right));
+  const examples=q.pairs.filter(p=>p.isExample).map(p=>({
+    id:p.id,left:project(p.left),right:right.find(item=>item.id===q.links[p.left.id]) || null,
+  }));
+  const reserved=new Set(examples.map(sample=>sample.right?.id));
+  const graded=q.pairs.filter(p=>!p.isExample);
+  return {matching:{left:graded.map(p=>project(p.left)),right:right.filter(item=>!reserved.has(item.id)),
+    shuffleLeft:!!q.shuffleLeft,shuffleRight:!!q.shuffleRight,...(examples.length?{examples}:{})},
+    matchKey:graded.map(p=>({id:p.id,leftId:p.left.id,rightId:q.links[p.left.id]||'',points:p.points===''?NaN:Number(p.points)})),points:total(graded)};
 }
 export function validMatch({matching:m,matchKey:k}){
+  const filled=x=>Boolean(x?.text?.trim()||x?.imageUrl);
   const ids=new Set(m.right.map(x=>x.id));
   return k.length>0&&k.length===m.left.length&&k.length===ids.size&&
-    [...m.left,...m.right].every(x=>x.text.trim()||x.imageUrl)&&
+    [...m.left,...m.right].every(filled)&&(m.examples||[]).every(sample=>filled(sample.left)&&filled(sample.right))&&
     k.every(p=>ids.delete(p.rightId)&&Number.isFinite(p.points)&&p.points>=0);
 }
 export const solution=q=>Object.fromEntries(q.matchKey.map(p=>[p.leftId,p.rightId]));

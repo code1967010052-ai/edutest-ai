@@ -21,7 +21,8 @@ export function QuestionScore({q,patch}){
     try {
       const scores = splitScore(points, pairs.length);
       warn('');
-      patch({ points, pairs: pairs.map((pair, index) => ({ ...pair, points: scores[index] })) });
+      let index=0;
+      patch({ points, pairs: q.pairs.map(pair => pair.isExample ? pair : { ...pair, points: scores[index++] }) });
     } catch (error) {
       warn(error.message);
     }

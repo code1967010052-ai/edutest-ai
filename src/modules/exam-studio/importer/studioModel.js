@@ -164,7 +164,8 @@ function questionImages(q) {
     ...(q.matching?.left||[]).map(x=>x.imageUrl),...(q.matching?.right||[]).map(x=>x.imageUrl),
     q.groupExampleImage,q.studioExampleImage,q.matching?.example?.imageUrl,
     ...[...(q.studioBinaryExamples||[]), ...(q.studioTrailingExamples||[])].flatMap(example =>
-      [example.imageUrl,...example.statements.map(statement=>statement.imageUrl)]),q.studioReading?.imageUrl];
+      [example.imageUrl,...example.statements.map(statement=>statement.imageUrl)]),q.studioReading?.imageUrl,
+    ...(q.matching?.examples||[]).flatMap(sample=>[sample.left.imageUrl,sample.right?.imageUrl])];
 }
 
 // Store editor structure without duplicating the image data already used by the exam.
@@ -271,7 +272,10 @@ export function studioIssues(exam){
           return [{...base,part:p.id,label:'cặp '+(i+1),side,field:side?'side':!Number.isFinite(p.points)||p.points<0?'pairPoints':'link'}];
         return [];
       });
-      if(rows.length)return rows;
+      const samples=(q.matching.examples||[]).flatMap(sample=>
+        [sample.left,sample.right].every(x=>x?.text?.trim()||x?.imageUrl) ? [] :
+          [{...base,part:sample.id,label:'cặp mẫu',field:'link'}]);
+      if(rows.length||samples.length)return [...rows,...samples];
     }
     if(q.type==='true_false'){
       const rows=q.statements.flatMap((st,i)=>['T','F'].includes(st.answer)?[]:[{...base,part:st.id,label:q.statements.length>1?'ý '+(i+1):''}]);
