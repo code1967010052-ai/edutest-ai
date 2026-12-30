@@ -7,10 +7,10 @@ export function singleBlank(text = '') {
   return parts.length === 2 ? parts : null;
 }
 
-export function ExamShortAnswer({question,number,value,onAnswer,Text}) {
+export function ExamShortAnswer({question,number,value,onAnswer,Text,english}) {
   const parts = singleBlank(question.prompt);
   const dialogue = parts && question.imageUrl ? parts[0].match(/^(.+?\?)\s*[-–—]?\s*(\S[\s\S]*)$/u) : null;
-  const input = <input type="text" aria-label={'Đáp án câu '+number}
+  const input = <input type="text" aria-label={(english ? 'Answer to question ' : 'Đáp án câu ')+number}
     className="exam-short-input" value={value ?? ''} onChange={e=>onAnswer(e.target.value)}
     placeholder={parts ? undefined : 'Nhập đáp án của bạn...'}/>;
   return <div className={question.imageUrl ? 'exam-short-answer exam-short-with-image' : 'exam-short-answer'}>

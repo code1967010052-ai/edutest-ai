@@ -13,17 +13,20 @@ function initialZoom() {
   }
 }
 
-export function ExamWorkspace({cards, completed, onFlag, busy, header, status, children}) {
+export function ExamWorkspace({cards, completed, onFlag, busy, header, status, english, children}) {
   const pane = useRef(null);
   const sheet = useRef(null);
-  const navToggle = useRef(null);
+  const nav = useRef(null);
   const adjust = useRef(null);
   const manualScroll = useRef(null);
   const [zoom, setZoom] = useState(initialZoom);
   const [active, setActive] = useState(0);
-  const [navOpen, setNavOpen] = useState(false);
   const activeIndex = Math.min(active, cards.length - 1);
   const current = cards[activeIndex];
+  const questionLabel = english ? 'Question' : 'Câu';
+  const listLabel = english ? 'Questions' : 'Câu hỏi';
+  const previousLabel = english ? 'Previous question' : 'Câu trước';
+  const nextLabel = english ? 'Next question' : 'Câu tiếp theo';
 
   useEffect(() => {
     const viewport = pane.current;
@@ -108,17 +111,18 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
     setActive(next < 0 ? Math.max(0, entries.length - 1) : next);
   }
 
-  function jump(index, fromList = false) {
+  function jump(index) {
     const viewport = pane.current;
     const entry = sheet.current?.children[index];
     if (!entry || !viewport) return;
     viewport.scrollTop += entry.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8;
     manualScroll.current = viewport.scrollTop;
     setActive(index);
-    if (fromList && navOpen) {
-      setNavOpen(false);
-      navToggle.current?.focus({preventScroll:true});
-    }
+  }
+
+  function reviewQuestions() {
+    const firstUnfinished = cards.findIndex(card=>!card.answered);
+    nav.current?.querySelectorAll('button')[firstUnfinished<0 ? activeIndex : firstUnfinished]?.focus();
   }
 
   const zoomControls = <div className="exam-tools" aria-label="Thu phóng đề">
@@ -134,18 +138,21 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
       <div className="exam-scroll" ref={pane} onScroll={updateActive}>
         <div className="exam-sheet" ref={sheet}>{children}</div>
       </div>
-      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} aria-label="Danh sách câu hỏi">
+      <aside id="exam-question-list" ref={nav} className="exam-nav" aria-label={listLabel}>
         <div className="exam-nav-heading">
-          <strong>Câu hỏi</strong>
-          <span>Đã làm {completed}/{cards.length}</span>
+          <strong>{listLabel}</strong>
+          <span className="exam-nav-progress"><Check size={15} aria-hidden="true"/>
+            <span className="exam-nav-word">{english ? 'Done' : 'Đã làm'}</span> {completed}/{cards.length}
+          </span>
+          <span className="exam-nav-word">{english ? 'Unfinished' : 'Chưa xong'} {cards.length-completed}</span>
         </div>
         <div className="exam-nav-numbers">
           {cards.map((card, index) => <button key={card.id} type="button"
-            onClick={() => jump(index, true)}
+            onClick={() => jump(index)}
             data-answered={card.answered}
             data-flagged={card.flagged}
             aria-current={index === activeIndex ? 'step' : undefined}
-            aria-label={`Câu ${index + 1}, ${card.answered ? 'đã làm' : 'chưa xong'}${card.flagged ? ', đã đánh dấu xem lại' : ''}`}>
+            aria-label={`${questionLabel} ${index + 1}, ${card.answered ? (english ? 'answered' : 'đã làm') : (english ? 'unfinished' : 'chưa xong')}${card.flagged ? (english ? ', flagged' : ', đã đánh dấu xem lại') : ''}`}>
             {index + 1}
             {card.answered && <Check className="exam-answered-icon" size={14} aria-hidden="true"/>}
             {card.flagged && <Bookmark className="exam-flagged-icon" size={13} fill="currentColor" aria-hidden="true"/>}
@@ -155,13 +162,13 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
       </aside>
     </div>
     <footer className="exam-footer" aria-label="Điều hướng bài thi">
-      <button type="button" disabled={!current || activeIndex === 0} onClick={() => jump(activeIndex - 1)} aria-label="Câu trước">
-        <ArrowLeft size={20}/><span className="exam-step-label">Câu trước</span>
+      <button type="button" disabled={!current || activeIndex === 0} onClick={() => jump(activeIndex - 1)} aria-label={previousLabel}>
+        <ArrowLeft size={20}/><span className="exam-step-label">{previousLabel}</span>
       </button>
       <div className="exam-review-actions">
-        <button type="button" className="exam-list-toggle" ref={navToggle} aria-controls="exam-question-list"
-          aria-expanded={navOpen} onClick={() => setNavOpen(open => !open)}>
-          <ListOrdered size={20}/><span>Xem lại</span>
+        <button type="button" className="exam-list-toggle" aria-controls="exam-question-list"
+          disabled={!cards.length} onClick={reviewQuestions}>
+          <ListOrdered size={20}/><span>{english ? 'Review' : 'Xem lại'}</span>
         </button>
         <button type="button" className="exam-footer-flag" disabled={!current} aria-pressed={Boolean(current?.flagged)}
           onClick={() => onFlag(current.id)} aria-label={current?.flagged ? 'Bỏ đánh dấu xem lại' : 'Đánh dấu xem lại'}>
@@ -169,8 +176,8 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
         </button>
       </div>
       <button type="button" className="exam-next" disabled={!current || activeIndex === cards.length - 1}
-        onClick={() => jump(activeIndex + 1)} aria-label="Câu tiếp theo">
-        <span className="exam-step-label">Câu tiếp theo</span><ArrowRight size={20}/>
+        onClick={() => jump(activeIndex + 1)} aria-label={nextLabel}>
+        <span className="exam-step-label">{nextLabel}</span><ArrowRight size={20}/>
       </button>
     </footer>
     </div>

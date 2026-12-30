@@ -6214,6 +6214,9 @@ useEffect(() => {
   // GIAO DIỆN LÀM BÀI THI (2 CỘT CUỘN ĐỘC LẬP + GIÁM SÁT CHỐNG GIAN LẬN + TOÁN HỌC)
   if (takingAssignment) {
     const qs = takingAssignment.exam.questions || [];
+    const english = isEnglishExam(takingAssignment.exam.subject || takingAssignment.subject);
+    const questionLabel = english ? 'Question' : 'Câu';
+    const taskLabel = english ? 'Task' : 'Bài';
     const pictureParts = q => q.listeningPictureKind && q.groupId
       ? qs.filter(item => item.groupId === q.groupId && item.listeningPictureKind === q.listeningPictureKind)
       : [];
@@ -6275,7 +6278,7 @@ useEffect(() => {
                 return (
                   <div key={q.id} className={`p-4 rounded-xl border ${q.type === 'essay' ? 'border-slate-200 bg-slate-50' : detail?.isCorrect ? 'border-emerald-300 bg-emerald-50/50' : 'border-red-300 bg-red-50/40'}`}>
                     <div className="flex items-center justify-between text-xs font-bold mb-1">
-                      <span>Câu {idx + 1} ({isBuilder(q)?(q.type===WORD?'Sắp xếp chữ':'Sắp xếp từ'):q.type==='matching'?'Nối cặp':QUESTION_TYPE_LABELS[q.type] || q.type})</span>
+                      <span>{questionLabel} {idx + 1} ({isBuilder(q)?(q.type===WORD?'Sắp xếp chữ':'Sắp xếp từ'):q.type==='matching'?'Nối cặp':QUESTION_TYPE_LABELS[q.type] || q.type})</span>
                       <span>{q.type === 'essay' ? 'Tự luận' : `${detail?.earned || 0}/${detail?.maxPoints} điểm`}</span>
                     </div>
                     <div className="text-sm text-slate-800 mb-2" dangerouslySetInnerHTML={{ __html: q.prompt }} />
@@ -6459,7 +6462,7 @@ useEffect(() => {
           </div>
         )}
 
-        <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)}
+        <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)} english={english}
           header={zoomControls=><header className="exam-top">
           <div className="exam-brand"><TeacherBrand/></div>
           <div className="exam-title-block">
@@ -6506,13 +6509,15 @@ useEffect(() => {
                   ((shortAnswer&&singleBlank(q.prompt)) || (textChoices&&!prompt&&q.options.every(option=>String(option).length<=32)));
 
                 return (
-                  <section key={q.id} className="exam-entry" aria-label={'Câu '+cardNumber}>
+                  <section key={q.id} className="exam-entry" aria-label={questionLabel+' '+cardNumber}>
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
-                      const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
+                      const rawTitle = q.groupTitle || taskLabel;
                       const expectedMatch = rawTitle.match(/\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)/i);
                       const expectedPoints = expectedMatch ? Number(expectedMatch[1].replace(',', '.')) : null;
-                      const titles = rawTitle.split(' · ').map(part=>part.replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*(?:điểm|pts?\.?|points?)\s*\)/gi, '').trim()).filter(Boolean);
+                      const titles = rawTitle.split(' · ').map(part=>part.trim()
+                        .replace(/^(?:task|question|câu|bài)(?=\s+(?:\d+\b|[IVXLCDM]+\b))/i,taskLabel)
+                        .replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*(?:điểm|pts?\.?|points?)\s*\)/gi, '').trim()).filter(Boolean);
                       const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
                       const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
@@ -6546,7 +6551,7 @@ useEffect(() => {
                     <div id={`q-card-${idx}`} className={'exam-card bg-white rounded-2xl border border-slate-200'+(rowLayout?' exam-compact-row':'')}>
                       <div className="exam-heading">
                         <div className="exam-card-number">
-                          <h2>Câu {cardNumber}</h2>
+                          <h2>{questionLabel} {cardNumber}</h2>
                           {isTeacherPreview && <span>({(blankItems.length ? blankItems : pictureItems.length ? pictureItems : [q])
                             .reduce((sum,item)=>sum+Number(item.points || 0),0).toFixed(2)} điểm)</span>}
                           {flaggedQs[q.id] && <span className="exam-flag-note">Đã đánh dấu</span>}
@@ -6706,7 +6711,7 @@ useEffect(() => {
                         );
                       })()}
 
-                      {shortAnswer && <ExamShortAnswer question={q} number={cardNumber} Text={EduMathText}
+                      {shortAnswer && <ExamShortAnswer question={q} number={cardNumber} english={english} Text={EduMathText}
                         value={studentAnswers[q.id]} onAnswer={value=>setStudentAnswers(prev=>({...prev,[q.id]:value}))}/>}
 
                       {q.type === 'essay' && (

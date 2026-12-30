@@ -9,7 +9,7 @@ const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,f
   plugins:[{name:'memory',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
 const mod={},store=new Map(),submitted=[];
 const exam={title:'Bài mẫu',status:'published',questions:[
-  {id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:4},
+  {id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:4,groupId:'one',groupTitle:'Task 1'},
   {id:'q2',type:'short',prompt:'The colour is ____.',answer:'Black|Jet black',points:3},
   {id:'q3',type:'word_bank',prompt:'Write the sentence.',answer:'This is English book .',points:3}
 ]};
@@ -66,8 +66,13 @@ try{
   assert.equal(name().props.value,'Lê Đức An');
   await click('Bắt đầu thi');
   const radio=()=>tree.root.findAllByProps({type:'radio'})[0];
+  const square=label=>tree.root.findByProps({'aria-label':label});
+  assert(text(tree.root).includes('Bài 1'));
+  assert.equal(square('Câu 1, chưa xong').props['aria-current'],'step');
   assert(announcements.at(-1).includes('bắt đầu'));
   await act(async()=>radio().props.onChange());
+  assert.equal(square('Câu 1, đã làm').props['data-answered'],true);
+  assert.equal(square('Câu 2, chưa xong').props['data-answered'],false);
   assert.equal(tree.root.findByProps({className:'exam-inline-answer'}).findAllByType('input').length,1);
   const written=['Đáp án câu 2','Đáp án câu 3'].map(label=>tree.root.findByProps({'aria-label':label}));
   await act(async()=>{
@@ -100,7 +105,7 @@ try{
   assert(!text(tree.root).includes('đã dùng hết'));
   assert.equal(directoryReads,0);
   console.log('PASS guest name, attempt cap, scoring, reload + answers, deadline, separate names and no roster');
-  task.targetType='class';task.classIds=['3A'];
+  task.targetType='class';task.classIds=['3A'];task.subject='English';
   await mount();
   assert(text(tree.root).includes('Mã học sinh'));
   store.set('edutest_session_user_v1',JSON.stringify(student));
@@ -123,6 +128,8 @@ try{
   await click('Làm bài');
   assert(name().props.readOnly);
   await click('Bắt đầu thi');
+  assert.equal(square('Question 1, unfinished').props['aria-current'],'step');
+  assert(text(tree.root).includes('Task 1'));
   await click('Nộp bài');await click('Nộp ngay');
   assert.equal(submitted[1].studentId,'me');
   await click('Về Trang chủ học sinh');
