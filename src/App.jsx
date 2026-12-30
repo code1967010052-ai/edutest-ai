@@ -1,6 +1,6 @@
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
-import {ExamShortAnswer} from './components/ExamShortAnswer.jsx';
+import {ExamShortAnswer, singleBlank} from './components/ExamShortAnswer.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
 import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
@@ -6500,6 +6500,10 @@ useEffect(() => {
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
                 const shortAnswer = q.type === 'short' || q.type === 'word_bank';
                 const prompt = /^\s*(?:câu|question)\s+\d+[.:]?\s*$/i.test(q.prompt || '') ? '' : q.prompt;
+                const textChoices = q.type==='mcq'&&!pictureItems.length&&!q.optionImages?.some(Boolean);
+                const rowLayout = !reading&&!q.imageUrl&&!q.extraImages?.length&&!mediaInfo&&
+                  !q.studioAudio?.some(track=>track.scope==='Câu')&&
+                  ((shortAnswer&&singleBlank(q.prompt)) || (textChoices&&!prompt&&q.options.every(option=>String(option).length<=32)));
 
                 return (
                   <section key={q.id} className="exam-entry" aria-label={'Câu '+cardNumber}>
@@ -6512,17 +6516,20 @@ useEffect(() => {
                       const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
                       const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
-                        <div className="exam-group rounded-2xl border-2 border-blue-200 bg-blue-50 space-y-2">
-                          <div className="flex flex-wrap gap-2 items-center">
+                        <div className="exam-group" data-stem-after={textChoices||q.type==='matching'}>
+                          {q.groupStem && <div className="exam-group-stem">
+                            {q.studioAudio?.length>0 && <Volume2 className="exam-group-icon" aria-hidden="true"/>}
+                            <EduMathText content={q.groupStem} className="whitespace-pre-wrap" />
+                          </div>}
+                          <div className="exam-group-strip">
                             <div className="exam-group-titles">
-                              {titles[0] && <strong>{titles[0]}</strong>}
+                              {titles[0] && <strong className="exam-section-tag">{titles[0]}</strong>}
                               {[...new Set(titles.slice(1))].filter(title=>title!==titles[0]).map(title=><span key={title}>{title}</span>)}
                               {isTeacherPreview && <small>{Number(total.toFixed(2))} điểm</small>}
                             </div>
                             <StudioTracks shared questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
                           </div>
                           {isTeacherPreview && pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, tổng các ý: {Number(total.toFixed(2))} điểm.</div>}
-                          {q.groupStem && <EduMathText content={q.groupStem} className="whitespace-pre-wrap text-sm text-slate-800" />}
                           {q.studioExampleImage && <img src={q.studioExampleImage} alt="Ảnh ví dụ" className="max-h-32 max-w-full object-contain" />}
                           {!pictureItems.length && !q.studioBinaryExamples?.length && q.groupExample && <figure className="rounded-xl bg-white p-3 text-sm font-semibold">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
                         </div>
@@ -6536,7 +6543,7 @@ useEffect(() => {
                       </div>
                     )}
 
-                    <div id={`q-card-${idx}`} className="exam-card bg-white rounded-2xl border border-slate-200 shadow-sm">
+                    <div id={`q-card-${idx}`} className={'exam-card bg-white rounded-2xl border border-slate-200'+(rowLayout?' exam-compact-row':'')}>
                       <div className="exam-heading">
                         <div className="exam-card-number">
                           <h2>Câu {cardNumber}</h2>

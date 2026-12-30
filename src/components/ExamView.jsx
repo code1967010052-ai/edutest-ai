@@ -22,7 +22,6 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
   const [zoom, setZoom] = useState(initialZoom);
   const [active, setActive] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
-  const [navCollapsed, setNavCollapsed] = useState(false);
   const activeIndex = Math.min(active, cards.length - 1);
   const current = cards[activeIndex];
 
@@ -118,7 +117,7 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
     setActive(index);
     if (fromList && navOpen) {
       setNavOpen(false);
-      navToggle.current?.focus();
+      navToggle.current?.focus({preventScroll:true});
     }
   }
 
@@ -135,7 +134,7 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
       <div className="exam-scroll" ref={pane} onScroll={updateActive}>
         <div className="exam-sheet" ref={sheet}>{children}</div>
       </div>
-      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} data-collapsed={navCollapsed} aria-label="Danh sách câu hỏi">
+      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} aria-label="Danh sách câu hỏi">
         <div className="exam-nav-heading">
           <strong>Câu hỏi</strong>
           <span>Đã làm {completed}/{cards.length}</span>
@@ -159,20 +158,16 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, c
       <button type="button" disabled={!current || activeIndex === 0} onClick={() => jump(activeIndex - 1)} aria-label="Câu trước">
         <ArrowLeft size={20}/><span className="exam-step-label">Câu trước</span>
       </button>
-      <button type="button" className="exam-footer-flag" disabled={!current} aria-pressed={Boolean(current?.flagged)}
-        onClick={() => onFlag(current.id)} aria-label={current?.flagged ? 'Bỏ đánh dấu xem lại' : 'Đánh dấu xem lại'}>
-        <Bookmark size={19} fill={current?.flagged ? 'currentColor' : 'none'}/>
-        <span className="exam-flag-label">{current?.flagged ? 'Đã đánh dấu' : 'Đánh dấu xem lại'}</span>
-      </button>
-      <button type="button" className="exam-list-toggle" ref={navToggle} aria-controls="exam-question-list"
-        aria-expanded={navOpen} aria-label="Danh sách câu hỏi" onClick={() => setNavOpen(open => !open)}>
-        <ListOrdered size={20}/><span>{completed}/{cards.length}</span>
-      </button>
-      <button type="button" className="exam-list-desktop" aria-controls="exam-question-list"
-        aria-expanded={!navCollapsed} aria-label={navCollapsed ? 'Hiện danh sách câu hỏi' : 'Thu gọn danh sách câu hỏi'}
-        onClick={() => setNavCollapsed(collapsed=>!collapsed)}>
-        <ListOrdered size={20}/><span>{completed}/{cards.length}</span>
-      </button>
+      <div className="exam-review-actions">
+        <button type="button" className="exam-list-toggle" ref={navToggle} aria-controls="exam-question-list"
+          aria-expanded={navOpen} onClick={() => setNavOpen(open => !open)}>
+          <ListOrdered size={20}/><span>Xem lại</span>
+        </button>
+        <button type="button" className="exam-footer-flag" disabled={!current} aria-pressed={Boolean(current?.flagged)}
+          onClick={() => onFlag(current.id)} aria-label={current?.flagged ? 'Bỏ đánh dấu xem lại' : 'Đánh dấu xem lại'}>
+          <Bookmark size={19} fill={current?.flagged ? 'currentColor' : 'none'}/>
+        </button>
+      </div>
       <button type="button" className="exam-next" disabled={!current || activeIndex === cards.length - 1}
         onClick={() => jump(activeIndex + 1)} aria-label="Câu tiếp theo">
         <span className="exam-step-label">Câu tiếp theo</span><ArrowRight size={20}/>

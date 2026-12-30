@@ -9,6 +9,7 @@ export function singleBlank(text = '') {
 
 export function ExamShortAnswer({question,number,value,onAnswer,Text}) {
   const parts = singleBlank(question.prompt);
+  const dialogue = parts && question.imageUrl ? parts[0].match(/^(.+?\?)\s*[-–—]?\s*(\S[\s\S]*)$/u) : null;
   const input = <input type="text" aria-label={'Đáp án câu '+number}
     className="exam-short-input" value={value ?? ''} onChange={e=>onAnswer(e.target.value)}
     placeholder={parts ? undefined : 'Nhập đáp án của bạn...'}/>;
@@ -16,7 +17,8 @@ export function ExamShortAnswer({question,number,value,onAnswer,Text}) {
     {question.imageUrl && <ZoomImage src={question.imageUrl} label={'minh họa câu '+number}/>}
     <div className="exam-short-content">
       {question.prefixText && <Text content={question.prefixText} className="whitespace-pre-wrap"/>}
-      {parts ? <div className="exam-inline-answer">{parts[0]}{input}{parts[1]}</div> : <>
+      {dialogue && <div>{dialogue[1]}</div>}
+      {parts ? <div className="exam-inline-answer">{dialogue ? dialogue[2] : parts[0]}{input}{parts[1]}</div> : <>
         {question.prompt && <Text content={question.prompt} allowHtml className="whitespace-pre-wrap"/>}
         {input}
       </>}

@@ -2,6 +2,7 @@ import React from 'react';
 import {LockKeyhole} from 'lucide-react';
 import {tickCrossColors} from './tickCrossColors.js';
 import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
+import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 
 export default function ListeningPictureBoard({items, answers, setAnswers}) {
   const first = items[0];
@@ -36,9 +37,8 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
       {[...(example ? [null] : []), ...items].map((item, imageIndex) => (
         <div key={item?.id || 'example'} className="exam-tick-card" data-sample={!item}>
           <span className="exam-tick-number">{item ? imageIndex + (example ? 0 : 1) : <><LockKeyhole size={13} aria-hidden="true"/> Câu mẫu · Không tính điểm</>}</span>
-          {(item?item.imageUrl:example.groupExampleImage)&&<div className="grid h-24 w-full place-items-center">
-            {(item ? item.imageUrl : example.groupExampleImage) && <img src={item ? item.imageUrl : example.groupExampleImage} alt={item ? 'Hình '+(imageIndex + (example ? 0 : 1)) : 'Hình mẫu'} className="max-h-24 max-w-full object-contain"/>}
-          </div>}
+          {(item ? item.imageUrl : example.groupExampleImage) && <ZoomImage
+            src={item ? item.imageUrl : example.groupExampleImage} label={item ? 'hình '+(imageIndex + (example ? 0 : 1)) : 'hình mẫu'}/>}
           {item?.prompt&&item.prompt!==item.questionRef+'.'&&<p className="text-center whitespace-pre-wrap">{item.prompt}</p>}
           <div className="exam-tick-actions">
             {(item?.options || first.options).map((label,index) => {

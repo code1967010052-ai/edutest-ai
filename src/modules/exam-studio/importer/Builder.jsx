@@ -1,4 +1,5 @@
 import React,{useState} from 'react';
+import {GripVertical, RotateCcw} from 'lucide-react';
 import {WORD,builderKey,repunctuate,tile,generate,shuffle,projectBuilder,size,place,assembled,correctBuilder} from './builder.js';
 import './builder.css';
 
@@ -18,7 +19,7 @@ export function BuilderBoard({q,value,onChange,practice=false}){
     <div className="tile-row tile-bank" aria-label="Thẻ nguồn" onDragOver={e=>e.preventDefault()}
       onDrop={e=>{e.preventDefault();onChange(ids.filter(id=>id!==e.dataTransfer.getData('application/x-edutest-tile')));}}>
       {b.cards.filter(t=>!ids.includes(t.id)).map(t=><button type="button" key={t.id} {...drag(t.id)}
-        disabled={full} onClick={()=>move(t.id,ids.length)}>{t.text}</button>)}
+        disabled={full} onClick={()=>move(t.id,ids.length)}><GripVertical size={16} aria-hidden="true"/>{t.text}</button>)}
     </div>
     <div className="tile-row tile-answer" aria-label="Hàng đáp án">
       {b.groups.map((n,g)=><div className="tile-row tile-group" key={g}>
@@ -37,7 +38,7 @@ export function BuilderBoard({q,value,onChange,practice=false}){
     </div>
     <div className="tile-row">
       <span aria-live="polite">{ids.length}/{size(b)} {practice&&full&&q.answer&&(correctBuilder(q,ids)?'✓ Chính xác':'Hãy thử lại')}</span>
-      <button type="button" onClick={()=>onChange([])}>Làm lại</button>
+      <button type="button" onClick={()=>onChange([])}><RotateCcw size={16} aria-hidden="true"/> Làm lại</button>
     </div>
   </div>;
 }
