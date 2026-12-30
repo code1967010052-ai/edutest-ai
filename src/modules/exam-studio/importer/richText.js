@@ -113,8 +113,7 @@ export function handleFormatKeyDown(e, currentValue, onChangeValue) {
   onChangeValue(res.value);
   const restore = () => {
     try {
-      if (document.activeElement === el || el.focus) {
-        el.focus();
+      if (document.activeElement === el) {
         el.setSelectionRange(res.selectionStart, res.selectionEnd);
       }
     } catch (_) { /* ignore */ }

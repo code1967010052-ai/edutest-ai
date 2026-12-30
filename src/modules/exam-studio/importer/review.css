@@ -191,6 +191,7 @@ body:has(.primary-review.fixed) { overflow: hidden; }
   .primary-review nav button { padding: .4rem; }
   .primary-review .flex:not(.flex-col) { flex-wrap: wrap; }
 }
+[data-studio-editor-scroll]{overflow-anchor:none}
 .studio-reading-layout{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:1024px){
   .studio-reading-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}

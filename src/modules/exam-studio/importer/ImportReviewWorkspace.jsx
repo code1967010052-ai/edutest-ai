@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   Check, AlertTriangle, Volume2, Image as ImageIcon, Plus, Trash2,
   ChevronDown, ChevronLeft, ChevronRight, Sparkles, FileText, Copy, Menu, Minus, Scissors, MoreHorizontal
@@ -343,7 +343,7 @@ function DraggableOptionCard({ q, opt, oIdx, mediaMap, mediaList, change, patch,
 
 // Khung câu hỏi Matching kéo thả trực tiếp
 import {BinaryStyle} from '../../../components/BinaryStyle.jsx';
-function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
+function QuestionTypeSelect({q, patch, label='Dạng câu hỏi', onOpenReading}) {
   const isChoice = type => type === 'single_choice' || type === 'image_choice';
   const isText = type => ['short_answer','look_and_write','fill_in_blanks'].includes(type);
 
@@ -378,12 +378,13 @@ function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
     ? 'short_answer'
     : q.type === 'listen_tick_cross' ? 'true_false' : q.type;
   return <><select data-field="type" aria-label={label} value={displayType}
-    onChange={e=>changeType(e.target.value)}
+    onChange={e=>e.target.value==='open-reading' ? onOpenReading() : changeType(e.target.value)}
     className="min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold">
     {q.type==='matching' && <option value="matching">Nối cặp</option>}
     {q.type==='listen_and_number' && <option value="listen_and_number">Dạng cũ · Chọn Nối cặp để chuyển</option>}
     {PRIMARY_QUESTION_TYPE_OPTIONS.filter(option=>option.id!=='listen_tick_cross'&&(q.type!=='matching' || option.id!=='matching_pair')).map(option=>
       <option key={option.id} value={option.id}>{option.id==='true_false'?'Đúng / Sai (True / False, ✓ / ✗)':option.label}</option>)}
+    {onOpenReading && <option value="open-reading">Bài đọc (Reading) · Mở khung đoạn đọc</option>}
   </select>
   {q.type==='true_false'&&<BinaryStyle value={q.binaryStyle} onChange={binaryStyle=>{
     if(binaryStyle==='tick'&&!q.statements?.length){
@@ -394,7 +395,7 @@ function QuestionTypeSelect({q, patch, label='Dạng câu hỏi'}) {
   </>;
 }
 
-function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio }) {
+function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patch, upload, onBusy, onDelete, onDuplicate, crop, audioOpen, onToggleAudio, onOpenReading }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
     parent: task.id,
@@ -413,7 +414,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
           <span className="text-xs text-slate-400 select-none" title="Giữ và kéo toàn bộ khung câu hỏi để đổi vị trí">⋮⋮</span>
           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">Câu {q.questionRef}</span>
           <QuestionScore q={q} patch={patch} />
-          <QuestionTypeSelect q={q} patch={patch} label="Dạng câu hỏi nhóm nối"/>
+          <QuestionTypeSelect q={q} patch={patch} label="Dạng câu hỏi nhóm nối" onOpenReading={onOpenReading}/>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -469,7 +470,7 @@ function DraggableMatchingCard({ q, sec, task, mediaMap, mediaList, change, patc
 function DraggableQuestionCard({
   q, qIdx, sec, task, importDoc, mediaList, canCrop,
   change, patch, attachImage, upload, onBusy, onDelete, onDuplicate,
-  onStartCrop, audioOpen, onToggleAudio, reading,
+  onStartCrop, audioOpen, onToggleAudio, reading, onOpenReading,
 }) {
   const { props, dragClass } = useCardDrag({
     kind: 'questions',
@@ -507,7 +508,7 @@ function DraggableQuestionCard({
             {q.isExample ? 'Câu mẫu' : 'Câu ' + (q.questionRef || qIdx + 1)}
           </span>
           {!q.isExample && <QuestionScore q={q} patch={patch} />}
-          <QuestionTypeSelect q={q} patch={patch}/>
+          <QuestionTypeSelect q={q} patch={patch} onOpenReading={onOpenReading}/>
           {q.type === 'true_false' && <label className="inline-flex items-center gap-1 text-xs font-semibold">
             <input type="checkbox" checked={Boolean(q.isExample)}
               onChange={event => {
@@ -878,6 +879,11 @@ function DraggableTaskCard({
   const mode = readingMode(task);
   const selectedQuestion = task.questions.find(q=>q.id===selectedReadingId) || task.questions[0];
   const readingText = useRef(null);
+  const openReading = questionId => {
+    selectReading(questionId);
+    if (!mode) patch(task.id)({readingMode:'questions'});
+    requestAnimationFrame(() => readingText.current?.scrollIntoView?.({block:'nearest'}));
+  };
   const [previewReading, setPreviewReading] = useState(false);
   const [readingTotal, setReadingTotal] = useState(null);
   const [readingError, setReadingError] = useState('');
@@ -963,7 +969,7 @@ function DraggableTaskCard({
             placeholder="Nhập đề bài / hướng dẫn tiếng Anh và tiếng Việt..."
             value={task.instruction || ''}
             onKeyDown={(e) => handleFormatKeyDown(e, task.instruction || '', (val) => patch(task.id)({ instruction: val }))}
-            onChange={(e) => patch(task.id)({ instruction: e.target.value })}
+            onChange={(e) => patch(task.id)({ instruction: e.target.value, ...(mode && {readingMode:mode}) })}
           />
         </div>
         <button type="button"
@@ -1098,7 +1104,7 @@ function DraggableTaskCard({
                 })}
               </div> : <textarea ref={readingText} aria-label="Nội dung đoạn đọc" rows={7} value={task.passage || ''}
                 placeholder="Nhập hoặc dán đoạn đọc"
-                onChange={e=>updateReading({passage:e.target.value})}
+                onChange={e=>updateReading({passage:e.target.value, readingMode:mode})}
                 onPaste={e=>{
                   const image=Array.from(e.clipboardData?.files||[]).find(file=>file.type.startsWith('image/'));
                   if (image) {e.preventDefault();attachImage(task.id,image,{reading:true});}
@@ -1182,6 +1188,7 @@ function DraggableTaskCard({
                         }
                         audioOpen={Boolean(openAudioIds[q.id])}
                         onToggleAudio={() => toggleAudioId(q.id)}
+                        onOpenReading={() => openReading(q.id)}
                       />
                     ) : (
                       <DraggableQuestionCard
@@ -1203,6 +1210,7 @@ function DraggableTaskCard({
                         onStartCrop={onStartCrop}
                         audioOpen={Boolean(openAudioIds[q.id])}
                         onToggleAudio={() => toggleAudioId(q.id)}
+                        onOpenReading={() => openReading(q.id)}
                       />
                     )}
                     <InsertQuestionSlot onGroup={openTaskPicker} onClick={() => addQuestionToTask(sec.id, task.id, task, qIdx + 1)} />
@@ -1296,6 +1304,13 @@ export default function ImportReviewWorkspace({
   const pageContainerRef = useRef(null);
   const workspaceRef = useRef(null);
   const sourceFileInput = useRef(null);
+  const pendingEditorScroll = useRef(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingEditorScroll.current;
+    pendingEditorScroll.current = null;
+    if (pending?.field === document.activeElement) pending.pane.scrollTop = pending.top;
+  }, [importDoc]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -2076,7 +2091,12 @@ export default function ImportReviewWorkspace({
             <Scores doc={importDoc} summary={summary} change={onChangeDoc} />
           </div>
 
-          <div data-studio-editor-scroll className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 space-y-3.5">
+          <div data-studio-editor-scroll className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 space-y-3.5"
+            onChangeCapture={e => {
+              if (e.nativeEvent.inputType?.startsWith('delete') && e.target.matches('textarea, input[type="text"], input:not([type])')) {
+                pendingEditorScroll.current = {field:e.target, pane:e.currentTarget, top:e.currentTarget.scrollTop};
+              }
+            }}>
             {importNotice && <div role="status" className="text-xs text-amber-800 p-2 rounded bg-amber-50">{importNotice}</div>}
             {importDoc.aiReview && (
               <p role="alert" className="rounded bg-amber-50 p-3 text-xs">
