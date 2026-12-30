@@ -1293,7 +1293,7 @@ export default function ImportReviewWorkspace({
   useLayoutEffect(() => {
     const pending = pendingEditorScroll.current;
     pendingEditorScroll.current = null;
-    if (pending?.field === document.activeElement) pending.pane.scrollTop = pending.top;
+    if (pending && pending.field === document.activeElement) pending.pane.scrollTop = pending.top;
   }, [importDoc]);
 
   useEffect(() => {
