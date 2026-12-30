@@ -1,5 +1,6 @@
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
+import {compareSubmissionNames, matchesSubmissionName} from './components/submissionNames.js';
 import {ExamShortAnswer, singleBlank} from './components/ExamShortAnswer.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
 import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
@@ -2267,6 +2268,7 @@ export default function App() {
   const [assignFilterClassId, setAssignFilterClassId] = useState('all');
   const [assignSearchQuery, setAssignSearchQuery] = useState('');
   const [subSearchQuery, setSubSearchQuery] = useState('');
+  const [subNameOrder, setSubNameOrder] = useState('');
   const [subStatusFilter, setSubStatusFilter] = useState('all');
   const [gradingSubmission, setGradingSubmission] = useState(null);
   const [manualEssayScores, setManualEssayScores] = useState({});
@@ -11197,12 +11199,11 @@ useEffect(() => {
             const targetExam = exams.find(e => e.id === activeAssignment.examId);
             const qs = targetExam?.questions || [];
             const filteredSubs = assignSubs.filter(s => {
-              const matchQ = !subSearchQuery.trim()
-                || s.studentName.toLowerCase().includes(subSearchQuery.trim().toLowerCase())
-                || (s.studentCode || '').toLowerCase().includes(subSearchQuery.trim().toLowerCase());
+              const matchQ = matchesSubmissionName(s,subSearchQuery);
               const matchStatus = subStatusFilter === 'all' || s.status === subStatusFilter;
               return matchQ && matchStatus;
             });
+            if(subNameOrder) filteredSubs.sort((a,b)=>compareSubmissionNames(a,b,subNameOrder));
             const shareUrl = `${window.location.origin}/?exam=${activeAssignment.shareCode || activeAssignment.id}`;
 
             // Danh sách học sinh đang làm / chưa nộp thuộc đợt giao này
@@ -11559,9 +11560,16 @@ useEffect(() => {
                                 value={subSearchQuery}
                                 onChange={e => setSubSearchQuery(e.target.value)}
                                 placeholder="Tìm Tên hoặc Mã HS..."
+                                aria-label="Tìm theo tên hoặc mã học sinh"
                                 className="pl-9 pr-3 py-1.5 border border-slate-200 rounded-xl text-xs outline-none"
                               />
                             </div>
+                            <select aria-label="Sắp xếp bài nộp" value={subNameOrder} onChange={e=>setSubNameOrder(e.target.value)}
+                              className="px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-semibold outline-none">
+                              <option value="">Thứ tự mặc định</option>
+                              <option value="az">Họ tên A–Z</option>
+                              <option value="za">Họ tên Z–A</option>
+                            </select>
                             <select
                               value={subStatusFilter}
                               onChange={e => setSubStatusFilter(e.target.value)}
@@ -11576,7 +11584,7 @@ useEffect(() => {
 
                         {filteredSubs.length === 0 ? (
                           <div className="text-center py-10 space-y-3">
-                            <p className="text-sm text-slate-500">Chưa có bài nộp nào. Hãy bấm "Copy link gửi học sinh" để gửi cho lớp.</p>
+                            <p className="text-sm text-slate-500">{assignSubs.length ? 'Không có bài nộp phù hợp.' : 'Chưa có bài nộp nào.'}</p>
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

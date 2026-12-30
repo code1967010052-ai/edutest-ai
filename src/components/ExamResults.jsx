@@ -1,10 +1,10 @@
 import React, {useState} from 'react';
 import {ArrowLeft, CheckSquare, Clock, Download, Edit3, FileText, Filter, LayoutGrid, List, Search, Share2, Trash2, Trophy, Users} from 'lucide-react';
 import { TeacherArt } from './TeacherDesign.jsx';
+import {compareSubmissionNames, matchesSubmissionName} from './submissionNames.js';
 
 const control = 'inline-flex items-center gap-2 border border-slate-200 rounded-lg bg-white py-2 px-3 text-xs font-semibold hover:bg-blue-50 disabled:opacity-50';
 const menu = 'w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-slate-100 text-slate-800 font-semibold text-sm rounded-xl';
-const normalize = value => String(value || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/đ/g,'d').trim();
 const time = value => value == null ? '—' : Math.floor(value/60)+' phút '+value%60+' giây';
 const date = value => value ? new Date(value).toLocaleString('vi-VN') : '—';
 
@@ -19,6 +19,7 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
   loadExcel,manage,previewButton,gradeButton,editButtons,assignButton,sheetButton,children}) {
   const [page,setPage] = useState('results');
   const [term,setTerm] = useState('');
+  const [nameOrder,setNameOrder] = useState('');
   const [group,setGroup] = useState('');
   const [round,setRound] = useState('');
   const [filter,setFilter] = useState('');
@@ -48,13 +49,15 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
     }).reverse();
   const found = rows.filter(({sub,className})=>
     (!group || className===group) && (!filter || sub.status===filter) &&
-    normalize([sub.studentName,sub.studentCode].join(' ')).includes(normalize(term)));
+    matchesSubmissionName(sub,term));
   const ranking = page==='rank';
   const sorted = found.filter(r=>r.sub.finalScore!=null).sort((a,b)=>
     b.sub.finalScore-a.sub.finalScore || (a.sub.durationSeconds??Infinity)-(b.sub.durationSeconds??Infinity));
   const best = new Map();
   for(const row of sorted) if(!best.has(row.sub.studentId)) best.set(row.sub.studentId,row);
-  const visible = ranking ? [...best.values()] : found;
+  const visible = ranking ? [...best.values()] : nameOrder
+    ? [...found].sort((a,b)=>compareSubmissionNames(a.sub,b.sub,nameOrder))
+    : found;
   const chosen = visible.filter(r=>selected.includes(r.sub.id));
   const all = visible.length>0 && chosen.length===visible.length;
   function change(setter,value){
@@ -128,8 +131,13 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
           {ranking?'Bảng xếp hạng':'Danh sách đã thi'} ({visible.length}/{ranking?new Set(rows.filter(r=>r.sub.finalScore!=null).map(r=>r.sub.studentId)).size:rows.length})
         </h2>
         <label className="flex items-center gap-2 border rounded-lg px-3 text-slate-500 min-w-0">
-          <Search size={15}/><input type="search" aria-label="Tìm kiếm theo tên" className="text-sm py-2 min-w-0" placeholder="Tìm kiếm theo tên" value={term} onChange={e=>change(setTerm,e.target.value)}/>
+          <Search size={15}/><input type="search" aria-label="Tìm theo tên hoặc mã học sinh" className="text-sm py-2 min-w-0" placeholder="Tìm tên hoặc mã học sinh" value={term} onChange={e=>change(setTerm,e.target.value)}/>
         </label>
+        {!ranking&&<select aria-label="Sắp xếp bài nộp" value={nameOrder} className={control} onChange={e=>setNameOrder(e.target.value)}>
+          <option value="">Mới nộp trước</option>
+          <option value="az">Họ tên A–Z</option>
+          <option value="za">Họ tên Z–A</option>
+        </select>}
         <button className={control} aria-expanded={filtersOpen} onClick={()=>setFiltersOpen(!filtersOpen)}><Filter size={15}/>Bộ lọc{filter?' •':''}</button>
         <button className={control} aria-label={compact?'Dạng thẻ':'Dạng danh sách'} onClick={()=>setCompact(!compact)}>{compact?<LayoutGrid size={16}/>:<List size={16}/>}</button>
       </div>
