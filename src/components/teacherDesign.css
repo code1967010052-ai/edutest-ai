@@ -92,9 +92,9 @@
 .teacher-report-meta{color:var(--teacher-muted);font-size:.86rem}
 .teacher-report-meta span{display:inline-flex;align-items:center;gap:5px}
 .teacher-studio .teacher-studio-frame{background:#f1f5fd;padding:8px;gap:0}
-.teacher-studio nav.teacher-studio-tools button,.teacher-studio .studio-actions button{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 10px;border:1px solid #cad9f5;background:white;color:#19315a;border-radius:8px}
-.teacher-studio nav.teacher-studio-tools button:enabled:hover{background:#e7efff}
-.teacher-studio-tools button:disabled,.teacher-icon-button:disabled{opacity:.45}
+.teacher-studio .studio-actions button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 12px;border:1px solid #cad9f5;background:white;color:#19315a;border-radius:8px}
+.teacher-studio .studio-actions button:enabled:hover{filter:brightness(.97)}
+.teacher-studio button:disabled,.teacher-icon-button:disabled{opacity:.45}
 .teacher-studio .studio-actions button:last-child{background:#124af5;color:white;border-color:#124af5}
 .teacher-studio .studio-actions button:nth-last-child(2){background:white;color:#111848}
 .teacher-icon-button{min-height:31px;padding:3px 7px;font-size:.75rem}
@@ -107,11 +107,28 @@
 .teacher-studio .studio-insert-btn{color:#194cdb;border-color:#a3baf4}
 .teacher-studio .studio-insert-btn:hover{background:#e8f0ff}
 .teacher-studio-options{display:flex;flex-wrap:wrap;align-items:start;gap:8px}
-.teacher-studio-options>details{padding:7px 11px;margin:0;font-size:.8rem;border:1px solid #ccd9f3}
+.teacher-studio-options>details{padding:7px 11px;margin:0;font-size:.8rem;border:1px solid #ccd9f3;max-width:100%}
 .teacher-studio-options>details[open]{width:100%}
 .teacher-studio-options summary{cursor:pointer;font-weight:700}
-.teacher-studio-header{max-height:30dvh}
-.teacher-studio .teacher-studio-header .studio-actions button{min-height:34px}
+.teacher-studio-options summary svg{display:inline-block;vertical-align:middle;margin-right:4px;color:#1452ed}
+.teacher-studio-header{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;flex-shrink:0;background:#f1f5fd;padding:10px 14px}
+.teacher-studio-heading{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 18rem}
+.teacher-studio-heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:1px solid #cad9f5;padding-left:10px;font-size:clamp(1rem,2vw,1.45rem);line-height:1.3;font-weight:800;color:#101b40}
+.teacher-studio-heading .teacher-outline{min-height:36px;padding:5px 9px;white-space:nowrap}
+.teacher-studio-heading .studio-mobile-menu{flex:none;width:36px;padding:0}
+.studio-header-actions{display:flex;flex-direction:column;gap:4px;min-width:0}
+.studio-editor-toolbar,.studio-scores,.studio-history-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px}
+.studio-editor-toolbar{padding:8px 12px;border-bottom:1px solid #e0e8f6;justify-content:space-between;flex-shrink:0;color:#101b40}
+.studio-editor-toolbar .teacher-outline,.studio-folder-control{min-height:34px;padding:4px 9px;font-size:.78rem}
+.studio-scores{font-size:.83rem}
+.studio-scores label{display:inline-flex;align-items:center;gap:6px;font-weight:750}
+.studio-scores label svg,.studio-divide{color:#1452ed}
+.studio-editor-toolbar .studio-divide{background:#edf3ff}
+.studio-title-field{display:flex;align-items:center;gap:12px;color:#101b40;font-size:.875rem;font-weight:750}
+.studio-title-field input{flex:1;min-width:0;border:1px solid #cad9f5;border-radius:8px;padding:7px 10px;color:#101b40;font-weight:500;background:white}
+.studio-folder-control select{min-width:0;max-width:100%;background:transparent}
+@media(min-width:1024px){.teacher-studio-heading .studio-mobile-menu{display:none}}
+@media(max-width:1023px){.studio-source-panel{flex:0 1 40%}}
 @media(max-width:1200px){.teacher-create-modes{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){
   .teacher-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -120,7 +137,8 @@
   .teacher-quick-action{min-height:126px;padding:12px}
   .teacher-quick-action img{width:41%;height:84%}
   .teacher-material-items{grid-template-columns:1fr}
-  .teacher-studio .teacher-studio-header{max-height:36dvh}
+  .teacher-studio-header{padding:8px}
+  .teacher-studio-header .studio-actions{width:100%}
   .teacher-studio .teacher-studio-header .studio-actions button{font-size:.7rem;padding:4px 6px}
   .teacher-studio .teacher-studio-header .studio-actions svg{width:13px}
   .teacher-studio .teacher-studio-frame{gap:5px;padding:5px}

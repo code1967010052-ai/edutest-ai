@@ -1,5 +1,6 @@
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
+import {ExamShortAnswer} from './components/ExamShortAnswer.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
 import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
@@ -6458,10 +6459,15 @@ useEffect(() => {
           </div>
         )}
 
-        <header className="exam-top">
+        <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)}
+          header={zoomControls=><header className="exam-top">
           <div className="exam-brand"><TeacherBrand/></div>
-          <h1 title={takingAssignment.examTitle}>{takingAssignment.examTitle}</h1>
+          <div className="exam-title-block">
+            <h1 title={takingAssignment.examTitle}>{takingAssignment.examTitle}</h1>
+            <div>{currentUser.name} · Đã làm {completedCards}/{cards.length}</div>
+          </div>
           <div className="exam-top-actions">
+            {zoomControls}
             <div className="exam-timer" role="timer" aria-label="Thời gian còn lại" data-low={timeLeft < 300}>
               <Clock size={18} aria-hidden="true"/>
               {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
@@ -6477,13 +6483,11 @@ useEffect(() => {
               {isTeacherPreview ? 'Chấm thử' : sending?'Đang gửi…':queued?'Nộp bài lại':'Nộp bài'}
             </button>
           </div>
-        </header>
-
-        {!isTeacherPreview&&<div role="status" className={(!networkUp||queued||saveStatus.startsWith('Không'))?'bg-amber-100 p-2 text-sm text-amber-950':'bg-emerald-50 px-3 text-xs text-emerald-900'}>
+          </header>}
+          status={!isTeacherPreview&&<div role="status" className={(!networkUp||queued||saveStatus.startsWith('Không'))?'bg-amber-100 p-2 text-sm text-amber-950':'bg-emerald-50 px-3 text-xs text-emerald-900'}>
           {saveStatus} · {!networkUp?'Mất mạng. Giữ trang này mở. ':''}
           {queued?(sending?'Đang chờ máy chủ xác nhận. Đừng đóng trang.':sendError||(takingAssignment.v3?'Đã khóa đáp án, sẽ gửi lại khi có mạng.':'Khi có mạng, bấm Nộp bài lại.')):networkUp?'Chưa nộp bài':'Em có thể tiếp tục làm bài.'}
-        </div>}
-        <ExamWorkspace key={takingAssignment.id} cards={cards} completed={completedCards} onFlag={toggleFlag} busy={Boolean(queued)}>
+          </div>}>
               {qs.map((q, idx) => {
                 const pictureItems = pictureParts(q);
                 const blankItems = readingParts(q);
@@ -6494,6 +6498,8 @@ useEffect(() => {
                 const mediaInfo = q.studioAudio ? null : getEmbeddedMediaInfo(q.mediaUrl);
                 const playCount = audioPlayCounts[q.id] || 0;
                 const playLocked = q.maxPlays > 0 && playCount >= q.maxPlays;
+                const shortAnswer = q.type === 'short' || q.type === 'word_bank';
+                const prompt = /^\s*(?:câu|question)\s+\d+[.:]?\s*$/i.test(q.prompt || '') ? '' : q.prompt;
 
                 return (
                   <section key={q.id} className="exam-entry" aria-label={'Câu '+cardNumber}>
@@ -6502,13 +6508,17 @@ useEffect(() => {
                       const rawTitle = q.groupTitle || 'Nhóm câu hỏi';
                       const expectedMatch = rawTitle.match(/\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)/i);
                       const expectedPoints = expectedMatch ? Number(expectedMatch[1].replace(',', '.')) : null;
-                      const title = rawTitle.replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*điểm\s*\)/gi, '').trim();
+                      const titles = rawTitle.split(' · ').map(part=>part.replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*(?:điểm|pts?\.?|points?)\s*\)/gi, '').trim()).filter(Boolean);
                       const total = related.reduce((sum, part) => sum + Number(part.points || 0), 0);
                       const pointMismatch = expectedPoints !== null && Math.abs(total - expectedPoints) > 0.015;
                       return (
                         <div className="exam-group rounded-2xl border-2 border-blue-200 bg-blue-50 space-y-2">
                           <div className="flex flex-wrap gap-2 items-center">
-                            <strong>{title}{isTeacherPreview && ' · '+Number(total.toFixed(2))+' điểm'}</strong>
+                            <div className="exam-group-titles">
+                              {titles[0] && <strong>{titles[0]}</strong>}
+                              {[...new Set(titles.slice(1))].filter(title=>title!==titles[0]).map(title=><span key={title}>{title}</span>)}
+                              {isTeacherPreview && <small>{Number(total.toFixed(2))} điểm</small>}
+                            </div>
                             <StudioTracks shared questions={qs} index={idx} counts={audioPlayCounts} setCounts={setAudioPlayCounts}/>
                           </div>
                           {isTeacherPreview && pointMismatch && <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">⚠️ Điểm gốc của nhóm: {expectedPoints} điểm, tổng các ý: {Number(total.toFixed(2))} điểm.</div>}
@@ -6577,7 +6587,7 @@ useEffect(() => {
                         onAnswer={(id,value)=>setStudentAnswers(prev=>({...prev,[id]:value}))}/>
                       : pictureItems.length ? <ListeningPictureBoard items={pictureItems} answers={studentAnswers} setAnswers={setStudentAnswers}/> : <>
                       <div className={reading ? 'reading-question-layout' : 'contents'}>
-                      {reading && <details className="reading-passage-toggle" open>
+                      {reading && <details className="reading-passage-toggle" open={Boolean(q.studioReading)}>
                         <summary className="cursor-pointer font-semibold text-blue-800">Xem đoạn đọc</summary>
                         <ReadingSource reading={reading} Text={EduMathText}/>
                       </details>}
@@ -6588,7 +6598,7 @@ useEffect(() => {
                         <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
                         <BuilderBoard q={q} value={studentAnswers[q.id]} onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>
                       </div>}
-                      {!isBuilder(q)&&q.type!=='true_false' && q.imageUrl && (
+                      {!shortAnswer && !isBuilder(q)&&q.type!=='true_false' && q.imageUrl && (
                         <div className="exam-illustration border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
                           <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
                         </div>
@@ -6606,11 +6616,11 @@ useEffect(() => {
 
                       {q.type === 'mcq' && (
                         <>
-                          {q.prompt && (
-                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
+                          {prompt && (
+                            <EduMathText content={prompt} allowHtml className="exam-question-text" />
                           )}
                           <div className={'exam-choices '+(q.optionImages?.some(Boolean)?'exam-pictures':'')}
-                            style={{'--columns':q.options.some(opt=>String(opt).length>55)?2:Math.min(q.options.length,4)}}>
+                            style={{'--columns':q.options.some(opt=>String(opt).length>95)?1:q.options.some(opt=>String(opt).length>32)?2:Math.min(q.options.length,4)}}>
                             {q.options.map((opt, oIdx) => {
                               const selected = indices(studentAnswers[q.id]).includes(oIdx);
                               return (
@@ -6689,27 +6699,8 @@ useEffect(() => {
                         );
                       })()}
 
-                      {(q.type === 'short' || q.type === 'word_bank') && (
-                        <>
-                          {q.prompt && (
-                            <EduMathText content={q.prompt} allowHtml className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed" />
-                          )}
-                          <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2">
-                            {q.prefixText && (
-                              <span className="px-3 py-2.5 bg-slate-100 border border-slate-200 rounded-xl font-semibold text-slate-800 shrink-0">
-                                {q.prefixText}
-                              </span>
-                            )}
-                            <input
-                              type="text"
-                              value={studentAnswers[q.id] || ''}
-                              onChange={e => setStudentAnswers(prev => ({ ...prev, [q.id]: e.target.value }))}
-                              placeholder="Nhập đáp án của bạn..."
-                              className="flex-1 px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"
-                            />
-                          </div>
-                        </>
-                      )}
+                      {shortAnswer && <ExamShortAnswer question={q} number={cardNumber} Text={EduMathText}
+                        value={studentAnswers[q.id]} onAnswer={value=>setStudentAnswers(prev=>({...prev,[q.id]:value}))}/>}
 
                       {q.type === 'essay' && (
                         <div className="space-y-3">
@@ -6977,7 +6968,7 @@ useEffect(() => {
       {/* MAIN VIEWPORT */}
       <div className={`flex-1 flex flex-col min-w-0 relative z-10 ${studioVisible ? 'h-[100dvh]' : ''}`}>
         {/* TOP HEADER BAR */}
-        <header className="teacher-topbar sticky top-0 z-20 shrink-0 px-3 sm:px-5 py-2">
+        {!studioVisible && <header className="teacher-topbar sticky top-0 z-20 shrink-0 px-3 sm:px-5 py-2">
           <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,auto)_minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 md:gap-x-4 gap-y-2.5">
             {/* Nút mở menu trên Mobile & Tablet */}
             <button
@@ -7292,11 +7283,12 @@ useEffect(() => {
               </div>
             )}
           </div>
-        </header>
+        </header>}
 
         {studioVisible ? (
           <ImportReviewWorkspace
             embedded
+            onToggleMobileSidebar={() => setSidebarOpen(true)}
             importDoc={primaryImportDoc}
             draft={reviewDraft}
             onChangeDoc={reviewDraft.change}

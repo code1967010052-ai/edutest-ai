@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   Check, AlertTriangle, Volume2, Image as ImageIcon, Plus, Trash2,
-  ChevronDown, ChevronLeft, ChevronRight, Sparkles, FileText, Copy, Menu, Minus, Scissors, MoreHorizontal
+  ChevronDown, ChevronLeft, ChevronRight, Sparkles, FileText, Copy, Menu, Minus, Scissors, MoreHorizontal,
+  ArrowLeft, Undo2, Redo2, PanelLeftClose, PanelLeftOpen
 } from 'lucide-react';
 import {
   PRIMARY_TASK_TYPES,
@@ -22,7 +23,7 @@ import {
 } from './mediaOrder.js';
 import { estimateImportDocFirestoreBytes, formatBytes } from './mediaBudget.js';
 
-import { FrontMatter, moveBlock, newTask } from './ReviewBlocks.jsx';
+import { newTask } from './ReviewBlocks.jsx';
 import './review.css';
 import {
   StudioActions, ExitDialog, StudioMeta,
@@ -1240,7 +1241,7 @@ export default function ImportReviewWorkspace({
     Boolean(source.pages?.some((p) => p.previewUrl || p.docxBlocks?.length)) ||
     Object.keys(source.mediaMap || {}).length > 0 || Boolean(loadSource);
   const [hidden, setHidden] = useState(!hasVisualSource);
-  const [splitPct, setSplitPct] = useState(40); // Mặc định 40% đề gốc / 60% biên tập
+  const [splitPct, setSplitPct] = useState(36);
   const [resizing, setResizing] = useState(false);
   const [isDesktop, setIsDesktop] = useState(
     () => (typeof window === 'undefined' ? true : window.innerWidth >= 1024)
@@ -1344,7 +1345,6 @@ export default function ImportReviewWorkspace({
     [importDoc.mediaMap, importDoc.pages, importDoc.sections]
   );
 
-  const move = (block, from, to, taskId) => onChangeDoc(moveBlock(importDoc, block, from, to, taskId, defaultPoints));
   const [exit, setExit] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [uploads, setUploads] = useState(0);
@@ -1388,7 +1388,6 @@ export default function ImportReviewWorkspace({
   };
   const actions = {
     busy,
-    leave,
     save: () => run(saveDraft),
     preview: () => run(onPreview),
     publish: () => run(onPublish),
@@ -1718,21 +1717,22 @@ export default function ImportReviewWorkspace({
 
   return (
     <div className={rootLayoutClass}>
-      <nav className="teacher-studio-tools flex flex-wrap items-center gap-2 px-3 py-1.5 bg-blue-50 border-b border-blue-100 text-slate-800 text-xs font-bold shrink-0">
-        {embedded && onToggleMobileSidebar && (
-          <button
-            type="button"
-            onClick={onToggleMobileSidebar}
-            className="lg:hidden inline-flex items-center justify-center"
-            aria-label="Mở thanh điều hướng"
-          >
-            <Menu className="w-4 h-4" />
+      <header className="teacher-studio-header">
+        <div className="teacher-studio-heading">
+          {embedded && onToggleMobileSidebar && (
+            <button type="button" onClick={onToggleMobileSidebar} className="teacher-outline studio-mobile-menu"
+              aria-label="Mở thanh điều hướng"><Menu size={16}/></button>
+          )}
+          <button type="button" disabled={busy} onClick={leave} className="teacher-outline shrink-0">
+            <ArrowLeft size={16} aria-hidden="true"/> Quay lại
           </button>
-        )}
-        <button type="button" onClick={() => setHidden(!hidden)}>{hidden ? 'Hiện' : 'Ẩn'} đề gốc</button>
-        <button type="button" disabled={!draft.undo} onClick={draft.undo}>↶ Hoàn tác</button>
-        <button type="button" disabled={!draft.redo} onClick={draft.redo}>↷ Làm lại</button>
-      </nav>
+          <h1 title={importDoc.title}>{importDoc.title?.trim() || 'Đề chưa đặt tên'}</h1>
+        </div>
+        <div className="studio-header-actions">
+          <StudioActions {...actions} />
+          {savedNotice && !draft.dirty && <p role="status" className="text-xs text-emerald-800">Đã lưu vào Đề đang thiết kế.</p>}
+        </div>
+      </header>
 
       <IssueBar
         doc={importDoc}
@@ -1759,83 +1759,8 @@ export default function ImportReviewWorkspace({
         />
       )}
 
-      {savedNotice && !draft.dirty && <p role="status" className="bg-emerald-50 px-4 py-1 text-xs text-emerald-800">Đã lưu vào Kho đề → Đề đang thiết kế.</p>}
-      {/* HEADER TỔNG QUAN & XÁC NHẬN */}
-      <header className="teacher-studio-header overflow-y-auto bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shadow-sm shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-bold uppercase tracking-wide">
-                Exam Studio
-              </span>
-              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                {summary.cardCount} thẻ • {summary.questionCount} thành phần ({summary.totalPoints}đ)
-              </span>
-              <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
-                {summary.mediaCount} ảnh
-              </span>
-              {!budget.safe && <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
-                  budget.safe ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-800 border-amber-300'
-                }`}
-                title="Dung lượng ước tính khi xuất bản. Bản nháp lưu riêng cả trang đề gốc."
-              >
-                Firestore: {formatBytes(budget.bytes)} / 850 KB
-              </span>}
-            </div>
-            <input
-              type="text"
-              aria-label="Tên đề kiểm tra"
-              value={importDoc.title || ''}
-              onChange={(e) => onChangeDoc({ ...importDoc, title: e.target.value })}
-              className="mt-1 text-lg sm:text-xl font-extrabold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 outline-none w-full max-w-xl"
-              placeholder="Tên đề kiểm tra..."
-            />
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {onRunGeminiEnhance && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => { if (window.confirm('Phân tích lại có thể thay đổi các chỉnh sửa. Tiếp tục?')) onRunGeminiEnhance(); }}
-                className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                {geminiEnhancing ? 'Đang phân tích Vision...' : 'AI Vision'}
-              </button>
-            )}
-            <StudioActions {...actions} />
-          </div>
-        </div>
-
-        {(summary.missingAudioTasks > 0 || summary.missingAnswerQuestions > 0 || summary.needsReviewQuestions > 0 || geminiError) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
-            {summary.missingAudioTasks > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold">
-                <Volume2 className="w-3.5 h-3.5" /> Chưa có âm thanh: {summary.missingAudioTasks} Task
-              </span>
-            )}
-            {summary.missingAnswerQuestions > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
-                <AlertTriangle className="w-3.5 h-3.5" /> Thiếu đáp án: {summary.missingAnswerQuestions} câu
-              </span>
-            )}
-            {summary.needsReviewQuestions > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold">
-                Cần rà soát: {summary.needsReviewQuestions} câu
-              </span>
-            )}
-            {geminiError && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold">
-                {geminiError}
-              </span>
-            )}
-          </div>
-        )}
-      </header>
-
-      {/* HAI KHUNG LÀM VIỆC CÓ THANH PHÂN CÁCH DỌC KÉO ĐƯỢC (MẶC ĐỊNH 40% / 60%) */}
+      {/* Hai khung làm việc có thanh phân cách kéo được */}
       <div
         ref={workspaceRef}
         className="teacher-studio-frame flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden"
@@ -1845,33 +1770,29 @@ export default function ImportReviewWorkspace({
           <section
             aria-label="Khung đề gốc"
             style={isDesktop ? { flexBasis: `${splitPct}%`, width: `${splitPct}%` } : undefined}
-            className="teacher-studio-panel flex flex-col min-w-0 min-h-0 h-1/2 lg:h-full lg:shrink-0 overflow-hidden"
+            className="teacher-studio-panel studio-source-panel flex flex-col min-w-0 min-h-0 lg:h-full lg:shrink-0 overflow-hidden"
           >
             <div className="bg-white border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex w-full min-w-0 items-center gap-2">
-                <FileText size={19} className="shrink-0 text-blue-700" />
-                <strong className="truncate text-sm">Đề gốc{importDoc.fileName ? ' · ' + importDoc.fileName : ''}</strong>
+                <FileText size={22} className={'shrink-0 '+(/\.pdf$/i.test(importDoc.fileName||'')?'text-red-600':'text-blue-700')} />
+                <div className="min-w-0 flex-1">
+                  <strong className="block truncate text-sm">Đề gốc{importDoc.fileName ? ' · ' + importDoc.fileName : ''}</strong>
+                  {pages.length>0 && <small className="text-slate-600">{pages.length} trang</small>}
+                </div>
+                <button type="button" className="teacher-outline teacher-icon-button" aria-label="Ẩn đề gốc"
+                  disabled={Boolean(cropTarget)} onClick={()=>setHidden(true)}><PanelLeftClose size={16}/></button>
               </div>
-              <div className="flex items-center gap-1 flex-wrap">
-                {pages.length > 0 && <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang trước"
-                  disabled={pageIndex <= 0} onClick={() => switchCropPage(pages[pageIndex - 1].pageNumber)}><ChevronLeft size={16} /></button>}
-                {pages.map((pg) => (
-                  <button
-                    key={pg.pageNumber}
-                    type="button"
-                    onClick={() => switchCropPage(pg.pageNumber)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
-                      activePageNum === pg.pageNumber
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    Trang {pg.pageNumber}
-                  </button>
-                ))}
-                {pages.length > 0 && <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang sau"
-                  disabled={pageIndex >= pages.length - 1} onClick={() => switchCropPage(pages[pageIndex + 1].pageNumber)}><ChevronRight size={16} /></button>}
-              </div>
+              {pages.length > 0 && <div className="flex items-center gap-1">
+                <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang trước"
+                  disabled={pageIndex <= 0} onClick={() => switchCropPage(pages[pageIndex - 1].pageNumber)}><ChevronLeft size={16} /></button>
+                <select aria-label="Trang đề gốc" value={activePage?.pageNumber} className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-sm"
+                  onChange={e=>switchCropPage(Number(e.target.value))}>
+                  {pages.map(pg=><option key={pg.pageNumber} value={pg.pageNumber}>{pg.pageNumber}</option>)}
+                </select>
+                <span className="px-0.5 text-xs text-slate-600">/ {pages.length}</span>
+                <button type="button" className="teacher-outline teacher-icon-button" aria-label="Trang sau"
+                  disabled={pageIndex >= pages.length - 1} onClick={() => switchCropPage(pages[pageIndex + 1].pageNumber)}><ChevronRight size={16} /></button>
+              </div>}
               {activePage && <div className="flex items-center gap-1">
                 <button type="button" aria-label="Thu nhỏ đề gốc" className="teacher-outline teacher-icon-button" disabled={sourceZoom <= 75}
                   onClick={() => setSourceZoom(value => value - 25)}><Minus size={15} /></button>
@@ -2071,8 +1992,15 @@ export default function ImportReviewWorkspace({
 
         {/* KHUNG PHẢI: BIÊN TẬP CẤU TRÚC & NỘI DUNG CÂU HỎI */}
         <section aria-label="Khung biên tập đề" className="teacher-studio-panel flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-          <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="studio-editor-toolbar">
+            {hidden && <button type="button" onClick={()=>setHidden(false)} className="teacher-outline">
+              <PanelLeftOpen size={16} aria-hidden="true"/> Hiện đề gốc
+            </button>}
             <Scores doc={importDoc} summary={summary} change={onChangeDoc} />
+            <div className="studio-history-actions">
+              <button type="button" className="teacher-outline" disabled={!draft.undo} onClick={draft.undo}><Undo2 size={15} aria-hidden="true"/> Hoàn tác</button>
+              <button type="button" className="teacher-outline" disabled={!draft.redo} onClick={draft.redo}><Redo2 size={15} aria-hidden="true"/> Làm lại</button>
+            </div>
           </div>
 
           <div data-studio-editor-scroll className="flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 space-y-3.5"
@@ -2089,15 +2017,31 @@ export default function ImportReviewWorkspace({
             )}
             <div className="teacher-studio-options">
               <MaterialPanel doc={importDoc} summary={summary} change={onChangeDoc} jump={(x) => setMaterialJump({ ...x })} />
-              <details className="rounded-lg bg-white">
-                <summary>Mô tả và thư mục</summary>
-                <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
-              </details>
+              <StudioMeta doc={importDoc} change={onChangeDoc} folders={folders} />
               <AudioPanel compact scope="Toàn đề" node={importDoc.examAudio || {}}
                 patch={v => onChangeDoc({ ...importDoc, examAudio: { id: 'exam', ...importDoc.examAudio, ...v } })}
                 upload={upload} onBusy={n => setUploads(x => x + n)} />
-              <FrontMatter doc={importDoc} update={onChangeDoc} move={move} />
+              {onRunGeminiEnhance && <button type="button" className="teacher-outline" disabled={busy}
+                onClick={()=>{if(window.confirm('Phân tích lại có thể thay đổi các chỉnh sửa. Tiếp tục?')) onRunGeminiEnhance();}}>
+                <Sparkles size={14} aria-hidden="true"/> {geminiEnhancing ? 'Đang phân tích Vision...' : 'AI Vision'}
+              </button>}
+              {(!budget.safe || summary.missingAnswerQuestions > 0 || summary.missingAudioTasks > 0 || summary.needsReviewQuestions > 0) &&
+                <details className="rounded-lg bg-white text-amber-800">
+                  <summary><AlertTriangle size={15} aria-hidden="true"/> Kiểm tra đề</summary>
+                  <ul className="mt-2 space-y-1">
+                    {!budget.safe && <li>Dung lượng ước tính khi xuất bản {formatBytes(budget.bytes)} / 850 KB</li>}
+                    {summary.missingAnswerQuestions > 0 && <li>Thiếu đáp án ở {summary.missingAnswerQuestions} câu</li>}
+                    {summary.missingAudioTasks > 0 && <li>Chưa có âm thanh ở {summary.missingAudioTasks} nhóm</li>}
+                    {summary.needsReviewQuestions > 0 && <li>Cần rà soát {summary.needsReviewQuestions} câu</li>}
+                  </ul>
+                </details>}
+              {geminiError && <p role="alert" className="w-full text-sm text-red-700">{geminiError}</p>}
             </div>
+            <label className="studio-title-field">
+              <span>Đầu đề</span>
+              <input type="text" aria-label="Tên đề kiểm tra" value={importDoc.title || ''} placeholder="Tên đề kiểm tra…"
+                onChange={e=>onChangeDoc({...importDoc,title:e.target.value})}/>
+            </label>
 
             {importDoc.sections.map(sec => <React.Fragment key={sec.id}>
               {sec.audioUrl && sec.tasks.length > 0 && (
@@ -2119,9 +2063,6 @@ export default function ImportReviewWorkspace({
             <InsertQuestionSlot onClick={addLooseQuestion} onGroup={choices.length ? () => setTaskPickerOpen(true) : undefined} />
             {taskPickerOpen && <TaskPicker choices={choices} onCancel={() => setTaskPickerOpen(false)} onCreate={createGroup} />}
 
-            <div className="bg-white border border-slate-200 rounded-xl p-3 mb-4">
-              <StudioActions {...actions} />
-            </div>
           </div>
         </section>
       </div>

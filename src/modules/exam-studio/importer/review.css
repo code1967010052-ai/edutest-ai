@@ -14,7 +14,6 @@
 }
 .primary-review nav button:disabled { opacity: .5; }
 .primary-review nav button:enabled:hover { background: #1d4ed8; }
-.studio-meta :is(input,select) {display:block;width:100%;margin-top:.25rem;padding:.45rem;border:1px solid #cbd5e1;border-radius:.45rem}
 .studio-actions button {padding:.35rem .62rem;border:1px solid #cbd5e1;border-radius:.5rem;background:white}
 .studio-actions button:last-child {color:white;background:#1d4ed8;border-color:#1d4ed8}
 .studio-actions button:nth-last-child(2) {background:#ecfdf5;color:#065f46}

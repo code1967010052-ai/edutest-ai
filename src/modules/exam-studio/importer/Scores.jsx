@@ -1,4 +1,5 @@
 import React,{useState} from 'react';
+import {Scale, Target} from 'lucide-react';
 import {allocate,cents,scoringPairs,splitScore} from './scores.js';
 
 export function ScoreInput({value,label,field,onChange}){
@@ -42,12 +43,15 @@ export function Scores({doc,change,summary}){
       setAllocated(true);
     }catch(e){setAllocated(false);setError(e.message);}
   }
-  return <div className="flex flex-wrap items-center gap-2 text-sm">
-    <label>Tổng điểm mong muốn <ScoreInput label="Tổng điểm mong muốn" value={target} onChange={targetScore=>{setAllocated(false);setError('');change({...doc,targetScore});}}/></label>
-    <button type="button" onClick={divide} title="Chia lại điểm cho toàn bộ câu hỏi. Có thể hoàn tác." className="px-3 py-1 bg-blue-700 text-white rounded-lg">Chia điểm</button>
+  return <div className="studio-scores">
+    <label><Target size={18} aria-hidden="true"/> Tổng điểm
+      <ScoreInput label="Tổng điểm mong muốn" value={target} onChange={targetScore=>{setAllocated(false);setError('');change({...doc,targetScore});}}/>
+    </label>
+    <button type="button" onClick={divide} title="Chia lại điểm cho toàn bộ câu hỏi. Có thể hoàn tác." className="teacher-outline studio-divide">
+      <Scale size={16} aria-hidden="true"/> Chia điểm
+    </button>
     {allocated&&!diff&&<span role="status" className="text-emerald-800">Đã chia điểm cho {summary.questionCount} thành phần.</span>}
-    <strong>Thực tế {summary.totalPoints}</strong>
-    {!!diff&&<span className="text-amber-800">{diff>0?'Thiếu':'Thừa'} {Math.abs(diff)} điểm</span>}
+    {!!diff&&<span className="text-amber-800">Thực tế {summary.totalPoints} · {diff>0?'Thiếu':'Thừa'} {Math.abs(diff)} điểm</span>}
     {scoreWarnings.length>0&&<span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded" title={scoreWarnings.join('\n')}>⚠ Chênh điểm so với tài liệu ({scoreWarnings.length})</span>}
     {error&&<span role="alert">{error}</span>}
   </div>;

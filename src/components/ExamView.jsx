@@ -13,7 +13,7 @@ function initialZoom() {
   }
 }
 
-export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
+export function ExamWorkspace({cards, completed, onFlag, busy, header, status, children}) {
   const pane = useRef(null);
   const sheet = useRef(null);
   const navToggle = useRef(null);
@@ -22,6 +22,7 @@ export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
   const [zoom, setZoom] = useState(initialZoom);
   const [active, setActive] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(false);
   const activeIndex = Math.min(active, cards.length - 1);
   const current = cards[activeIndex];
 
@@ -121,12 +122,20 @@ export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
     }
   }
 
-  return <div className="exam-workspace" inert={busy ? '' : undefined}>
+  const zoomControls = <div className="exam-tools" aria-label="Thu phóng đề">
+    <button type="button" aria-label="Thu nhỏ đề" disabled={zoom <= 70} onClick={() => adjust.current?.(-10)}><Minus size={17}/></button>
+    <button type="button" aria-label="Vừa màn hình" title="Vừa màn hình" onClick={() => adjust.current?.(0)}>{zoom}%</button>
+    <button type="button" aria-label="Phóng to đề" disabled={zoom >= 200} onClick={() => adjust.current?.(10)}><Plus size={17}/></button>
+  </div>;
+  return <>
+    {header?.(zoomControls)}
+    {status}
+    <div className="exam-workspace" inert={busy ? '' : undefined}>
     <div className="exam-main">
       <div className="exam-scroll" ref={pane} onScroll={updateActive}>
         <div className="exam-sheet" ref={sheet}>{children}</div>
       </div>
-      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} aria-label="Danh sách câu hỏi">
+      <aside id="exam-question-list" className="exam-nav" data-open={navOpen} data-collapsed={navCollapsed} aria-label="Danh sách câu hỏi">
         <div className="exam-nav-heading">
           <strong>Câu hỏi</strong>
           <span>Đã làm {completed}/{cards.length}</span>
@@ -143,11 +152,7 @@ export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
             {card.flagged && <Bookmark className="exam-flagged-icon" size={13} fill="currentColor" aria-hidden="true"/>}
           </button>)}
         </div>
-        <div className="exam-tools" aria-label="Thu phóng đề">
-          <button type="button" aria-label="Thu nhỏ đề" disabled={zoom <= 70} onClick={() => adjust.current?.(-10)}><Minus size={17}/></button>
-          <button type="button" aria-label="Vừa màn hình" title="Vừa màn hình" onClick={() => adjust.current?.(0)}>{zoom}%</button>
-          <button type="button" aria-label="Phóng to đề" disabled={zoom >= 200} onClick={() => adjust.current?.(10)}><Plus size={17}/></button>
-        </div>
+        {!header && zoomControls}
       </aside>
     </div>
     <footer className="exam-footer" aria-label="Điều hướng bài thi">
@@ -163,10 +168,16 @@ export function ExamWorkspace({cards, completed, onFlag, busy, children}) {
         aria-expanded={navOpen} aria-label="Danh sách câu hỏi" onClick={() => setNavOpen(open => !open)}>
         <ListOrdered size={20}/><span>{completed}/{cards.length}</span>
       </button>
+      <button type="button" className="exam-list-desktop" aria-controls="exam-question-list"
+        aria-expanded={!navCollapsed} aria-label={navCollapsed ? 'Hiện danh sách câu hỏi' : 'Thu gọn danh sách câu hỏi'}
+        onClick={() => setNavCollapsed(collapsed=>!collapsed)}>
+        <ListOrdered size={20}/><span>{completed}/{cards.length}</span>
+      </button>
       <button type="button" className="exam-next" disabled={!current || activeIndex === cards.length - 1}
         onClick={() => jump(activeIndex + 1)} aria-label="Câu tiếp theo">
         <span className="exam-step-label">Câu tiếp theo</span><ArrowRight size={20}/>
       </button>
     </footer>
-  </div>;
+    </div>
+  </>;
 }

@@ -48,7 +48,8 @@ export function MatchingBoard({matching:m,value={},onChange,feedback,locked={}})
       {x.text||(!x.imageUrl?'…':'')}
     </button>;
   };
-  return <div className="match-play">
+  const numericLeft=left.length>0&&left.every(item=>!item.imageUrl&&/^\d+\.?$/.test(item.text?.trim()));
+  return <div className="match-play" data-numeric-left={numericLeft}>
     {onChange&&<p>Chọn hai thẻ hoặc kéo thả để nối. Chọn lại cùng cặp để gỡ.</p>}
     <div className="match-grid" style={{gridTemplateRows:'repeat('+left.length+', minmax(72px, 1fr))'}}>
       {left.map((x,i)=><React.Fragment key={x.id}>{card(x,0,i)}{right[i] && card(right[i],1,i)}</React.Fragment>)}

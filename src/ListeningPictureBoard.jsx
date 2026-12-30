@@ -1,4 +1,5 @@
 import React from 'react';
+import {LockKeyhole} from 'lucide-react';
 import {tickCrossColors} from './tickCrossColors.js';
 import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
 
@@ -31,21 +32,21 @@ export default function ListeningPictureBoard({items, answers, setAnswers}) {
   }
   const box = 'grid h-11 min-w-11 px-1 place-items-center rounded-lg border-2 font-bold ';
   return <div className="tick-images w-full pb-2">
-    <div className="flex w-full flex-wrap gap-3">
+    <div className="exam-tick-grid">
       {[...(example ? [null] : []), ...items].map((item, imageIndex) => (
-        <div key={item?.id || 'example'} className="flex min-w-0 flex-[1_1_7.5rem] flex-col items-center gap-2 rounded-xl border bg-white p-2">
+        <div key={item?.id || 'example'} className="exam-tick-card" data-sample={!item}>
+          <span className="exam-tick-number">{item ? imageIndex + (example ? 0 : 1) : <><LockKeyhole size={13} aria-hidden="true"/> Câu mẫu · Không tính điểm</>}</span>
           {(item?item.imageUrl:example.groupExampleImage)&&<div className="grid h-24 w-full place-items-center">
             {(item ? item.imageUrl : example.groupExampleImage) && <img src={item ? item.imageUrl : example.groupExampleImage} alt={item ? 'Hình '+(imageIndex + (example ? 0 : 1)) : 'Hình mẫu'} className="max-h-24 max-w-full object-contain"/>}
           </div>}
-          <span className="text-sm font-semibold">{item ? imageIndex + (example ? 0 : 1) : '0 · Mẫu'}</span>
           {item?.prompt&&item.prompt!==item.questionRef+'.'&&<p className="text-center whitespace-pre-wrap">{item.prompt}</p>}
-          <div className="flex gap-2 mt-auto">
+          <div className="exam-tick-actions">
             {(item?.options || first.options).map((label,index) => {
               const selected = item ? String(answers[item.id] ?? '') === String(index) : ['✓','✗'][index]===example.groupExample||label===example.groupExample;
               return <button key={index} type="button" disabled={!item} aria-pressed={selected}
                 aria-label={label+' hình '+(item ? imageIndex + (example ? 0 : 1) : 'mẫu')}
                 className={box+(label.length>1?'text-sm ':'text-xl ')+tickCrossColors(index===1,selected)}
-                onClick={() => setAnswers(previous => ({...previous,[item.id]:String(index)}))}>{label}</button>;
+                onClick={() => setAnswers(previous => ({...previous,[item.id]:String(index)}))}>{label}{label==='✓'?' Đúng':label==='✗'||label==='X'?' Sai':''}</button>;
             })}
           </div>
         </div>

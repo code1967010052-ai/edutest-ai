@@ -94,6 +94,9 @@ try{
   await act(async()=>pasteArea().props.onPaste(event));
   assert(tree.root.findAllByType('textarea').some(n=>n.props.value===src));
   await click('Mở Exam Studio');
+  const hasTeacherTopbar=()=>tree.root.findAllByType('header').some(node=>node.props.className?.includes('teacher-topbar'));
+  assert(!hasTeacherTopbar());
+  assert(!text(tree.root).includes('Khối chuyển thành câu hỏi sẽ vào Task đầu tiên.'));
   assert(tree.root.findAllByProps({'data-answer':true}).some(x=>x.props.value==='book'));
   assert(!text(tree.root).includes('+ Section'));
   const beforeGrouping = tree.root.findAllByProps({'aria-label':'Tên Task'}).length;
@@ -153,7 +156,7 @@ try{
   await click('Ghép →');
   await click('Thẻ nhiễu');
   fill('Thẻ nhiễu 1','wrong');
-  await click('Xác nhận & Xem trước');
+  await click('Xem trước');
   const bank=i=>tree.root.findAllByProps({'aria-label':'Thẻ nguồn'})[i].findAllByType('button');
   const row=i=>tree.root.findAllByProps({'aria-label':'Hàng đáp án'})[i].findAllByType('button');
   const take=(i,label)=>act(()=>bank(i).find(t=>text(t)===label).props.onClick());

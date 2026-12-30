@@ -1,5 +1,5 @@
 import React,{useRef} from 'react';
-import {Check,ZoomIn,X} from 'lucide-react';
+import {Check,LockKeyhole,ZoomIn,X} from 'lucide-react';
 import './trueFalse.css';
 
 export function ImagePreviewDialog({dialog,src,label,onClose}){
@@ -53,8 +53,8 @@ export function TrueFalseBoard({q,value,onChange,Text,locked=false}){
 }
 
 export function BinaryExamples({items, Text}) {
-  return items?.map(example => <div key={example.id} className="rounded-xl border border-blue-200 bg-white p-3 space-y-2">
-    <p className="text-sm font-bold text-blue-800">Câu mẫu · 0 điểm</p>
+  return items?.map(example => <div key={example.id} className="exam-example rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-2">
+    <p className="flex items-center gap-2 text-sm font-bold text-blue-800"><LockKeyhole size={14} aria-hidden="true"/> Câu mẫu · Không tính điểm</p>
     <TrueFalseBoard q={example} Text={Text} locked
       value={Object.fromEntries(example.statements.map(statement=>[statement.id,statement.answer]))} />
   </div>);

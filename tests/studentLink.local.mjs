@@ -10,7 +10,7 @@ const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,f
 const mod={},store=new Map(),submitted=[];
 const exam={title:'Bài mẫu',status:'published',questions:[
   {id:'q1',type:'mcq',prompt:'2 + 3 = ?',options:['5','6'],answer:'0',points:4},
-  {id:'q2',type:'short',prompt:'Name the colour.',answer:'Black|Jet black',points:3},
+  {id:'q2',type:'short',prompt:'The colour is ____.',answer:'Black|Jet black',points:3},
   {id:'q3',type:'word_bank',prompt:'Write the sentence.',answer:'This is English book .',points:3}
 ]};
 const task={v3:true,workspaceId:'ws',shareCode:'math',examTitle:exam.title,examId:'exam',createdBy:'Trần Thị Hà',subject:'Toán',
@@ -68,7 +68,8 @@ try{
   const radio=()=>tree.root.findAllByProps({type:'radio'})[0];
   assert(announcements.at(-1).includes('bắt đầu'));
   await act(async()=>radio().props.onChange());
-  const written=tree.root.findAllByProps({placeholder:'Nhập đáp án của bạn...'});
+  assert.equal(tree.root.findByProps({className:'exam-inline-answer'}).findAllByType('input').length,1);
+  const written=['Đáp án câu 2','Đáp án câu 3'].map(label=>tree.root.findByProps({'aria-label':label}));
   await act(async()=>{
     written[0].props.onChange({target:{value:'jet black.'}});
     written[1].props.onChange({target:{value:'this is english book'}});

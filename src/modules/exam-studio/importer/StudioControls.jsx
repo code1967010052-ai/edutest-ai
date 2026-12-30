@@ -1,27 +1,30 @@
 import React from 'react';
-import { ArrowLeft, Check, Eye, Save, Send } from 'lucide-react';
+import { Check, Eye, Info, Save, Send, User } from 'lucide-react';
 import { useCardDrag } from './DragSupport.jsx';
 import { handleFormatKeyDown, hasInlineFormatting, sanitizeFormattedHtml } from './richText.js';
 
 export function StudioMeta({doc,change,folders}) {
   const edit=(field,value)=>change({...doc,[field]:value});
-  return <div className="studio-meta grid grid-cols-2 gap-2 text-xs rounded-xl bg-white border p-3">
-    {[['description','Mô tả']].map(([k,l])=>
-      <label key={k}>{l}<input type={k==='duration'?'number':'text'} min={1} value={doc[k] ?? ''} onChange={e=>edit(k,e.target.value)}/></label>)}
-    <label className="col-span-2">Thư mục lưu đề
-      <select value={doc.folderId || ''} onChange={e=>edit('folderId',e.target.value)}>
+  return <>
+    <details className="rounded-lg bg-white">
+      <summary><Info size={15} aria-hidden="true"/> Mô tả</summary>
+      <textarea aria-label="Mô tả đề" rows={2} className="mt-2 w-full rounded-lg border border-slate-200 p-2"
+        value={doc.description || ''} onChange={e=>edit('description',e.target.value)}/>
+    </details>
+    <label className="studio-folder-control teacher-outline">
+      <User size={15} aria-hidden="true"/>
+      <select aria-label="Thư mục lưu đề" value={doc.folderId || ''} onChange={e=>edit('folderId',e.target.value)}>
         <option value="">Đề cá nhân</option>
         {folders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
       </select>
     </label>
-  </div>;
+  </>;
 }
 
-export function StudioActions({busy,save,preview,publish,leave}) {
+export function StudioActions({busy,save,preview,publish}) {
   return <div className="studio-actions flex flex-wrap items-center gap-2 text-xs font-bold">
-    <button type="button" disabled={busy} onClick={leave}><ArrowLeft size={15} aria-hidden="true"/>Quay lại</button>
     <button type="button" disabled={busy} onClick={save}><Save size={15} aria-hidden="true"/>Lưu bản nháp</button>
-    <button type="button" disabled={busy} onClick={preview}><Eye size={15} aria-hidden="true"/>Xác nhận &amp; Xem trước</button>
+    <button type="button" disabled={busy} onClick={preview}><Eye size={15} aria-hidden="true"/>Xem trước</button>
     <button type="button" disabled={busy} onClick={publish}><Send size={15} aria-hidden="true"/>Lưu và Xuất bản</button>
   </div>;
 }
