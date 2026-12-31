@@ -78,7 +78,7 @@ try{
   assert.equal(spoken.length,2);
   act(()=>speaker('Tắt giọng chào mừng').props.onClick());
   await click('Tạo đề mới');
-  await click('Tạo đề có hình ảnh');
+  await click('Nhập đề từ tài liệu');
   const pasteArea=()=>tree.root.findAll(n=>n.type==='div'&&n.props.onPaste&&n.props.className?.includes('bg-white min-w-0'))[0];
   const src='Task 1. Fill in blanks.\n1. This is my ____.\nANSWER KEY\nTask 1\n1. book';
   const event={target:{closest:()=>null},clipboardData:{files:[],getData:()=>src},preventDefault(){}};
@@ -121,7 +121,7 @@ try{
   act(()=>tree.unmount());
   await act(async()=>{tree=create(React.createElement(mod.exports.default));});
   await click('Tạo đề mới');
-  await click('Tạo đề không có hình ảnh');
+  await click('Tùy chọn nhập văn bản hoặc dùng Gemini');
   const area=tree.root.findAllByType('textarea').find(a=>a.props.rows===4);
   act(()=>area.props.onChange({target:{value:'Câu 1. 2 + 3 = ?\nA. 4\nB. 5\nC. 6\nD. 7'}}));
   await click('Tách câu và mở Exam Studio');
@@ -214,6 +214,8 @@ try{
   assert.equal(saved.workspaceId,'ws');
   assert.equal(saved.questions[0].studioAudio.length,3);
   assert.equal(saved.status,'draft');
+  assert(text(tree.root).includes('Bạn muốn dùng đề này để làm gì?'));
+  await click('Tổ chức kiểm tra');
   assert(text(tree.root).includes('Thiết lập bài thi'));
   const duration=()=>tree.root.findAllByType('input').find(x=>x.props.type==='number'&&x.props.min===1);
   act(()=>duration().props.onChange({target:{value:'42'}}));
@@ -244,7 +246,7 @@ try{
   const mount=async()=>{
     await act(async()=>{tree=create(React.createElement(mod.exports.default));});
     await click(text(tree.root).includes('Đang làm')?'Tiếp tục':text(tree.root).includes('Làm lại')?'Làm lại':'Làm bài');
-    await click(text(tree.root).includes('Tiếp tục làm bài')?'Tiếp tục làm bài':'Bắt đầu thi');
+    await click(text(tree.root).includes('Tiếp tục làm bài')?'Tiếp tục làm bài':assignment.mode==='practice'?'Bắt đầu luyện tập':'Bắt đầu thi');
     assert(!text(tree.root).includes('Chơi thử thách'));
   };
   const choose=(left,right)=>{
@@ -271,56 +273,30 @@ try{
   assert.equal(submitted[0].correctCount,saved.questions[0].type==='mcq'?4:3);
   if(saved.questions[0].type==='mcq')assert.equal(submitted[0].answers[saved.questions[0].id],saved.questions[0].answer);
   assert(!storage.has('edutest_session_task_'+user.id));
-  await click('Luyện tập');
-  const practice=()=>tree.root.findByProps({'aria-label':'Góc luyện tập'});
-  assert.equal(saved.questions[0].type,'mcq');
-  const practiceCard=v=>practice().findAllByType('button').find(b=>b.props.className?.startsWith('match-card')&&text(b).includes(v));
-  for (let i = 0; i < 4; i++) {
-    if (practiceCard('Two')) {
-      for (const label of ['A whole sentence','Một câu.','Two','Hai']) act(() => practiceCard(label).props.onClick());
-      await click('Kiểm tra đáp án');
-      assert(text(practice()).includes('2/2 cặp'));
-    } else if (builderIndex(5) !== -1) {
-      for (const letter of ['q','u','ả','l','ê']) take(0, letter);
-      await click('Kiểm tra đáp án');
-      assert(text(practice()).includes('Chính xác'));
-    } else if (builderIndex(3) !== -1) {
-      for (const word of ['This is','wrong','book.']) take(0, word);
-      await click('Kiểm tra đáp án');
-      assert(text(practice()).includes('Chưa đúng'));
-      await click('Thử lại');
-      for (const word of ['This is','my','book.']) take(0, word);
-      await click('Kiểm tra đáp án');
-    } else {
-      await click('Bỏ qua');
-      continue;
-    }
-    await click(i === 3 ? 'Tổng kết' : 'Câu tiếp theo');
-  }
-  assert(text(practice()).includes('3/4 câu đúng'));
-  await click('Đóng');
-  await click('Chơi thử thách');
-  for(let i=0;i<4;i++)await click('Bỏ qua');
-  assert(text(practice()).includes('0/4 câu đúng'));
-  await click('Chơi lại');
-  for(let i=0;i<4;i++){
-    assert(!tree.root.findAllByProps({className:'match-grid'}).some(n=>n.findAllByType('button').some(b=>b.props.disabled)));
-    if(practiceCard('Two')){
-      for(const v of ['A whole sentence','Một câu.','Two','Hai'])act(()=>practiceCard(v).props.onClick());
-    }else if(practice().findAllByProps({'aria-label':'Thẻ nguồn'}).length){
-      for(const c of row(0).length===5?['q','u','ả','l','ê']:['This is','my','book.'])take(0,c);
-    }else{
-      const correct=practice().findAllByType('button').find(b=>b.findAllByProps({content:'5'}).length);
-      act(()=>correct.props.onClick());
-    }
-    await click('Kiểm tra đáp án');
-    assert(text(practice()).includes('Chính xác'));
-    await click(i===3?'Tổng kết':'Câu tiếp theo');
-  }
-  assert(text(practice()).includes('4/4 câu đúng'));
-  assert(text(practice()).includes('Chuỗi đúng dài nhất · 4'));
-  assert.equal(submitted.length,1);
+  assert(!text(tree.root).includes('Chơi thử thách'));
+  assert(text(tree.root).includes('Chi tiết đáp án'));
   act(()=>tree.unmount());
+  assignment={...assignment,v3:true,mode:'practice',practiceAnswers:false,plays:2};
+  await mount();
+  const sound=tree.root.findByProps({'aria-label':'Tắt âm phản hồi'});
+  act(()=>sound.props.onClick());
+  const radio=tree.root.findAllByProps({type:'radio'});
+  act(()=>radio.find(x=>x!==option()).props.onChange());
+  assert(text(tree.root).includes('Chưa đúng'));
+  assert(!text(tree.root).includes('Đáp án đúng'));
+  act(()=>option().props.onChange());
+  assert(text(tree.root).includes('Đúng rồi'));
+  for(const label of ['A whole sentence','Một câu.','Two','Hai'])act(()=>cards().find(x=>text(x).includes(label)).props.onClick());
+  const board=tree.root.findAllByProps({className:'practice-feedback'}).find(node=>node.findAllByType('button').some(button=>!button.props.disabled));
+  act(()=>board.findByType('button').props.onClick());
+  assert(text(board).includes('Đúng rồi'));
+  await click('Nộp bài');await click('Nộp ngay');
+  assert.equal(submitted.length,2);
+  assert.equal(submitted.at(-1).correctCount,2);
+  assert.equal(submitted.at(-1).events.length,0);
+  assert(!text(tree.root).includes('Chơi thử thách'));
+  act(()=>tree.unmount());
+  assignment={...assignment,mode:'exam',v3:false};
   assignment={...assignment,showAnswerMode:'none',showScoreMode:'none'};
   await mount();
   await click('Nộp bài');await click('Nộp ngay');
@@ -330,7 +306,7 @@ try{
     act(()=>tree.unmount());
     assignment={...assignment,showAnswerMode:'after_all',assignedStudentIds:pending?[user.id,'absent']:[user.id]};
     await mount();await click('Nộp bài');await click('Nộp ngay');
-    assert.equal(text(tree.root).includes('Chơi thử thách'),!pending);
+    assert.equal(text(tree.root).includes('Chi tiết đáp án'),!pending);
   }
   act(()=>tree.unmount());
   const listeners={};
@@ -428,5 +404,5 @@ try{
   assert(text(tree.root).includes('đã dùng hết'));
   console.log('PASS V3: link, events, audio resume, reload, failed submission, lab logout, attempt cap');
   assert(!spoken.some(u=>u.text.includes('đến với bài thi')));
-  console.log('PASS: Student Exam, reload, submission, release policy, practice and game',saved.questions.map(q=>q.type));
+  console.log('PASS: Student Exam, reload, submission, release policy and published practice',saved.questions.map(q=>q.type));
 }finally{if(tree)act(()=>tree.unmount());}

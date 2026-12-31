@@ -19,6 +19,8 @@ export default function StudentDesk({home,user,assignments,submissions,onOpen,on
   const found=rows.filter(({a})=>matchesAssignment(a,term));
   const groups={
     'Tất cả':found,'Cần làm':found.filter(r=>r.canStart&&(r.resume||!r.latest)),
+    'Luyện tập':found.filter(({a})=>a.mode==='practice'),
+    'Kiểm tra':found.filter(({a})=>a.mode!=='practice'),
     'Đã nộp':found.filter(r=>r.latest),'Quá hạn':found.filter(r=>r.status==='Quá hạn')
   };
   const summary=home&&!term.trim();
@@ -52,7 +54,7 @@ export default function StudentDesk({home,user,assignments,submissions,onOpen,on
         <div className="hidden sm:block p-3 bg-blue-50 text-blue-700 rounded-2xl"><BookOpen size={22}/></div>
         <div className="min-w-0 flex-1 basis-56">
           <h3 className="font-bold break-words">{a.examTitle}</h3>
-          <p className="text-sm text-slate-600 mt-1">{[a.createdBy,a.subject,a.duration+' phút'].filter(Boolean).join(' · ')}</p>
+          <p className="text-sm text-slate-600 mt-1">{[a.mode==='practice'?'Luyện tập':'Kiểm tra',a.createdBy,a.subject,a.duration+' phút'].filter(Boolean).join(' · ')}</p>
           {(a.endTime||status==='Chưa mở')&&<p className="mt-1 flex items-center gap-1 text-xs text-slate-600"><Clock size={14}/>
             {status==='Chưa mở'?'Mở lúc '+date(a.startTime):'Hạn nộp '+date(a.endTime)}</p>}
         </div>

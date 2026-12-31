@@ -180,7 +180,7 @@ export function AnswerVariants({value, onChange, label, placeholder, primaryFiel
 // Phần cuối khung câu hỏi (mặc định thu gọn): CHỈ giữ Lời giải/Giải thích và Audio Script
 // Dữ liệu ngữ liệu (q.passage) của các đề cũ vẫn được bảo toàn trong dữ liệu, không hiển thị thừa trên giao diện chính
 export function QuestionSupplementary({ q, patch }) {
-  const hasExtra = Boolean(q.explanation || q.explanationImageUrl || q.audioScript);
+  const hasExtra = Boolean(q.workedSolution || q.explanation || q.explanationImageUrl || q.audioScript);
   return (
     <details className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
       <summary className="cursor-pointer font-semibold text-slate-700 select-none flex items-center justify-between gap-2">
@@ -191,7 +191,13 @@ export function QuestionSupplementary({ q, patch }) {
       </summary>
       <div className="mt-2.5 space-y-2.5">
         <label className="block space-y-1">
-          <span className="font-semibold text-slate-600">Lời giải / Giải thích (Ctrl+B / Ctrl+I / Ctrl+U)</span>
+          <span className="font-semibold text-slate-600">Lời giải</span>
+          <textarea rows={2} className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"
+            placeholder="Nhập các bước làm bài..."
+            value={q.workedSolution || ''} onChange={e=>patch({workedSolution:e.target.value})}/>
+        </label>
+        <label className="block space-y-1">
+          <span className="font-semibold text-slate-600">Giải thích đáp án (Ctrl+B / Ctrl+I / Ctrl+U)</span>
           <textarea
             rows={2}
             className="w-full p-2 border border-slate-200 rounded-lg bg-white text-xs"

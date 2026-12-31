@@ -60,7 +60,8 @@ export function importStudio(raw,defaultPoints=.25){
       if(q.type==='needs_review'||q.type==='unscramble_letters'){
         let type;
         if(/(?:reorder|rearrange|arrange|unscramble|order|put).*?\bwords?\b|\bmake\s+(?:a\s+)?sentences?\b|sắp xếp (?:các )?từ/i.test(task.instruction))type='sentence_builder';
-        else if(/fill in|điền/i.test(task.instruction)&&/_{2,}/.test(q.prompt))type='fill_in_blanks';
+        else if(/[_＿]{2,}/u.test(q.prompt)&&
+          (/fill in|điền/i.test(task.instruction)||(q.type==='needs_review'&&!q.options.length)))type='fill_in_blanks';
         else if(/short answers?|trả lời ngắn/i.test(task.instruction))type='short_answer';
         if(type)Object.assign(q,{type,needsReview:false,reviewReason:''});
       }
@@ -78,14 +79,17 @@ function adaptRows(t,rows,points){
   const text=rows.map(sourceLine).join('\n'),title=t.instruction;
   const images=rows.flatMap(l=>l.mediaIds||[]);
   const qs=t.questions;
-  if(!qs.length)return;
+  const labels=[...text.matchAll(/(?:^|\s)([a-z])\.(?=\s|$)/gi)].map(m=>m[1].toUpperCase());
+  const listenNumber=/listen and number/i.test(title)&&images.length>1&&images.length===labels.length&&new Set(labels).size===labels.length;
+  if(!qs.length&&!listenNumber)return;
   const make=(i,type,prompt)=>({...qs[0],id:t.id+'-item-'+i,type,questionRef:String(i+1),prompt,needsReview:false,
     reviewReason:'',pair:null,options:[],answer:'',points,mediaIds:[]});
   t.isListening=/^listen/i.test(title);
   t.mediaIds=images;
   for(const q of qs)q.mediaIds=(q.mediaIds||[]).filter(id=>images.includes(id));
-  if(/listen and number/i.test(title)&&images.length>1&&images.length===(text.match(/\b[a-z]\./gi)||[]).length){
-    t.questions=images.map((id,i)=>({...make(i,'matching_pair',String(i+1)),mediaIds:[id],pair:{leftMediaId:id,leftText:String(i+1)}}));
+  if(listenNumber){
+    t.questions=images.map((id,i)=>({...make(i,'matching_pair',String(i+1)),mediaIds:[id],
+      pair:{leftMediaId:id,leftText:String(i+1),rightLabel:labels[i]}}));
   }else if(/draw lines|and match/i.test(title)&&rows.length===qs.length&&rows.every(l=>l.mediaIds?.length===2)){
     qs.forEach((q,i)=>{
       const [leftMediaId,rightMediaId]=rows[i].mediaIds;

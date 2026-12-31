@@ -83,7 +83,7 @@ export function studentRows(assignments,submissions,user,now=Date.now()) {
     const due=Date.parse(a.endTime)||Infinity;
     const expired=due<now;
     const upcoming=Date.parse(a.startTime)>now;
-    const canStart=!expired&&!upcoming&&!(a.maxAttempts>0&&attempts.length>=a.maxAttempts);
+    const canStart=(!expired||(a.mode==='practice'&&resume))&&!upcoming&&!(a.maxAttempts>0&&attempts.length>=a.maxAttempts);
     const status=resume&&canStart?'Đang làm':latest?'Đã nộp':expired?'Quá hạn':upcoming?'Chưa mở':'Cần làm';
     rows.push({a,status,due,latest,canStart,resume,count:attempts.length});
   }

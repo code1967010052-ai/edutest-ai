@@ -3,7 +3,7 @@ import {generate,isBuilder,letters,WORD} from './builder.js';
 import {connect} from './matching.js';
 import {numbered} from './studioModel.js';
 
-const heading=/^\s*(?:[#*=–—-]+\s*)?(answer\s*keys?|answers|key|audio\s*scripts?|tape\s*scripts?|listening\s*scripts?|transcripts?|ma trận đáp án|đáp án|lời giải|giải thích|explanations?|solutions?|hướng dẫn chấm)(?:\s*(?:&|and|và|\/)\s*(?:audio\s*scripts?|answer\s*keys?|hướng dẫn chấm|lời giải|thang điểm))?(?=\s*[:：–—-]|\s*$|\s+\d+[.)]|\t)\s*[:：–—-]?\s*(.*)$/i;
+const heading=/^\s*(?:[#*=–—-]+\s*)?(answer\s*keys?|answers|key|audio\s*scripts?|tape\s*scripts?|listening\s*scripts?|transcripts?|ma trận đáp án|đáp án(?:\s+tham khảo)?|lời giải(?:\s+chi tiết)?|giải thích|explanations?|solutions?|hướng dẫn chấm)(?:\s*(?:&|and|và|\/)\s*(?:audio\s*scripts?|answer\s*keys?|hướng dẫn chấm|lời giải|thang điểm|biểu điểm))?(?=\s*[:：–—-]|\s*$|\s+\d+[.)]|\t)\s*[:：–—-]?\s*(.*)$/i;
 export function splitMaterial(text){
   const lines=String(text||'').replace(/\r/g,'').split('\n');
   const index=lines.findIndex(x=>heading.test(x));
@@ -13,11 +13,11 @@ const clean=x=>String(x??'').normalize('NFC').trim().toLowerCase().replace(/\s+/
 const roman=['','i','ii','iii','iv','v','vi','vii','viii','ix','x','xi','xii','xiii','xiv','xv'];
 const num=x=>String(roman.indexOf(clean(x))>0?roman.indexOf(clean(x)):clean(x));
 const taskRef=x=>num(String(x).match(/^(?:task|exercise|bài|question)\s*(\d+|[ivx]+|[a-z])\b/i)?.[1]||x);
-const typeOf=h=>/script/i.test(h)?'audioScript':/giải|chấm|solution|explanation/i.test(h)?'explanation':'answer';
+const typeOf=h=>/script/i.test(h)?'audioScript':/lời giải|chấm|solution/i.test(h)?'workedSolution':/giải thích|explanation/i.test(h)?'explanation':'answer';
 
 export function readMaterial(raw){
   const rows=[];
-  let mode='answer',base=mode,section='',task='',last,columns,suggestions=false;
+  let mode='answer',base=mode,section='',task='',last,columns,tableFields,suggestions=false;
   function push(ref,text,kind=mode){
     last={section,task,ref:String(ref),text:text.trim(),kind};
     rows.push(last);
@@ -25,17 +25,21 @@ export function readMaterial(raw){
   for(let line of raw.split(/\r?\n/)){
     line=line.trim().replace(/\u00a0/g,' ');
     if(!line)continue;
-    if(/^(?:câu|questions?|no\.?)\s*(?:\||\t)\s*(?:đáp án|answers?)/i.test(line))continue;
     const h=line.match(heading);
     if(h){
       suggestions=false;mode=typeOf(h[1]);
-      if(!task||/^answer\s*key|^đáp án/i.test(h[1]))base=mode;
-      last=null;if(!h[2]||!columns)columns=null;line=h[2];
+      if(!h[2]&&!columns){
+        if(!task||mode!=='audioScript')base=mode;
+        tableFields=null;
+      }
+      last=null;line=h[2];
       if(!line)continue;
     }
     const sec=line.match(/^(?:section|part|phần)\s+([^\s.:–-]+)/i)||line.match(/^(listening|reading(?: and writing)?|writing|speaking|nghe|đọc hiểu)\s*[:.]?$/i);
     if(sec){section=num(sec[1]);task='';last=null;columns=null;continue;}
-    const group=line.match(/^(?:task|exercise|bài)\s*([ivx]+|\d+|[a-z])\b\s*[.):–-]?\s*(.*)$/i)||line.match(/^([ivx]+|\d+)[.)]$/i)||line.match(/^([ivx]+)[.)]\s*(.+)$/i);
+    const group=line.match(/^(?:task|exercise|bài)\s*([ivx]+|\d+|[a-z])\b\s*[.):–-]?\s*(.*)$/i)||
+      line.match(/^(?:question|câu)\s+(\d+)\s*[:.]\s*(?=\(?\d+[.)-])(.+)$/i)||
+      line.match(/^([ivx]+|\d+)[.)]$/i)||line.match(/^([ivx]+)[.)]\s*(.+)$/i);
     if(group){
       suggestions=false;task=num(group[1]);last=null;columns=null;mode=base;
       line=group[2]||'';
@@ -47,13 +51,21 @@ export function readMaterial(raw){
     if(/^suggested questions|^pupil[’']?s answer/i.test(line)){suggestions=true;mode='explanation';last=null;}
     const cells=line.split(/\s*(?:\t+|\|)\s*/).filter(Boolean);
     if(cells.length>1){
+      if(/^(câu|questions?|no\.?)$/i.test(cells[0])&&/^(đáp án|answers?)$/i.test(cells[1])){
+        tableFields=cells.slice(2).map(typeOf);continue;
+      }
       if(/^(câu|questions?|no\.?)$/i.test(cells[0]))cells.shift();
       if(cells.every(x=>/^\d+$/.test(x))){columns=cells;continue;}
       if(columns){
         if(/^(answers?|đáp án|key)$/i.test(cells[0]))cells.shift();
         if(cells.length===columns.length){columns.forEach((n,i)=>push(n,cells[i]));columns=null;continue;}
       }
-      if(/^\d+$/.test(cells[0])&&cells.length<=3){push(cells[0],cells[1]);if(cells[2])push(cells[0],cells[2],'explanation');continue;}
+      if(/^\d+$/.test(cells[0])&&cells.length<=4){
+        push(cells[0],cells[1]);
+        if(cells[2])push(cells[0],cells[2],tableFields?.[0]==='workedSolution'||cells[3]?'workedSolution':'explanation');
+        if(cells[3])push(cells[0],cells[3],'explanation');
+        continue;
+      }
     }
     if(mode==='answer'&&/^(?:\d+\s+[A-F]\s*)+$/i.test(line)){
       for(const [,ref,text] of line.matchAll(/(\d+)\s+([A-F])/ig))push(ref,text);
@@ -65,16 +77,17 @@ export function readMaterial(raw){
     }
     const id=line.match(/^\[([^\]]+)\]\s*[:.-]?\s*(.+)$/);
     if(id){push(id[1],id[2]);continue;}
-    const matches=[...line.matchAll(/(?:^|\s+)(?:(?:câu|question)\s*)?(?:\((\d+)\)|(\d+)\s*[.):-](?!\d))\s*/gi)];
+    const matches=[...line.matchAll(/(?:^|[;,]\s*|\s+)(?:(?:câu|question)\s*)?(?:\((\d{1,3})\)|(\d{1,3})\s*[.):-](?!\d))\s*/gi)];
     if(matches.length&&matches[0].index===0){
       if(mode!=='answer')matches.splice(1);
       matches.forEach((m,i)=>{
         const part=line.slice(m.index+m[0].length,matches[i+1]?.index).trim();
-        const [answer,...reason]=part.split(/\s+(?:giải thích|lời giải|explanation|solution)\s*:\s*/i);
-        push(m[1]||m[2],answer);
-        if(reason.length)push(m[1]||m[2],reason.join(' '),'explanation');
+        const ref=m[1]||m[2];
+        const [answer,...supplement]=part.split(/\s+(giải thích|lời giải|explanation|solution)\s*:\s*/i);
+        push(ref,answer.replace(/[;,]\s*$/,''));
+        for(let i=0;i<supplement.length;i+=2)push(ref,supplement[i+1],typeOf(supplement[i]));
       });
-    }else if(last&&last.kind===mode)last.text+='\n'+line;
+    }else if(last&&last.kind===mode&&mode!=='answer')last.text+='\n'+line;
     else push('',line);
   }
   return rows.filter(r=>r.text);
@@ -105,7 +118,7 @@ function putAnswer(q,p,text,replace){
     if(hits.length!==1||!(q.options[hits[0]].text||q.options[hits[0]].mediaId))return false;
     answer=String(hits[0]);
   }else if(q.type==='true_false'){
-    const tf=v=>/^(t|true|đ|đúng)$/i.test(v)?'T':/^(f|false|s|sai)$/i.test(v)?'F':'';
+    const tf=v=>/^(t|true|đ|đúng|✓|✔)$/i.test(v)?'T':/^(f|false|s|sai|x|✗|✘|×)$/i.test(v)?'F':'';
     if(q.statements?.length){
       const values=value.split(/[,;/\s]+/).map(tf);
       if(values.length!==q.statements.length||values.includes(''))return false;
@@ -138,6 +151,8 @@ function putAnswer(q,p,text,replace){
     if(split.length!==2)return false;
     [answer,q.correctionText]=split;
   }else if(/\d\s*\/\s*\d/.test(text)&&/years? old/i.test(text))answer=text.replace(/\s*\/\s*/,'|');
+  else if(['short_answer','fill_in_blanks','word_bank','look_and_write'].includes(q.type))
+    answer=text.replace(/(?<=\p{L})\s+\/\s+(?=\p{L})/gu,'|');
   q.answer=answer;q.answerStatus='matched';return true;
 }
 
@@ -151,7 +166,8 @@ export function mergeMaterial(source,raw,replace=false){
     for(const q of t.questions){
       if(q.isExample)continue;
       if(q.pairs){
-        q.pairs=q.pairs.map((p,i)=>({...p,sourceIndex:p.sourceIndex??i+1,sourceLabel:p.sourceLabel||p.source?.pair?.rightOptions?.[i]?.label||String.fromCharCode(65+i)}));
+        q.pairs=q.pairs.map((p,i)=>({...p,sourceIndex:p.sourceIndex??i+1,
+          sourceLabel:p.sourceLabel||p.source?.pair?.rightLabel||p.source?.pair?.rightOptions?.[i]?.label||String.fromCharCode(65+i)}));
 
       }
       for(const p of q.pairs||[null]){

@@ -30,6 +30,11 @@ export function eligible(a,user){
 
 export function assignmentFor(exam,classes,students){
   const c=exam.settings;
+  const practice=c.mode==='practice';
+  const start=c.startTime ? new Date(c.startTime) : null;
+  const end=c.endTime ? new Date(c.endTime) : null;
+  if(practice && ((start&&!Number.isFinite(+start))||(end&&!Number.isFinite(+end))||(start&&end&&end<=start)))
+    throw Error('Kiểm tra thời gian mở và đóng bài luyện tập.');
   const ids=c.audience==='class'?classes.filter(x=>c.classes.includes(x.id)):[];
   const roster=students.filter(x=>!x.archived&&(c.audience==='students'?c.students.includes(x.id):ids.some(y=>y.id===x.classId))).map(x=>x.id);
   if(!exam.questions.length||!c.title.trim()||!c.subject.trim()||!c.grade||
@@ -41,7 +46,9 @@ export function assignmentFor(exam,classes,students){
     targetType:c.audience,classId:ids[0]?.id||(c.audience==='students'?'selected_students':'all_students'),
     classIds:ids.map(x=>x.id),className:ids.map(x=>x.name).join(', ')||(c.audience==='students'?'Học sinh đã chọn':c.audience==='public'?'Link công khai':'Tất cả'),
     allowedStudentIds:c.audience==='students'?roster:[],assignedStudentIds:roster,
-    maxAttempts:c.maxAttempts,plays:c.plays,lab:c.lab,monitorMode:c.monitor?'on':'none',
+    mode:practice?'practice':'exam',
+    ...(practice?{startTime:start?.toISOString()||'',endTime:end?.toISOString()||'',practiceAnswers:!!c.practiceAnswers}:{}),
+    maxAttempts:c.maxAttempts,plays:c.plays,lab:!practice&&c.lab,monitorMode:!practice&&c.monitor?'on':'none',
     shuffleQuestions:c.shuffleQuestions,shuffleOptions:c.shuffleOptions,passwordRef:c.passwordRef||'',
     showScoreMode:c.score?'after_submit':'none',showAnswerMode:c.review?'after_submit':'none'};
 }
@@ -82,4 +89,19 @@ export function prepareAttempt(questions,a,seed){
     }
   }
   return result;
+}
+
+export function practiceScoreRows(submissions){
+  const rows=new Map();
+  const online=submissions.filter(s=>s.source!=='paper').sort((a,b)=>
+    String(a.submittedAt||'').localeCompare(String(b.submittedAt||'')));
+  for(const sub of online){
+    const score=Number(sub.finalScore??sub.autoScore??0);
+    const row=rows.get(sub.studentId);
+    if(row){
+      row.count++;
+      row.best=Math.max(row.best,score);
+    }else rows.set(sub.studentId,{id:sub.studentId,name:sub.studentName,count:1,first:score,best:score});
+  }
+  return [...rows.values()].sort((a,b)=>String(a.name).localeCompare(String(b.name),'vi'));
 }

@@ -142,6 +142,7 @@ export async function projectStudio(source) {
         prompt:complexTF ? q.prompt || '' : item.prompt || (reading && mode==='blanks' && q.readingSlot ? '('+q.readingSlot+')' : ''),
         statements:complexTF ? q.statements.filter(statement=>!statement.isExample) : item.statements,
         correctionText:cleanVariants(q.correctionText), explanation:q.explanation || '', explanationImageUrl:q.explanationImageUrl || '',
+        ...(q.workedSolution ? {workedSolution:q.workedSolution} : {}),
         prefixText:q.prefixText || '', passage:q.passage || '', answer:item.type==='short' && q.type!=='error_correction' ? cleanVariants(q.answer) : q.answer ?? '',
         mediaUrl:q.audioUrl || '', maxPlays:Number(q.maxPlays || 0),
         studioAudio:[audio(doc.examAudio || { }, "Toàn đề"),sectionAudio,taskAudio,originalAudio,audio(q,'Câu'),

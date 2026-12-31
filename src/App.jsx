@@ -36,7 +36,7 @@ import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
 import { signOut as firebaseSignOut } from 'firebase/auth';
 import Publishing from './modules/exam-studio/ExamPublishingPage.jsx';
-import {settings,eligible,assignmentFor,prepareAttempt} from './modules/exam-studio/publishing.js';
+import {settings,eligible,assignmentFor,prepareAttempt,practiceScoreRows} from './modules/exam-studio/publishing.js';
 import { staffSession, uploadListeningFile } from './modules/listening/client';
 import {
   DashboardWaveBackdrop,
@@ -142,7 +142,8 @@ function eduEssayMaxScore(questions = []) {
 import {BinaryExamples, QuestionImages, TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import ReadingBoard, {ReadingSource} from './components/ReadingBoard.jsx';
 import {useTeacherGreeting} from './modules/exam-studio/importer/useTeacherGreeting.js';
-import {Practice} from './modules/exam-studio/importer/Practice.jsx';
+import {PracticeFeedback} from './modules/exam-studio/importer/Practice.jsx';
+import {AnswerKeyTemplate} from './modules/exam-studio/importer/MaterialPanel.jsx';
 import {BuilderBoard} from './modules/exam-studio/importer/Builder.jsx';
 import {isBuilder,assembled,correctBuilder,filled,WORD} from './modules/exam-studio/importer/builder.js';
 import {MatchingBoard} from './modules/exam-studio/importer/MatchingBoard.jsx';
@@ -1849,7 +1850,6 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
   return (
     <div className="text-left rounded-2xl border border-violet-200 bg-violet-50 p-4 space-y-3 max-h-[65vh] overflow-y-auto">
       <h3 className="font-bold text-violet-900 text-sm">Chi tiết đáp án đúng / sai và lời giải</h3>
-      <Practice questions={questions} evaluate={evaluateSubmission} Text={EduMathText}>
       {questions.map((q, idx) => {
         const answer = answers[q.id];
         const evalOne = evaluateSubmission([q], answers).details[0];
@@ -1892,17 +1892,17 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
               </div>
             )}
             {answerImages[q.id] && <img src={answerImages[q.id]} alt="Ảnh bài làm" className="max-h-48 rounded-lg border border-slate-200" />}
-            {(explanation || q.explanationImageUrl) && (
+            {(explanation || q.workedSolution || q.explanationImageUrl) && (
               <div className="pt-2 border-t border-slate-200 space-y-1">
                 <div className="text-xs font-bold text-violet-800">Lời giải / Giải thích</div>
-                {explanation && <EduMathText content={explanation} className="text-xs whitespace-pre-wrap text-slate-800" />}
+                {q.workedSolution && <EduMathText content={q.workedSolution} className="text-xs whitespace-pre-wrap text-slate-800" />}
+                {explanation && <><strong className="block text-xs">Giải thích đáp án</strong><EduMathText content={explanation} className="text-xs whitespace-pre-wrap text-slate-800" /></>}
                 {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Hình lời giải" className="max-w-full h-auto rounded-lg border border-violet-200" />}
               </div>
             )}
           </div>
         );
       })}
-      </Practice>
     </div>
   );
 }
@@ -2141,7 +2141,7 @@ export default function App() {
   const [insertPickerAt, setInsertPickerAt] = useState(null);
   const promptRefs = useRef({});
 
-  const [createMode, setCreateMode] = useState('ai_file');
+  const [createMode, setCreateMode] = useState('primary');
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiNumQuestions, setAiNumQuestions] = useState(10);
   const [uploadedFile, setUploadedFile] = useState(null);
@@ -2299,6 +2299,7 @@ export default function App() {
   const [isTeacherPreview, setIsTeacherPreview] = useState(false);
   const [previewResultData, setPreviewResultData] = useState(null);
   const [studentAnswers, setStudentAnswers] = useState({});
+  const [practiceSound, setPracticeSound] = useState(true);
   const [studentAnswerImages, setStudentAnswerImages] = useState({});
   const [drawingForQuestionId, setDrawingForQuestionId] = useState('');
   const [audioPlayCounts, setAudioPlayCounts] = useState({});
@@ -2562,6 +2563,7 @@ export default function App() {
       answers:queued?.answers??mapExamChoices(takingAssignment.exam.questions,studentAnswers),
       originalChoices:true,events,answerImages:queued?.answerImages??studentAnswerImages,seed:takingAssignment.seed,
       attempt:takingAssignment.attempt,deadline:takingAssignment.deadline,studioCounts:audioPlayCounts,
+      ...(takingAssignment.mode==='practice'?{startedAt:takingAssignment.startedAt}:{}),
       tabSwitches:tabSwitchCount,browserExits:browserExitCount
     };
     let local=false;
@@ -5126,6 +5128,8 @@ export default function App() {
         subject: assignmentOrExam.subject,
         duration: assignmentOrExam.duration,
         totalScore: assignmentOrExam.totalScore,
+        mode: assignmentOrExam.settings?.mode || 'exam',
+        practiceAnswers: !!assignmentOrExam.settings?.practiceAnswers,
         exam: assignmentOrExam
       });
       setStudentAnswers({});
@@ -5156,7 +5160,10 @@ export default function App() {
       if(saved?.queued&&saved.queued.studentId===participant.id&&saved.queued.assignmentId===assignmentOrExam.id)
         setQueued({...saved.queued,answers:saved.answers,answerImages:saved.answerImages||{}});
       const seed=saved?.seed??Math.floor(Math.random()*4294967296);
-      deadline=saved?.deadline||Date.now()+assignmentOrExam.duration*60000;
+      const isPractice=assignmentOrExam.mode==='practice';
+      const startedAt=saved?.startedAt||Date.now();
+      const practiceEnd=isPractice&&Date.parse(assignmentOrExam.endTime);
+      deadline=Math.min(saved?.deadline||startedAt+assignmentOrExam.duration*60000,practiceEnd||Infinity);
       const preparedQuestions = assignmentOrExam.v3?prepareAttempt(exam.questions,assignmentOrExam,seed):buildStudentExamQuestions(
         exam.questions || [],
         assignmentOrExam.shuffleMode || 'none',
@@ -5169,7 +5176,7 @@ export default function App() {
       setIsTeacherPreview(false);
       setPreviewResultData(null);
       setTakingAssignment({
-        ...assignmentOrExam,seed,attempt,deadline,
+        ...assignmentOrExam,seed,attempt,deadline,startedAt,
         exam: { ...exam, questions: preparedQuestions }
       });
 
@@ -5205,7 +5212,7 @@ export default function App() {
     setReceiptCode('');
 
     fiveMinWarnedRef.current = false;
-    if (!previewMode) {
+    if (!previewMode && assignmentOrExam.mode!=='practice') {
       try {
         if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
           document.documentElement.requestFullscreen().catch(() => {});
@@ -5250,7 +5257,9 @@ export default function App() {
     }
 
     const receipt = queued?.receiptCode||('BN-' + Date.now().toString().slice(-6));
-    const spentSecs = Math.max(1, (takingAssignment.duration || 45) * 60 - (autoTimeout?0:timeLeft));
+    const spentSecs = takingAssignment.mode==='practice'
+      ? Math.max(1,Math.floor((Math.min(Date.now(),takingAssignment.deadline)-takingAssignment.startedAt)/1000))
+      : Math.max(1, (takingAssignment.duration || 45) * 60 - (autoTimeout?0:timeLeft));
 
     if(submitting.current||currentUser.role!=='student')return;
     submitting.current=true;
@@ -6031,7 +6040,8 @@ useEffect(() => {
       const latestStu = guestLink ? {guest:true,assignmentId:targetAssignment.id} : students.find(s => s.id === currentUser.id);
       const nowMs = Date.now();
       const notStartedYet = targetAssignment.startTime && nowMs < new Date(targetAssignment.startTime).getTime();
-      const expired = targetAssignment.endTime && nowMs > new Date(targetAssignment.endTime).getTime();
+      const practice = targetAssignment.mode==='practice';
+      const expired = targetAssignment.endTime && nowMs > new Date(targetAssignment.endTime).getTime() && !(practice&&resume);
       const notInTarget = !eligible(targetAssignment,latestStu)||targetExam?.status==='draft';
       const overMaxAttempts = targetAssignment.maxAttempts > 0 && attemptCount >= targetAssignment.maxAttempts;
 
@@ -6071,6 +6081,7 @@ useEffect(() => {
         <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex flex-col items-center justify-center p-4">
           <div className="max-w-lg w-full bg-white rounded-2xl shadow-lg border border-slate-200 p-6 md:p-8 space-y-5">
             <div className="text-center space-y-1.5 border-b border-slate-100 pb-4">
+              {practice&&<span className="inline-block rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-800">Bài luyện tập</span>}
               {targetAssignment.purpose && (
                 <span className="inline-block px-3 py-0.5 bg-blue-50 text-blue-700 text-xs font-bold rounded-full">
                   {targetAssignment.purpose}
@@ -6184,7 +6195,7 @@ useEffect(() => {
                   disabled={!ready||joining} onClick={handleStartWithChecks}
                   className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-base rounded-xl shadow-md transition flex items-center justify-center gap-2"
                 >
-                  <span>{joining?'Đang mở đề…':resume?'Tiếp tục làm bài':'Bắt đầu thi'}</span>
+                  <span>{joining?'Đang mở đề…':resume?'Tiếp tục làm bài':practice?'Bắt đầu luyện tập':'Bắt đầu thi'}</span>
                   <ChevronRight className="w-5 h-5" />
                 </button>
               </div>
@@ -6270,7 +6281,6 @@ useEffect(() => {
               </div>
             </div>
 
-            <Practice questions={qs} evaluate={evaluateSubmission} Text={EduMathText}>
             <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
               {qs.map((q, idx) => {
                 const detail = previewResultData.details[idx];
@@ -6302,10 +6312,11 @@ useEffect(() => {
                           : q.answer}
                       </div>
                     </div>
-                    {(eduVisibleExplanation(q.explanation) || q.explanationImageUrl) && (
+                    {(eduVisibleExplanation(q.explanation) || q.workedSolution || q.explanationImageUrl) && (
                       <div className="mt-3 p-3 rounded-lg border border-violet-200 bg-violet-50">
-                        <strong className="text-xs text-violet-800">Lời giải / Giải thích</strong>
-                        {eduVisibleExplanation(q.explanation) && <EduMathText content={eduVisibleExplanation(q.explanation)} allowHtml className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
+                        {(q.workedSolution||q.explanationImageUrl)&&<strong className="text-xs text-violet-800">Lời giải</strong>}
+                        {q.workedSolution && <EduMathText content={q.workedSolution} className="text-sm whitespace-pre-wrap text-slate-800 mt-1" />}
+                        {eduVisibleExplanation(q.explanation) && <><strong className="block text-xs text-violet-800">Giải thích đáp án</strong><EduMathText content={eduVisibleExplanation(q.explanation)} allowHtml className="text-sm whitespace-pre-wrap text-slate-800 mt-1" /></>}
                         {q.explanationImageUrl && <img src={q.explanationImageUrl} alt="Lời giải gốc" className="max-w-full h-auto object-contain rounded-lg mt-2" />}
                       </div>
                     )}
@@ -6313,7 +6324,6 @@ useEffect(() => {
                 );
               })}
             </div>
-            </Practice>
 
             <div className="flex gap-3 justify-end pt-2">
               <button
@@ -6472,6 +6482,9 @@ useEffect(() => {
           </div>
           <div className="exam-top-actions">
             {zoomControls}
+            {takingAssignment.mode==='practice'&&<button type="button" className="exam-timer" aria-pressed={practiceSound}
+              aria-label={practiceSound?'Tắt âm phản hồi':'Bật âm phản hồi'} title={practiceSound?'Tắt âm phản hồi':'Bật âm phản hồi'}
+              onClick={()=>setPracticeSound(on=>!on)}>{practiceSound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button>}
             <div className="exam-timer" role="timer" aria-label="Thời gian còn lại" data-low={timeLeft < 300}>
               <Clock size={18} aria-hidden="true"/>
               {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
@@ -6792,6 +6805,11 @@ useEffect(() => {
                       </div>
                       </div>
                       </>}
+                      {takingAssignment.mode==='practice'&&<PracticeFeedback
+                        items={blankItems.length?blankItems:pictureItems.length?pictureItems:[q]}
+                        answers={studentAnswers} hasAnswer={hasAnswer} evaluate={evaluateSubmission}
+                        showAnswer={takingAssignment.practiceAnswers} sound={practiceSound}
+                        disabled={Boolean(queued)||sending} formatAnswer={item=>eduCorrectAnswerText(item,english)}/>}
                     </div>
                     <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioTrailingExamples || []) : q.studioTrailingExamples} Text={EduMathText}/>
                   </section>
@@ -8420,12 +8438,11 @@ useEffect(() => {
               <ExamSteps current={createStep === 'input' ? 1 : 2} />
               {createStep === 'input' ? (
                 <div className="space-y-5">
-                  <CreateModes selected={createMode} onSelect={mode => {
+                  <CreateModes selected={createMode==='ai_file'?'primary':createMode} onSelect={mode => {
                     if (mode === 'primary' && createMode === 'ai_file') switchImageMode();
                     else setCreateMode(mode);
                   }} modes={[
-                    { id: 'ai_file', title: 'Tạo đề không có hình ảnh', icon: FileText },
-                    { id: 'primary', title: 'Tạo đề có hình ảnh', icon: ImageIcon },
+                    { id: 'primary', title: 'Nhập đề từ tài liệu', icon: FileText },
                     { id: 'ai_prompt', title: 'AI tự soạn đề', icon: Sparkles },
                     { id: 'manual', title: 'Sửa câu hỏi và dán ảnh', icon: Edit3 },
                   ]} />
@@ -8454,6 +8471,11 @@ useEffect(() => {
                     {['ai_file','primary'].includes(createMode) && primaryImportDoc && <button type="button"
                       className="teacher-outline" onClick={() => setPrimaryImportReviewOpen(true)}>Tiếp tục Exam Studio</button>}
 
+                    {['ai_file','primary'].includes(createMode)&&<button type="button" className="teacher-outline"
+                      onClick={()=>createMode==='primary'?setCreateMode('ai_file'):switchImageMode()}>
+                      {createMode==='primary'?'Tùy chọn nhập văn bản hoặc dùng Gemini':'Quay lại nhập tài liệu'}
+                    </button>}
+                    {['ai_file','primary'].includes(createMode)&&<AnswerKeyTemplate/>}
                     {createMode === 'ai_file' && (
                       <div className="space-y-4" onPaste={e=>{
                         if(e.target.closest('input,textarea,select,[contenteditable=true]'))return;
@@ -11201,6 +11223,7 @@ useEffect(() => {
           {/* MÀN HÌNH CHI TIẾT ĐỢT THI: BẢNG ĐIỂM + THỐNG KÊ XẾP HẠNG + BẢNG NGANG ĐÚNG/SAI TỪNG CÂU + XUẤT EXCEL */}
           {activeTab === 'assign_detail' && activeAssignment && (() => {
             const assignSubs = submissions.filter(s => s.assignmentId === activeAssignment.id);
+            const practiceScores = activeAssignment.mode==='practice'?practiceScoreRows(assignSubs):[];
             const targetExam = exams.find(e => e.id === activeAssignment.examId);
             const qs = targetExam?.questions || [];
             const filteredSubs = assignSubs.filter(s => {
@@ -11261,6 +11284,7 @@ useEffect(() => {
                     'Ngày sinh': stu.dob || '',
                     'Trạng thái': hisSubs.length > 0 ? 'Đã xong' : 'Chưa nộp / Đang làm',
                     'Số lần thi': hisSubs.length,
+                    ...(activeAssignment.mode==='practice'?{'Điểm lượt đầu':scores.at(-1)??''}:{}),
                     'Điểm cao nhất': maxScore,
                     'Điểm lần cuối': latest ? Number(latest.finalScore ?? latest.autoScore ?? 0) : '',
                     'Đúng / Sai': latest ? `${latest.correctCount ?? 0} / ${latest.wrongCount ?? 0}` : '',
@@ -11409,6 +11433,16 @@ useEffect(() => {
                   <div className="lg:col-span-8 space-y-4">
                     {assignDetailSubTab === 'stats' ? (
                       <div className="space-y-4">
+                        {practiceScores.length>0&&<section className="bg-white rounded-2xl border p-4 overflow-x-auto">
+                          <h3 className="font-bold mb-3">Tiến độ luyện tập</h3>
+                          <table className="w-full text-sm text-left">
+                            <thead><tr>{['Học sinh','Số lượt','Điểm lượt đầu','Điểm cao nhất'].map(label=><th scope="col" className="p-2" key={label}>{label}</th>)}</tr></thead>
+                            <tbody>{practiceScores.filter(row=>matchesSubmissionName({studentName:row.name},subSearchQuery)).map(row=><tr className="border-t" key={row.id}>
+                              <th scope="row" className="p-2">{row.name}</th><td className="p-2">{row.count}</td>
+                              <td className="p-2">{eduScoreText(row.first)}</td><td className="p-2">{eduScoreText(row.best)}</td>
+                            </tr>)}</tbody>
+                          </table>
+                        </section>}
                         {/* 1. Bảng xếp hạng học sinh */}
                         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-sm">
                           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">

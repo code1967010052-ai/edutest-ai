@@ -613,7 +613,8 @@ test('ImportReviewWorkspace Stage 2 UI: streamlined Section/Task/Supplementary, 
     assert.equal(tree.root.findAllByProps({ 'aria-label': 'Dạng Task' }).length, 0);
 
     // 2. QuestionSupplementary CHỈ có Lời giải & Audio Script — không còn Ngữ liệu riêng hay Chuyển loại khối
-    assert.ok(allText.includes('Lời giải / Giải thích'));
+    assert.ok(allText.includes('Lời giải'));
+    assert.ok(allText.includes('Giải thích đáp án'));
     assert.ok(allText.includes('Audio Script (Kịch bản nghe)'));
     assert.ok(!allText.includes('Ngữ liệu riêng'));
     assert.ok(!allText.includes('Chuyển loại khối'));

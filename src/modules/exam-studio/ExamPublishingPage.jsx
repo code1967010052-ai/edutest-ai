@@ -1,4 +1,4 @@
-import React,{useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {summary} from './publishing.js';
 import { ExamSteps, TeacherHeading } from '../../components/TeacherDesign.jsx';
 
@@ -26,7 +26,15 @@ export default function Publishing({exam,classes,students,change,save,back,close
   const [search,find]=useState('');
   const [message,notify]=useState('');
   const [busy,setBusy]=useState(false);
+  const [selectAgain,setSelectAgain]=useState(false);
+  const modeDialog=useRef(null);
   const c=exam.settings;
+  const practice=c.mode==='practice';
+  const draft=exam.status!=='published' && !exam.liveOnly && !done;
+  const chooseMode=draft&&(!c.mode||selectAgain);
+  useEffect(()=>{
+    if(chooseMode&&!modeDialog.current?.open)modeDialog.current?.showModal?.();
+  },[chooseMode]);
   const set=(key,value)=>{notify('');change({...exam,settings:{...c,[key]:value}})};
   const {cards,parts,files}=summary(exam);
   const url=window.location.origin+'/?exam='+encodeURIComponent(exam.id);
@@ -46,8 +54,20 @@ export default function Publishing({exam,classes,students,change,save,back,close
     finally{setBusy(false)}
   }
   return <div className="w-full max-w-4xl mx-auto min-w-0 text-slate-800 space-y-4 break-words">
-    <TeacherHeading>{done ? c.title : 'Thiết lập bài thi'}</TeacherHeading>
+    <TeacherHeading>{done ? c.title : practice?'Thiết lập bài luyện tập':'Thiết lập bài thi'}</TeacherHeading>
     <ExamSteps current={done ? 4 : 3} />
+    {chooseMode&&<dialog ref={modeDialog} aria-labelledby="publish-mode-heading" onCancel={e=>{e.preventDefault();back();}}
+      className="w-[min(92vw,32rem)] rounded-2xl border border-blue-200 bg-white p-6 text-slate-900 shadow-xl backdrop:bg-slate-900/50">
+      <h2 id="publish-mode-heading" className="text-xl font-bold mb-4">Bạn muốn dùng đề này để làm gì?</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <button type="button" className={button} onClick={()=>{
+          change({...exam,settings:{...c,...(!c.mode?{maxAttempts:0,review:true}:{}),mode:'practice'}});
+          setSelectAgain(false);
+        }}>Giao bài luyện tập</button>
+        <button type="button" className={button} onClick={()=>{set('mode','exam');setSelectAgain(false);}}>Tổ chức kiểm tra</button>
+      </div>
+      <button type="button" className="mt-4 underline" onClick={back}>Quay lại chỉnh sửa đề</button>
+    </dialog>}
     {exam.liveOnly&&!done&&<p>Đang thay đổi thiết lập cho bản đã xuất bản. Bản sửa trong kho vẫn được giữ riêng.</p>}
     <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
     {done?<Group title="Xuất bản thành công">
@@ -55,22 +75,26 @@ export default function Publishing({exam,classes,students,change,save,back,close
       <input className={field} readOnly value={url} onFocus={e=>e.target.select()}/>
       <div className="flex flex-wrap gap-2">
         <button className={button} onClick={async()=>{try{await navigator.clipboard.writeText(url);notify('Đã sao chép')}catch{notify('Hãy chọn và sao chép đường link ở trên.')}}}>Sao chép đường link</button>
-        <a className={button} href={url} target="_blank" rel="noreferrer">Mở bài thi</a>
+        <a className={button} href={url} target="_blank" rel="noreferrer">{practice?'Mở bài luyện tập':'Mở bài thi'}</a>
         <button className={button} onClick={close}>Về kho đề</button>
         <button className={button} onClick={()=>{notify('');change(exam)}}>Chỉnh sửa thiết lập</button>
       </div>
     </Group>:<form onSubmit={e=>{e.preventDefault();persist(true)}}>
-      <fieldset disabled={busy} className="min-w-0 space-y-4">
+      <fieldset disabled={busy||chooseMode} className="min-w-0 space-y-4">
         <Group title="Thông tin chung">
-          {input('title','Tên bài thi')}
+          {input('title',practice?'Tên bài luyện tập':'Tên bài thi')}
           <div className="grid gap-3 sm:grid-cols-2">
             <label>Khối lớp<select className={field} value={c.grade} onChange={e=>set('grade',e.target.value)}>
               {Array.from({length:12},(_,i)=><option key={i}>Lớp {i+1}</option>)}
             </select></label>
             {input('subject','Môn học')}{input('classLabel','Lớp')}{input('duration','Thời gian (phút)','number')}
           </div>
+          {practice&&<div className="grid gap-3 sm:grid-cols-2">
+            <label>Mở bài từ<input type="datetime-local" className={field} value={c.startTime||''} onChange={e=>set('startTime',e.target.value)}/></label>
+            <label>Đóng bài lúc<input type="datetime-local" className={field} value={c.endTime||''} onChange={e=>set('endTime',e.target.value)}/></label>
+          </div>}
         </Group>
-        <Group title="Đối tượng dự thi">
+        <Group title={practice?'Đối tượng luyện tập':'Đối tượng dự thi'}>
           <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>set('audience',e.target.value)}>
             <option value="public">Ai có đường link đều có thể làm (không cần đăng nhập)</option>
             <option value="everyone">Học sinh có đường link và tài khoản (cần đăng nhập)</option>
@@ -84,7 +108,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
               {x.fullName||x.name} {x.studentCode}</label>)}</div>
             <button type="button" className={button} onClick={()=>set(key,[])}>Bỏ chọn ({c[key].length})</button>
           </>}
-          {toggle('lab','Thi tại phòng máy · Đăng xuất học sinh sau khi nộp thành công')}
+          {!practice&&toggle('lab','Thi tại phòng máy · Đăng xuất học sinh sau khi nộp thành công')}
         </Group>
         <Group title="Quy định làm bài">
           <Limit label="Số lần làm bài" value={c.maxAttempts} change={n=>set('maxAttempts',n)}/>
@@ -94,20 +118,22 @@ export default function Publishing({exam,classes,students,change,save,back,close
               onChange={e=>change({...exam,password:e.target.value})}/>
           </label>
           {c.passwordRef&&<button type="button" className={button} onClick={()=>set('passwordRef','')}>Gỡ mật khẩu</button>}
-          {toggle('monitor','Giám sát màn hình · Chỉ ghi sự kiện trình duyệt phát hiện được')}
+          {!practice&&toggle('monitor','Giám sát màn hình · Chỉ ghi sự kiện trình duyệt phát hiện được')}
           {toggle('shuffleQuestions','Đảo thứ tự câu hỏi độc lập trong cùng Task')}
           {toggle('shuffleOptions','Đảo thứ tự đáp án lựa chọn')}
           {!!files&&<Limit label="Số lượt phát tối đa cho mỗi tệp nghe" value={c.plays} change={n=>set('plays',n)}/>}
+          {practice&&toggle('practiceAnswers','Hiện đáp án đúng sau khi học sinh kiểm tra từng câu')}
         </Group>
         <Group title="Sau khi nộp bài">
           {toggle('score','Cho học sinh xem điểm')}
           {toggle('review','Cho học sinh xem lại đề thi và đáp án đúng')}
         </Group>
         <div className="flex flex-wrap gap-2">
+          {draft&&<button type="button" className={button} onClick={()=>setSelectAgain(true)}>Đổi hình thức xuất bản</button>}
           {!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
           {!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
           <button type="button" className={button} onClick={close}>Về kho đề</button>
-          <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">Xuất bản bài thi</button>
+          <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">{practice?'Xuất bản bài luyện tập':'Xuất bản bài thi'}</button>
         </div>
       </fieldset>
     </form>}

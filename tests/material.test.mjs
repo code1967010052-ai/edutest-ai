@@ -26,7 +26,7 @@ test('repeated numbers use section and task, preserve script scope, solution, ma
   assert.equal(u.audioScript,'Shared text');
   assert(!u.questions[0].audioScript);
   assert.equal(u.questions[0].answer,'book');
-  assert.equal(u.questions[0].explanation,'Because');
+  assert.equal(u.questions[0].workedSolution,'Because');
   const pos=i=>({kind:'options',parent:q.id,id:q.options[i].id});
   const moved=relocate(d,pos(2),pos(0),false,()=>true);
   assert.equal(moved.sections[0].tasks[0].questions[0].answer,'0,1');
@@ -36,6 +36,20 @@ test('repeated numbers use section and task, preserve script scope, solution, ma
   restored.sections[1].tasks[0].questions[0].answer='manual';
   assert.equal(mergeMaterial(restored,d.teacherRaw).sections[1].tasks[0].questions[0].answer,'manual');
   assert.equal(mergeMaterial(restored,d.teacherRaw,true).sections[1].tasks[0].questions[0].answer,'book');
+});
+test('compact bilingual keys keep alternatives, short answers and explanations apart',async()=>{
+  const d=parse('Task 1. Fill in blanks\n1. My ____\n2. An ____\nTask 2. Fill in blanks\n1. A ____\nĐÁP ÁN VÀ BIỂU ĐIỂM\nTask 1: 1. English book;2. orange\nQuestion 2: 1. notebook / a notebook\nLỜI GIẢI\nTask 2: 1. Find the noun in the passage.\nGIẢI THÍCH\nTask 2: 1. Both forms are accepted.');
+  const e=await projectStudio(d);
+  assert.deepEqual(e.questions.map(q=>q.answer),['English book','orange','notebook|a notebook']);
+  assert.equal(e.questions[2].workedSolution,'Find the noun in the passage.');
+  assert.equal(e.questions[2].explanation,'Both forms are accepted.');
+  assert.equal(d.materialWarnings.length,0);
+});
+test('an ungrouped text document uses the same import path and fills both kinds of answers',async()=>{
+  const d=parse('Question 1. What colour is it?\nA. Blue\nB. Red\nQuestion 2. I have ____ books.\nANSWER KEY\n1. A;2. two');
+  const e=await projectStudio(d);
+  assert.deepEqual(e.questions.map(q=>[q.type,q.answer]),[['mcq','0'],['short','two']]);
+  assert.equal(d.materialWarnings.length,0);
 });
 test('ambiguous and contradictory keys never count as successful',()=>{
   const d=parse('Task 1. Fill in blanks\n1. My ____\nTask 2. Fill in blanks\n1. A ____\nKEY\n1. book');

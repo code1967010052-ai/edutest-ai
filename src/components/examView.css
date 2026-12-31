@@ -94,6 +94,11 @@
 .exam-card,
 .exam-group { padding: clamp(9px, 1vw, 14px); border-color: var(--exam-border); }
 .exam-card > * + * { margin-top: 10px; }
+.exam-card:has(.practice-feedback[data-result=correct]) { border-color: #16a34a; }
+.exam-card:has(.practice-feedback[data-result=incorrect]) { border-color: #dc2626; }
+.practice-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.practice-feedback [role=status] { border-radius: .65rem; padding: .4rem .75rem; background: #f0fdf4; color: #14532d; }
+.practice-feedback[data-result=incorrect] [role=status] { background: #fef2f2; color: #991b1b; }
 .exam-heading,
 .exam-card-number { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .exam-card-number { font-size: .78rem; color: #536584; }

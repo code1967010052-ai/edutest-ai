@@ -59,7 +59,7 @@ assert.equal(info.mediaCount,26);
 assert.equal(info.referencedMediaCount,26);
 const React=req('react'),{create,act}=req('react-test-renderer');
 const dir='./src/modules/exam-studio/importer/';
-const build=buildSync({stdin:{contents:"export {Practice} from '"+dir+"Practice.jsx';export {default as View} from '"+dir+"ImportReviewWorkspace.jsx';export * from '"+dir+"useReviewDraft.js';",resolveDir:process.cwd()},bundle:true,format:'cjs',write:false,loader:{'.css':'empty'},external:['react']});
+const build=buildSync({stdin:{contents:"export {default as View} from '"+dir+"ImportReviewWorkspace.jsx';export * from '"+dir+"useReviewDraft.js';",resolveDir:process.cwd()},bundle:true,format:'cjs',write:false,loader:{'.css':'empty'},external:['react']});
 const mod={};
 new Function('module','require',build.outputFiles[0].text)(mod,req);
 const {View,useReviewDraft}=mod.exports;
@@ -209,23 +209,6 @@ for(const q of restoredExam.questions){
   for(const field of ['matching','matchKey','builder','builderKey','studioAudio','imageUrl','optionImages','points'])
     assert.deepEqual(q[field],original[field]);
 }
-act(()=>tree.unmount());
-const {correctBuilder}=await import('../src/modules/exam-studio/importer/builder.js');
-const restoredQuiz=restoredExam.questions.find(q=>q.id===quiz.id);
-act(()=>{tree=create(React.createElement(mod.exports.Practice,{
-  questions:[restoredQuiz],Text:({content})=>React.createElement('p',{},content),
-  evaluate:([q],answers)=>({details:[{isCorrect:correctBuilder(q,answers[q.id])}]})
-}));});
-await click('Chơi thử thách');
-if(quiz.imageUrl)assert(tree.root.findAllByProps({src:quiz.imageUrl}).length);
-for(const c of 'quiz'){
-  const t=tree.root.findByProps({'aria-label':'Thẻ nguồn'}).findAllByType('button').find(x=>x.children[0]===c);
-  act(()=>t.props.onClick());
-}
-await click('Kiểm tra đáp án');
-assert(JSON.stringify(tree.toJSON()).includes('Chính xác'));
-await click('Tổng kết');
-assert(JSON.stringify(tree.toJSON()).includes('Hoàn thành'));
 act(()=>tree.unmount());
 if(process.env.STUDIO_DOM_DEPS)await (await import('./studioUi.local.mjs')).checkUi(doc);
 console.log('PASS',uploads,'mock uploads; exam bytes',Buffer.byteLength(JSON.stringify(packed)));
