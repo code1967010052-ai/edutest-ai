@@ -431,7 +431,12 @@ button.reading-input{width:auto;max-width:100%;overflow-wrap:anywhere}
 .exam-short-answer,.exam-short-content{display:grid;gap:8px;min-width:0}
 .exam-short-with-image{align-items:center;grid-template-columns:minmax(0,47fr) minmax(0,53fr)}
 .exam-short-with-image .tf-thumb img{max-height:min(48dvh,460px)}
+.exam-short-content{font-size:clamp(1.25rem,2.5cqi,1.75rem);line-height:1.5;gap:12px}
+.exam-short-with-image .exam-short-content{font-size:clamp(1.375rem,3cqi,2.125rem);font-weight:650}
+.exam-short-with-image .exam-short-content:has(>.exam-short-input) .whitespace-pre-wrap{letter-spacing:.04em}
 .exam-short-input,.reading-input{min-height:48px;border:1.5px solid var(--exam-border);border-radius:10px;padding:6px 10px;min-width:0;max-width:100%;background:white;color:var(--exam-ink)}
+.exam-short-content .exam-short-input{font-size:clamp(1.25rem,2.4cqi,1.625rem);font-weight:500;min-height:52px}
+.exam-short-content .exam-short-input::placeholder{font-size:.82em;font-weight:400;color:#64748b}
 .exam-inline-answer .exam-short-input{width:clamp(8.75rem,24cqi,17.5rem);vertical-align:middle;margin-inline:4px}
 .exam-short-input:focus,.reading-input:focus{border-color:var(--exam-blue)}
 .reading-marker{color:inherit;background:transparent;padding-inline:3px;white-space:nowrap}
