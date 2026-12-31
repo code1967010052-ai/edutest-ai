@@ -3,7 +3,6 @@ import {ExamWorkspace} from './components/ExamView.jsx';
 import {compareSubmissionNames, matchesSubmissionName} from './components/submissionNames.js';
 import {ExamShortAnswer, singleBlank} from './components/ExamShortAnswer.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
-import {ZoomImage} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
 import ExamResults from './components/ExamResults.jsx';
 import {changes, gradeUpdate, refreshKeys} from './regrade.js';
@@ -140,7 +139,7 @@ function eduEssayMaxScore(questions = []) {
   return Number((questions || []).filter(q => q.type === 'essay')
     .reduce((sum, q) => sum + Number(q.points || 0), 0).toFixed(2));
 }
-import {BinaryExamples, TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
+import {BinaryExamples, QuestionImages, TrueFalseBoard} from './modules/exam-studio/importer/TrueFalseBoard.jsx';
 import ReadingBoard, {ReadingSource} from './components/ReadingBoard.jsx';
 import {useTeacherGreeting} from './modules/exam-studio/importer/useTeacherGreeting.js';
 import {Practice} from './modules/exam-studio/importer/Practice.jsx';
@@ -6606,19 +6605,15 @@ useEffect(() => {
                         <ReadingSource reading={reading} Text={EduMathText}/>
                       </details>}
                       <div className={reading ? 'min-w-0 space-y-3' : 'contents'}>
-                      {q.extraImages?.map((url,i)=><img key={i} className="max-h-72 object-contain" src={url} alt={'Hình '+(i+2)}/>)}
-                      {isBuilder(q)&&q.imageUrl&&<div className="exam-builder">
-                        <div className="exam-illustration"><ZoomImage src={q.imageUrl} label={'minh họa câu '+cardNumber}/></div>
+                      {isBuilder(q)&&(q.imageUrl||q.extraImages?.length>0)&&<div className="exam-builder">
+                        <div className="exam-illustration"><QuestionImages images={[q.imageUrl,...(q.extraImages || [])]}/></div>
                         <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
                         <BuilderBoard q={q} value={studentAnswers[q.id]} onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>
                       </div>}
-                      {!shortAnswer && !isBuilder(q)&&q.type!=='true_false' && q.imageUrl && (
-                        <div className="exam-illustration border border-slate-200 rounded-xl p-2 bg-slate-50 flex justify-center">
-                          <img src={q.imageUrl} alt={`Đề câu ${idx + 1}`} className="w-full h-auto object-contain rounded-lg" />
-                        </div>
-                      )}
+                      {!shortAnswer && !isBuilder(q) && q.type!=='true_false' &&
+                        <QuestionImages images={[q.imageUrl,...(q.extraImages || [])]}/>}
 
-                      {((isBuilder(q)&&!q.imageUrl)||q.type==='matching')&&<>
+                      {((isBuilder(q)&&!q.imageUrl&&!q.extraImages?.length)||q.type==='matching')&&<>
                         <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
                         {isBuilder(q)?<BuilderBoard q={q} value={studentAnswers[q.id]}
                           onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>:

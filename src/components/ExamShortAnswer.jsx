@@ -1,5 +1,5 @@
 import React from 'react';
-import {ZoomImage} from '../modules/exam-studio/importer/TrueFalseBoard.jsx';
+import {QuestionImages} from '../modules/exam-studio/importer/TrueFalseBoard.jsx';
 
 export function singleBlank(text = '') {
   if (!text || /<\/?[a-z][^>]*>|\$|\\(?:\(|\[)/i.test(text)) return null;
@@ -9,12 +9,13 @@ export function singleBlank(text = '') {
 
 export function ExamShortAnswer({question,number,value,onAnswer,Text,english}) {
   const parts = singleBlank(question.prompt);
-  const dialogue = parts && question.imageUrl ? parts[0].match(/^(.+?\?)\s*[-–—]?\s*(\S[\s\S]*)$/u) : null;
+  const images = [question.imageUrl,...(question.extraImages || [])].filter(Boolean);
+  const dialogue = parts && images.length ? parts[0].match(/^(.+?\?)\s*[-–—]?\s*(\S[\s\S]*)$/u) : null;
   const input = <input type="text" aria-label={(english ? 'Answer to question ' : 'Đáp án câu ')+number}
     className="exam-short-input" value={value ?? ''} onChange={e=>onAnswer(e.target.value)}
     placeholder={parts ? undefined : 'Nhập đáp án của bạn...'}/>;
-  return <div className={question.imageUrl ? 'exam-short-answer exam-short-with-image' : 'exam-short-answer'}>
-    {question.imageUrl && <ZoomImage src={question.imageUrl} label={'minh họa câu '+number}/>}
+  return <div className={images.length ? 'exam-short-answer exam-short-with-image' : 'exam-short-answer'}>
+    <QuestionImages images={images}/>
     <div className="exam-short-content">
       {question.prefixText && <Text content={question.prefixText} className="whitespace-pre-wrap"/>}
       {dialogue && <div>{dialogue[1]}</div>}

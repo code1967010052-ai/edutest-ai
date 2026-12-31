@@ -67,7 +67,7 @@ export function Practice({questions,evaluate,Text,children}){
         <figcaption>Ví dụ · {q.groupExample}</figcaption>
       </figure>}
       {[q.groupStem,q.passage,q.prefixText,tf?null:q.prompt].map((s,i)=>s?<Text key={i} content={s} className="whitespace-pre-wrap"/>:null)}
-      {[tf?null:q.imageUrl,...(q.extraImages||[])].filter(Boolean).map((src,i)=><img key={i} src={src} alt={'Hình '+(i+1)} className="max-w-full max-h-56 object-contain"/>)}
+      {!tf && [q.imageUrl,...(q.extraImages||[])].filter(Boolean).map((src,i)=><img key={i} src={src} alt={'Hình '+(i+1)} className="max-w-full max-h-56 object-contain"/>)}
       {!q.studioAudio&&/^https?:\/\/.*\.(mp3|m4a|wav|ogg)(\?|$)/i.test(q.mediaUrl||'')&&
         <audio className="w-full" src={q.mediaUrl} controls preload="none"/>}
       <StudioTracks questions={[q]} index={0} counts={counts} setCounts={setCounts}/>
