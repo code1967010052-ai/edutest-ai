@@ -106,16 +106,18 @@ export function ExamWorkspace({cards, completed, onFlag, busy, header, status, e
     if (manualScroll.current === viewport.scrollTop) return;
     manualScroll.current = null;
     const top = viewport.getBoundingClientRect().top + 20;
-    const entries = [...sheet.current.children];
+    const entries = [...sheet.current.querySelectorAll(':scope > .exam-entry')];
     const next = entries.findIndex(entry => entry.getBoundingClientRect().bottom > top);
     setActive(next < 0 ? Math.max(0, entries.length - 1) : next);
   }
 
   function jump(index) {
     const viewport = pane.current;
-    const entry = sheet.current?.children[index];
+    const entry = sheet.current?.querySelectorAll(':scope > .exam-entry')[index];
     if (!entry || !viewport) return;
-    viewport.scrollTop += entry.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8;
+    const group = entry.previousElementSibling;
+    const target = group?.classList.contains('exam-group') ? group : entry;
+    viewport.scrollTop += target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8;
     manualScroll.current = viewport.scrollTop;
     setActive(index);
   }

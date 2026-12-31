@@ -6505,12 +6505,20 @@ useEffect(() => {
                 const shortAnswer = q.type === 'short' || q.type === 'word_bank';
                 const prompt = /^\s*(?:câu|question)\s+\d+[.:]?\s*$/i.test(q.prompt || '') ? '' : q.prompt;
                 const textChoices = q.type==='mcq'&&!pictureItems.length&&!q.optionImages?.some(Boolean);
+                const statement = q.type==='true_false' && q.statements?.length===1 ? q.statements[0] : null;
+                const hasIllustration = q.imageUrl || statement?.imageUrl || q.extraImages?.some(Boolean);
+                const compactText = [q.prefixText,prompt,statement?.text===prompt ? '' : statement?.text].filter(Boolean).join(' ');
+                const pairable = Boolean((statement || shortAnswer) && hasIllustration &&
+                  compactText.length<=100 && !/[\r\n<]/.test(compactText) &&
+                  !reading && !blankItems.length && !pictureItems.length && !q.passage && !mediaInfo &&
+                  !q.studioAudio?.some(track=>track.scope==='Câu') &&
+                  !q.studioBinaryExamples?.length && !q.studioTrailingExamples?.length);
                 const rowLayout = !reading&&!q.imageUrl&&!q.extraImages?.length&&!mediaInfo&&
                   !q.studioAudio?.some(track=>track.scope==='Câu')&&
                   ((shortAnswer&&singleBlank(q.prompt)) || (textChoices&&!prompt&&q.options.every(option=>String(option).length<=32)));
 
                 return (
-                  <section key={q.id} className="exam-entry" aria-label={questionLabel+' '+cardNumber}>
+                  <React.Fragment key={q.id}>
                     {q.groupId && (idx === 0 || qs[idx - 1]?.groupId !== q.groupId) && (() => {
                       const related = qs.filter(part => part.groupId === q.groupId);
                       const rawTitle = q.groupTitle || taskLabel;
@@ -6541,6 +6549,7 @@ useEffect(() => {
                         </div>
                       );
                     })()}
+                  <section className="exam-entry" data-pairable={pairable} aria-label={questionLabel+' '+cardNumber}>
                     <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioBinaryExamples || []) : q.studioBinaryExamples} Text={EduMathText}/>
                     {q.passage && (
                       <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 md:p-5 space-y-2 shadow-sm">
@@ -6786,6 +6795,7 @@ useEffect(() => {
                     </div>
                     <BinaryExamples items={pictureItems.length ? pictureItems.flatMap(item=>item.studioTrailingExamples || []) : q.studioTrailingExamples} Text={EduMathText}/>
                   </section>
+                  </React.Fragment>
                 );
               })}
         </ExamWorkspace>
