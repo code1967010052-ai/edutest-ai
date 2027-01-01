@@ -7,6 +7,7 @@ import {speakAiVoice,stopAnnouncement} from './announcements.js';
 import ExamResults from './components/ExamResults.jsx';
 import {changes, gradingChanges, gradeUpdate, refreshKeys} from './regrade.js';
 import StudentDesk,{BrowserGuide} from './components/StudentDesk.jsx';
+import {ClassAccess, PinCards, RosterResults} from './modules/exam-studio/ClassAccess.jsx';
 import {beginGuest,fullName,guestKey,stored,hasProgress} from './studentAccess.js';
 import ListeningPictureBoard from './ListeningPictureBoard';
 import {LISTENING_PICTURE_TEMPLATES, createListeningPictureQuestions} from './listeningPictureTemplates';
@@ -2070,12 +2071,16 @@ export default function App() {
   const [linkLoaded,setLinkLoaded]=useState('');
   const [loadError,setLoadError]=useState('');
   const linkedAssignment=pendingExamCode && assignments.find(a=>a.shareCode===pendingExamCode||a.id===pendingExamCode);
+  const [seat,setSeat]=useState(null);
+  const classLink=!currentUser&&linkedAssignment?.targetType==='class'&&!!linkedAssignment.rosterMode;
+  const classKey=classLink?[linkedAssignment.id,linkedAssignment.classId,linkedAssignment.rosterMode,linkedAssignment.passwordRef].join(':'):'';
+  const participant=classLink&&seat?.key===classKey?seat.user:null;
   const guestLink=!currentUser && !useAccount && linkedAssignment?.targetType==='public';
   useEffect(()=>{if(guestLink&&linkedAssignment.lab)setGuestName('')},[guestLink,linkedAssignment?.lab]);
   const guestId=guestLink && guestName ? stored(guestKey(linkedAssignment.id,guestName)) : '';
   const linkOnly=Boolean(pendingExamCode && (!currentUser || currentUser.guest));
   const lookupCode=linkOnly?pendingExamCode:'';
-  const skipDirectory=Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || currentUser?.guest));
+  const skipDirectory=Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
 
   // Cấu hình Admin & Danh sách nhiều API Key dự phòng
   const [adminDisplayName, setAdminDisplayName] = useState('Quản trị viên Hệ thống');
@@ -2460,16 +2465,18 @@ export default function App() {
     return onSnapshot(EXAMS_COL(),snapshotRows(setExams));
   },[authReady,signedIn]);
 
-  const attemptId=currentUser?.id||guestId;
+  const attemptId=currentUser?.id||participant?.id||guestId;
+  const rosterAssignment=participant?.assignmentId||currentUser?.roster&&currentUser.assignmentId;
   useEffect(()=>{
     setAttemptOwner('');setSubmissions([]);
     if(!authReady||!attemptId)return;
-    const scoped=!signedIn?query(SUBMISSIONS_COL(),where('studentId','==',attemptId)):SUBMISSIONS_COL();
+    const scoped=rosterAssignment?query(SUBMISSIONS_COL(),where('studentId','==',attemptId),where('assignmentId','==',rosterAssignment)):
+      !signedIn?query(SUBMISSIONS_COL(),where('studentId','==',attemptId)):SUBMISSIONS_COL();
     const apply=snapshotRows(setSubmissions);
     return onSnapshot(scoped,snap=>{
       apply(snap);setAttemptOwner(attemptId);
     },()=>setAttemptOwner('error'));
-  },[authReady,signedIn,attemptId]);
+  },[authReady,signedIn,attemptId,rosterAssignment]);
 
 
   useEffect(() => {
@@ -4936,6 +4943,9 @@ export default function App() {
       if(missing.length)throw Error('Cần kiểm tra đáp án câu '+missing.join(', '));
     }
     const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
+    if(assignment.rosterMode==='pin'){
+      await staffSession(currentUser.id,{action:'roster-prepare',classId:assignment.classId});
+    }
     const previous=exams.find(x=>x.id===id);
     const changed=changes(previous.questions,next.questions);
     if(previous.contentRevision!==data.contentRevision)throw Error('Nội dung đề vừa thay đổi. Hãy mở lại thiết lập.');
@@ -5364,7 +5374,8 @@ export default function App() {
       studentId: currentUser.id,
       studentName: currentUser.name,
       studentCode: currentUser.studentCode,
-      onlineGuest: Boolean(currentUser.guest),
+      onlineGuest: Boolean(currentUser.guest&&!currentUser.roster),
+      ...(currentUser.roster?{rosterMode:currentUser.roster}:{}),
       classId: currentUser.classId,
       answers: queued?.answers??mapExamChoices(qs,studentAnswers),
       answerImages: queued?.answerImages??studentAnswerImages,
@@ -5402,14 +5413,15 @@ export default function App() {
         if(existing.exists()&&existing.data().receiptCode===submission.receiptCode&&existing.data().submittedAt===submission.submittedAt)
           return (await tx.get(examRef(takingAssignment.examId))).data();
         const active=(await tx.get(doc(ASSIGNMENTS_COL(),takingAssignment.id))).data();
-        const student=currentUser.guest?currentUser:(await tx.get(doc(STUDENTS_COL(),currentUser.id))).data();
+        const student=currentUser.guest&&!currentUser.roster?currentUser:(await tx.get(doc(STUDENTS_COL(),currentUser.id))).data();
+        if(currentUser.roster&&(active?.rosterMode!==currentUser.roster||active?.classId!==currentUser.classId))throw Error('Thiết lập lớp đã thay đổi.');
         if(!active||!student||!eligible({...active,id:takingAssignment.id},{...student,id:currentUser.id})||
           active.maxAttempts>0&&takingAssignment.attempt>active.maxAttempts||
           existing.exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
         const latest=(await tx.get(examRef(takingAssignment.examId))).data();
         const updated=latest?.answerRevision&&latest.contentRevision===takingAssignment.exam.contentRevision
           ? gradeUpdate(latest.questions,submission,evaluateSubmission,latest.answerRevision) : {};
-        tx.set(ref,{...submission,...updated,attempt:takingAssignment.attempt});
+        tx.set(ref,{...submission,...updated,...(currentUser.roster?{studentName:student.fullName||currentUser.name,studentCode:student.studentCode||''}:{}),attempt:takingAssignment.attempt});
         tx.set(submissionMarker(takingAssignment.examId),{receipt:submission.receiptCode});
         return latest;
       }).then(latest=>{
@@ -5724,6 +5736,20 @@ useEffect(() => {
         <a className="block mt-4 text-blue-700" href="/">Về trang chủ</a>
       </div>
     </main>;
+  }
+  if(classLink&&!takingAssignment){
+    const a=linkedAssignment;
+    const count=submissions.filter(s=>s.assignmentId===a.id&&s.studentId===attemptId&&s.source!=='paper').length;
+    return <ClassAccess key={classKey} assignment={a} participant={participant} count={count} owner={attemptOwner}
+      identify={user=>setSeat(user?{user,key:classKey}:null)}
+      begin={async(user,attempt)=>{
+        const row=await getDoc(doc(EXAMS_COL(),a.examId));
+        if(!row.exists()||row.data().status==='draft'||row.data().workspaceId!==a.workspaceId)throw Error('Đề không còn mở. Hãy liên hệ giáo viên.');
+        await staffSession('',{action:'roster-start',assignment:a.id,token:user.start,attempt});
+        const {start,...identity}=user;
+        await startTakingExam(a,false,identity,{...row.data(),id:row.id});
+        setSeat(null);
+      }}/>;
   }
   if (!currentUser && !guestLink) {
 
@@ -6216,6 +6242,7 @@ useEffect(() => {
                 placeholder="Nhập họ và tên của em"
                 className="w-full mt-2 rounded-xl border border-slate-300 p-3 text-base font-normal focus:ring-2 focus:ring-blue-500 read-only:bg-slate-50"/>
             </label>
+            {targetAssignment.rosterMode&&currentUser&&!currentUser.guest&&<button type="button" className="text-blue-700 font-bold" onClick={()=>{writeSavedSessionUser(null);setUseAccount(false);setCurrentUser(null);}}>Không phải em? Chọn tên khác</button>}
             {guestLink&&<p className="text-xs text-slate-600">Lượt đã nộp được tính theo họ tên trên trình duyệt này. Khi dùng chung máy, hãy kiểm tra lại tên của em.</p>}
             {attemptOwner==='error'&&attemptId&&<p className="text-sm text-red-700">Không đọc được số lượt. Hãy tải lại trang.</p>}
             {latestStu?.banned ? (
@@ -6528,13 +6555,13 @@ useEffect(() => {
                 onClick={() => {
                   setTakingAssignment(null);
                   setReceiptCode('');
-                  if(currentUser.guest){setCurrentUser(null);setExamIdentityClass('');setExamIdentityNote('');return;}
+                  if(currentUser.guest){setSeat(null);setStudentAnswers({});setStudentAnswerImages({});setAudioPlayCounts({});setEvents([]);setCurrentUser(null);setExamIdentityClass('');setExamIdentityNote('');return;}
                   setActiveTab('student_home');setPendingExamCode('');
                   window.history.replaceState({}, '', window.location.pathname);
                 }}
                 className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl"
               >
-                {currentUser.guest?'Quay lại thông tin đề':'Về Trang chủ học sinh'}
+                {currentUser.roster?'Đổi học sinh':currentUser.guest?'Quay lại thông tin đề':'Về Trang chủ học sinh'}
               </button>
             </div>
           </div>
@@ -7891,6 +7918,7 @@ useEffect(() => {
                       </div>
                       <div className="px-4 py-3 flex flex-wrap items-center gap-3 border-b bg-slate-50">
                         <button type="button" className="px-3 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold" onClick={()=>{setBulkStudentMode(x=>!x);setBulkStudentIds([]);setStudentPasswordNotice('');}}>{bulkStudentMode?'Hủy chọn':'Chọn học sinh'}</button>
+                        <PinCards key={viewingClassId} classId={viewingClassId} teacher={currentUser.id} label={classes.find(c=>c.id===viewingClassId)?.name}/>
                         {bulkStudentMode && <>
                           <label className="flex items-center gap-1 text-sm cursor-pointer"><input type="checkbox" checked={classStudents.length>0 && classStudents.every(st=>bulkStudentIds.includes(st.id))} onChange={e=>setBulkStudentIds(e.target.checked?classStudents.map(st=>st.id):[])}/> Chọn tất cả</label>
                           <span className="text-sm text-slate-600">Đã chọn {bulkStudentIds.length}</span>
@@ -11795,8 +11823,9 @@ useEffect(() => {
                           </div>
                         )}
 
+                        {activeAssignment.rosterMode&&<RosterResults key={activeAssignment.id} teacher={currentUser.id} assignment={activeAssignment} students={expectedRoster} results={assignSubs}/>}
                         {/* Danh sách học sinh đang làm / chưa nộp */}
-                        {pendingStudents.length > 0 && (
+                        {!activeAssignment.rosterMode&&pendingStudents.length > 0 && (
                           <div className="pt-3 border-t border-slate-200 space-y-2">
                             <div className="text-xs font-bold text-amber-800">
                               Học sinh đang làm / chưa nộp bài ({pendingStudents.length} em):

@@ -24,6 +24,7 @@ function Limit({label,value,change}){
 
 export default function Publishing({exam,classes,students,change,save,back,close,done}){
   const [search,find]=useState('');
+  const [allowList,allow]=useState(false);
   const [message,notify]=useState('');
   const [busy,setBusy]=useState(false);
   const [selectAgain,setSelectAgain]=useState(false);
@@ -48,6 +49,9 @@ export default function Publishing({exam,classes,students,change,save,back,close
     required={k!=='classLabel'} min={1} value={c[k]??''} onChange={e=>set(k,type==='number'?Number(e.target.value):e.target.value)}/></label>;
   async function persist(publish){
     if(busy)return;
+    if(publish&&c.audience==='roster'&&!exam.password&&!c.passwordRef&&!allowList){
+      notify('Hãy đặt mật khẩu đề hoặc xác nhận cho phép người có liên kết xem danh sách lớp.');return;
+    }
     setBusy(true);notify('');
     try{await save(publish);notify(publish?'':'Đã lưu bản nháp trong kho đề.')}
     catch(e){notify('Không lưu được. '+e.message)}
@@ -95,11 +99,33 @@ export default function Publishing({exam,classes,students,change,save,back,close
           </div>}
         </Group>
         <Group title={practice?'Đối tượng luyện tập':'Đối tượng dự thi'}>
-          <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>set('audience',e.target.value)}>
+          <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>{
+            const audience=e.target.value;allow(false);
+            if(audience==='roster')change({...exam,settings:{...c,audience,classes:c.classes.slice(0,1),rosterMode:c.rosterMode||(practice?'name':'pin')}});
+            else set('audience',audience);
+          }}>
             <option value="public">Ai có đường link đều có thể làm (không cần đăng nhập)</option>
             <option value="everyone">Học sinh có đường link và tài khoản (cần đăng nhập)</option>
-            <option value="class">Giao theo lớp học</option><option value="students">Giao theo học sinh</option>
+            <option value="roster">Giao theo lớp – Chọn tên học sinh</option>
+            <option value="class">Giao theo lớp học (có tài khoản)</option><option value="students">Giao theo học sinh</option>
           </select>
+          {c.audience==='roster'&&<div className="rounded-xl bg-blue-50 p-4 space-y-3">
+            <label className="block">Lớp nhận bài
+              <select required className={field} value={c.classes[0]||''} onChange={e=>{allow(false);set('classes',[e.target.value])}}>
+                <option value="">Chọn lớp</option>
+                {classes.filter(x=>!x.archived).map(x=><option key={x.id} value={x.id}>{x.name} · {students.filter(s=>s.classId===x.id&&!s.archived&&!s.banned).length} học sinh</option>)}
+              </select>
+            </label>
+            <strong className="block">Xác nhận danh tính</strong>
+            {[['name','Chỉ chọn tên'],['code','Chọn tên và nhập mã học sinh'],['pin','Chọn tên và nhập PIN cá nhân']].map(([id,label])=>
+              <label className="flex gap-2 items-center" key={id}><input type="radio" name="rosterMode" checked={c.rosterMode===id} onChange={()=>set('rosterMode',id)}/>{label}</label>)}
+            {c.rosterMode==='pin'&&<p>Hệ thống tạo PIN cho học sinh chưa có mã. Vào Lớp học → Thẻ PIN để xem, in hoặc cấp lại.</p>}
+            {c.rosterMode==='name'&&<p className="text-amber-800">Học sinh có thể chọn nhầm hoặc chọn tên bạn khác. Nên dùng PIN khi kiểm tra.</p>}
+            {!exam.password&&!c.passwordRef&&<div className="rounded-xl bg-white p-3 space-y-2 text-amber-900">
+              <p>Nên đặt mật khẩu đề bên dưới để bảo vệ danh sách lớp.</p>
+              <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" checked={allowList} onChange={e=>allow(e.target.checked)}/>Cho phép người có liên kết xem tên học sinh mà không cần mật khẩu lớp</label>
+            </div>}
+          </div>}
           {c.audience==='public'&&<p className="text-sm text-blue-800">Học sinh chỉ cần nhập họ tên. Lượt của khách được tính theo tên trên từng trình duyệt. Để giới hạn theo tài khoản, hãy chọn chế độ cần đăng nhập.</p>}
           {(byClass||c.audience==='students')&&<>
             {!byClass&&<input className={field} placeholder="Tìm tên hoặc mã học sinh" value={search} onChange={e=>find(e.target.value)}/>}
@@ -112,7 +138,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
         </Group>
         <Group title="Quy định làm bài">
           <Limit label="Số lần làm bài" value={c.maxAttempts} change={n=>set('maxAttempts',n)}/>
-          <label className="block">Mật khẩu đề thi (tùy chọn)
+          <label className="block">{c.audience==='roster'?'Mật khẩu đề để xem danh sách lớp':'Mật khẩu đề thi (tùy chọn)'}
             <input type="password" autoComplete="new-password" className={field} value={exam.password||''}
               placeholder={c.passwordRef?'Đã đặt · Nhập để thay thế':'Không yêu cầu'}
               onChange={e=>change({...exam,password:e.target.value})}/>

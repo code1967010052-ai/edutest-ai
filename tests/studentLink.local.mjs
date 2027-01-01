@@ -44,7 +44,7 @@ const firestore={collection:ref,doc:ref,where:(k,op,v)=>({k,v}),query:(name,cond
   runTransaction:async(_,fn)=>fn({get:async id=>doc(id,id==='task'?task:id==='me'?student:id==='exam'?exam:null),
     set:(id,data)=>{if(id!=='lastSubmission'){submitted.push(data);notify()}}})
 };
-const mocks={memory:{ensureAuth:async()=>({})},'firebase/firestore':firestore,'firebase/auth':{},mammoth:{}};
+const mocks={memory:{ensureAuth:async()=>({getIdToken:async()=>'mock'})},'firebase/firestore':firestore,'firebase/auth':{},mammoth:{}};
 new Function('module','require',out.outputFiles[0].text)(mod,key=>mocks[key]||req(key));
 let tree;
 const text=n=>typeof n==='string'?n:n.children.map(text).join('');
@@ -104,6 +104,44 @@ try{
   await type('Bình');
   assert(!text(tree.root).includes('đã dùng hết'));
   assert.equal(directoryReads,0);
+  Object.assign(task,{targetType:'class',classId:'3A',classIds:['3A'],className:'3A',rosterMode:'pin'});
+  exam.workspaceId='ws';
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async(url,opts)=>{
+    const {action,value,token}=JSON.parse(opts.body);
+    const ok=action!=='roster-verify'||value==='654321';
+    const rows=[1,2].map(number=>({name:'Lê Đức An',number,token:'seat'+number}));
+    return {ok,json:async()=>!ok?{error:'Sai mã'}:action==='roster-list'?{rows}:
+      action==='roster-verify'?{name:rows[0].name,id:'me',start:'mock'}:{ok:true}};
+  };
+  await mount();
+  const searchBox=tree.root.findByProps({'aria-label':'Tìm tên của em'});
+  act(()=>searchBox.props.onChange({target:{value:'duc'}}));
+  const choose=()=>click('1Lê Đức An');
+  const verify=async value=>{
+    act(()=>tree.root.findByProps({type:'password'}).props.onChange({target:{value}}));
+    await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
+  };
+  await choose();
+  await verify('999999');
+  assert(text(tree.root).includes('Sai mã'));
+  await verify('654321');
+  await click('Bắt đầu thi');
+  await act(async()=>radio().props.onChange());
+  await mount();
+  await choose();await verify('654321');await click('Tiếp tục làm bài');
+  assert(radio().props.checked);
+  await click('Nộp bài');await click('Nộp ngay');
+  assert.equal(submitted.at(-1).studentId,'me');
+  assert.equal(submitted.at(-1).rosterMode,'pin');
+  await click('Đổi học sinh');
+  await choose();await verify('654321');
+  assert(text(tree.root).includes('Đã hoàn thành'));
+  assert.equal(directoryReads,0);
+  submitted.pop();
+  delete task.rosterMode;
+  globalThis.fetch=oldFetch;
+  console.log('PASS roster PIN, reload, saved answer, submission, switch and cap');
   console.log('PASS guest name, attempt cap, scoring, reload + answers, deadline, separate names and no roster');
   task.targetType='class';task.classIds=['3A'];task.subject='English';
   await mount();

@@ -20,6 +20,8 @@ export function settings(exam){
 
 export function eligible(a,user){
   if(!user || user.banned || user.archived)return false;
+  if(a.targetType==='class'&&a.rosterMode&&user.guest)return user.roster===a.rosterMode&&user.assignmentId===a.id&&
+    user.classId===a.classId&&user.workspaceId===a.workspaceId&&!!user.id;
   if(user.guest)return a.targetType==='public' && user.assignmentId===a.id;
   if(a.targetType==='everyone'||a.targetType==='public')return true;
   if(user.workspaceId!==a.workspaceId)return false;
@@ -35,15 +37,19 @@ export function assignmentFor(exam,classes,students){
   const end=c.endTime ? new Date(c.endTime) : null;
   if(practice && ((start&&!Number.isFinite(+start))||(end&&!Number.isFinite(+end))||(start&&end&&end<=start)))
     throw Error('Kiểm tra thời gian mở và đóng bài luyện tập.');
-  const ids=c.audience==='class'?classes.filter(x=>c.classes.includes(x.id)):[];
+  const picker=c.audience==='roster';
+  const ids=picker||c.audience==='class'?classes.filter(x=>c.classes.includes(x.id)):[];
   const roster=students.filter(x=>!x.archived&&(c.audience==='students'?c.students.includes(x.id):ids.some(y=>y.id===x.classId))).map(x=>x.id);
+  if(picker&&(ids.length!==1||ids[0].archived||ids[0].workspaceId!==exam.workspaceId||
+    !['pin','code','name'].includes(c.rosterMode)||!students.some(s=>s.classId===ids[0].id&&!s.archived&&!s.banned)))
+    throw Error('Chọn một lớp có học sinh đang hoạt động và cách xác nhận danh tính.');
   if(!exam.questions.length||!c.title.trim()||!c.subject.trim()||!c.grade||
     !Number.isSafeInteger(c.duration)||c.duration<1||![c.maxAttempts,c.plays].every(n=>Number.isSafeInteger(n)&&n>=0))
     throw Error('Kiểm tra tên, môn, khối, thời gian và giới hạn số lượt.');
   if(c.audience==='class'&&!ids.length||c.audience==='students'&&!roster.length)throw Error('Hãy chọn lớp hoặc học sinh được giao.');
   return {v3:true,examId:exam.id,shareCode:exam.id,examTitle:c.title,workspaceId:exam.workspaceId,
     subject:c.subject,grade:c.grade,duration:c.duration,totalScore:exam.totalScore,questionCount:exam.questions.length,
-    targetType:c.audience,classId:ids[0]?.id||(c.audience==='students'?'selected_students':'all_students'),
+    targetType:picker?'class':c.audience,rosterMode:picker?c.rosterMode:'',classId:ids[0]?.id||(c.audience==='students'?'selected_students':'all_students'),
     classIds:ids.map(x=>x.id),className:ids.map(x=>x.name).join(', ')||(c.audience==='students'?'Học sinh đã chọn':c.audience==='public'?'Link công khai':'Tất cả'),
     allowedStudentIds:c.audience==='students'?roster:[],assignedStudentIds:roster,
     mode:practice?'practice':'exam',
