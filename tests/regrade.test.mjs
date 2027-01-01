@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {changes,refreshKeys,gradeUpdate} from '../src/regrade.js';
+import {changes,gradingChanges,refreshKeys,gradeUpdate} from '../src/regrade.js';
 
 const q={id:'m',type:'mcq',options:['A','B','C'],answer:'0',points:4};
 const fixed={...q,answer:'1'};
@@ -26,4 +26,14 @@ test('Regrading retains essay points, pending grades and manual paper scores',()
   assert.equal(paper.correctCount,2);
   assert.equal(paper.paperQuestionScores.essay.earned,3);
   assert.equal(paper.finalScore,7);
+});
+
+test('in-place edits regrade keys and weights but reject incompatible answer positions',()=>{
+  assert.deepEqual(gradingChanges([q],[fixed]),[1]);
+  assert.deepEqual(gradingChanges([q],[{...q,points:2}]),[1]);
+  assert.deepEqual(gradingChanges([q],[{...q,explanation:'new'}]),[]);
+  assert.equal(gradingChanges([q],[]),null);
+  assert.equal(gradingChanges([q],[{...q,options:['C','A','B']}]),null);
+  const tf={id:'a',type:'true_false',statements:[{id:'s',answer:'T'}]};
+  assert.deepEqual(gradingChanges([tf],[{...tf,tfProgressive:true}]),[1]);
 });

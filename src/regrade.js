@@ -16,6 +16,25 @@ export function changes(before,after) {
   return after.flatMap((q,i)=>stable(q)===stable(before[i])?[]:[i+1]);
 }
 
+// Stored choices refer to original option positions, statements and pairs to IDs.
+export function gradingChanges(before,after){
+  const ids=items=>(items||[]).map(x=>x.id).sort();
+  const layout=q=>[q.id,q.type,!!q.isExample,q.options?.length||0,ids(q.statements),
+    ids(q.matching?.left),ids(q.matching?.right),ids(q.builder?.cards)];
+  const key=q=>[q.points,q.answer,q.acceptedAnswers,q.correctionText,!!q.tfProgressive,
+    q.statements?.map(s=>[s.id,s.answer]),q.matchKey,q.builder];
+  if(before.length!==after.length)return null;
+  const changed=[];
+  for(const [i,q] of after.entries()){
+    const old=before[i];
+    if(!q.id||stable(layout(old))!==stable(layout(q)))return null;
+    if(q.type==='mcq'&&stable(old.options)!==stable(q.options)&&
+      old.options?.some((option,j)=>option!==q.options[j]&&q.options.includes(option)))return null;
+    if(stable(key(old))!==stable(key(q)))changed.push(i+1);
+  }
+  return changed;
+}
+
 export function refreshKeys(prepared,original) {
   const byId=new Map(original.map(q=>[q.id,q]));
   return prepared.map(q=>{
@@ -23,7 +42,7 @@ export function refreshKeys(prepared,original) {
     if(!fresh || fresh.type!==q.type)return q;
     const answer=q.optionOrder && q.type==='mcq'
       ? canonical(indices(fresh.answer).map(index=>q.optionOrder.indexOf(index))) : fresh.answer;
-    return {...q,answer,acceptedAnswers:fresh.acceptedAnswers,statements:fresh.statements,matchKey:fresh.matchKey,correctionText:fresh.correctionText};
+    return {...q,answer,points:fresh.points,tfProgressive:!!fresh.tfProgressive,acceptedAnswers:fresh.acceptedAnswers,statements:fresh.statements,matchKey:fresh.matchKey,correctionText:fresh.correctionText};
   });
 }
 

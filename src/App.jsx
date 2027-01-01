@@ -5,7 +5,7 @@ import {ExamShortAnswer, singleBlank} from './components/ExamShortAnswer.jsx';
 import {BinaryStyle} from './components/BinaryStyle.jsx';
 import {speakAiVoice,stopAnnouncement} from './announcements.js';
 import ExamResults from './components/ExamResults.jsx';
-import {changes, gradeUpdate, refreshKeys} from './regrade.js';
+import {changes, gradingChanges, gradeUpdate, refreshKeys} from './regrade.js';
 import StudentDesk,{BrowserGuide} from './components/StudentDesk.jsx';
 import {beginGuest,fullName,guestKey,stored,hasProgress} from './studentAccess.js';
 import ListeningPictureBoard from './ListeningPictureBoard';
@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import {
   collection, doc, writeBatch, runTransaction, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, addDoc, query, where, getDocs
+  onSnapshot, addDoc, query, where, getDocs, getDocsFromServer
 } from 'firebase/firestore';
 import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
@@ -4762,7 +4762,9 @@ export default function App() {
       const snapshot=editingSnapshot.current;
       const id=editingExamId;
       const ref=examRef(id);
-      const contentRevision=crypto.randomUUID();
+      const revision=crypto.randomUUID();
+      const results=query(SUBMISSIONS_COL(),where('examId','==',id));
+      let graded=0;
       await runTransaction(db,async tx=>{
         const current=(await tx.get(ref)).data();
         if(!current||current.workspaceId!==selectedWorkspaceId||current.status!=='published'||
@@ -4780,13 +4782,45 @@ export default function App() {
         if(!studio&&fields.questions.some(q=>q.type!=='essay'&&(q.type==='true_false'?
           !q.statements?.length||q.statements.some(s=>!['T','F'].includes(s.answer)):
           q.type==='matching'?!q.matchKey?.length:!String(q.answer??'').trim())))throw Error('Hãy kiểm tra đáp án trước khi lưu.');
-        tx.update(ref,{...fields,settings:config,hasWorkingCopy:false,contentRevision});
+        const changed=gradingChanges(current.questions,fields.questions);
+        const patch={...fields,settings:config,hasWorkingCopy:false};
+        graded=0;
+        if(changed===null||changed.length){
+          // Read the marker before listing submissions. A concurrent submit retries this transaction.
+          await tx.get(submissionMarker(id));
+          const list=await getDocsFromServer(results);
+          if(changed===null&&list.size)throw Error('Đã có bài nộp. Hãy giữ nguyên số câu, thứ tự, dạng câu và vị trí phương án để chấm lại, hoặc tạo bản sao.');
+          if(list.size>490)throw Error('Có hơn 490 bài nộp. Chưa lưu đề hoặc thay đổi điểm vì vượt giới hạn một lần chấm lại.');
+          if(changed===null){
+            patch.contentRevision=revision;
+          }else{
+            const rows=await Promise.all(list.docs.map(row=>tx.get(row.ref)));
+            const updates=rows.filter(row=>row.exists()).map(row=>{
+              const sub=row.data();
+              if(sub.examId!==id||!sub.answers||sub.workspaceId&&sub.workspaceId!==selectedWorkspaceId)
+                throw Error('Có bài thiếu dữ liệu gốc. Chưa lưu thay đổi.');
+              const update=gradeUpdate(fields.questions,sub,evaluateSubmission,revision);
+              const manualMax=fields.questions.filter(q=>sub.source==='paper'?!['mcq','true_false'].includes(q.type):q.type==='essay')
+                .reduce((sum,q)=>sum+Number(q.points||0),0);
+              if(Number(sub.essayScore||0)>Number(manualMax.toFixed(2)))
+                throw Error('Điểm chấm tay đã lưu vượt thang điểm mới. Hãy kiểm tra phần tự luận trước khi lưu.');
+              return {ref:row.ref,update};
+            });
+            patch.answerRevision=revision;
+            tx.set(doc(historyCollection(id),revision),{questions:current.questions,studioV2:current.studioV2||null,
+              changed,changedAt:fields.updatedAt,teacher:currentUser.name||'Giáo viên'});
+            for(const row of updates)tx.update(row.ref,row.update);
+            graded=updates.length;
+          }
+        }
+        tx.update(ref,patch);
         if(assignment?.examId===id)tx.update(assigned,{examTitle:title,grade,subject,duration,totalScore,questionCount:fields.questions.length});
         if(copy)tx.delete(workingRef(id));
       });
       if(source)await rememberStudioSource(studioScope,id,source).catch(()=>{});
       setSetup(null);setEditingExamId('');setStudioDraftId('');setInspectingExamId('');
       setSelectedFolderId(payload.folderId);setActiveTab('exams');
+      if(graded)window.alert('Đã lưu thay đổi và chấm lại '+graded+' bài đã nộp.');
       return;
     }
     if(editingExamId){
