@@ -80,7 +80,7 @@ export function compressDataUrlImage(dataUrl, maxWidth = 760, quality = 0.72) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0, w, h);
-      try { resolve(canvas.toDataURL('image/jpeg', quality)); }
+      try { resolve(canvas.toDataURL(dataUrl.startsWith('data:image/webp;')?'image/webp':'image/jpeg', quality)); }
       catch { resolve(dataUrl); }
     };
     img.onerror = () => resolve(dataUrl);

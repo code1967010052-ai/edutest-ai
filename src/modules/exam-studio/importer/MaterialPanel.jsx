@@ -23,6 +23,7 @@ export function materialReport(doc){
     for(const q of t.questions){
       if(q.isExample)continue;
       count(q,'audioScript');count(q,'explanation');count(q,'workedSolution');
+      if(q.pdfQuestion&&q.explanationImageUrl&&!q.autoFields?.workedSolution)stats.workedSolution++;
       for(const [i,unit] of (q.pairs||[q]).entries()){
         const ref={id:q.id,ref:q.questionRef,part:q.pairs?unit.id:undefined,label:q.pairs?'cặp '+(i+1):''};
         targets.set(unit.id,ref);
@@ -54,7 +55,7 @@ export function MaterialPanel({doc,change,jump,summary}){
   const link=x=><button type="button" key={x.part||x.id} className="mx-1 underline text-blue-800" onClick={()=>jump(x)}>Câu {x.ref} {x.label}</button>;
   return <details className="rounded-xl border bg-white p-3 text-sm">
     <summary className="cursor-pointer font-semibold text-indigo-900">
-      Ghép đáp án{missing.length > 0 ? ` · ${missing.length} thiếu` : ''}
+      Ghép đáp án{doc.mathPdf && (' · '+stats.answer+' tự ghép · '+stats.workedSolution+' lời giải')}{missing.length > 0 ? ` · ${missing.length} thiếu` : ''}
     </summary>
     <p className="mt-2 text-xs text-slate-600">{summary.cardCount} thẻ · {summary.questionCount} thành phần · {stats.answer} tự ghép · {warnings.length} cần xem · {stats.audioScript} kịch bản · {stats.workedSolution} lời giải · {stats.explanation} giải thích</p>
     <AnswerKeyTemplate/>

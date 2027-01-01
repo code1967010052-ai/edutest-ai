@@ -492,6 +492,9 @@ function DraggableQuestionCard({
           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-xs font-bold">
             {q.isExample ? 'Câu mẫu' : 'Câu ' + (q.questionRef || qIdx + 1)}
           </span>
+          {q.pdfQuestion&&<strong className="text-emerald-800">Đáp án {q.type==='true_false'&&q.statements?.length
+            ?q.statements.map(s=>({T:'Đ',F:'S'})[s.answer]||'–').join(' ')
+            :q.type==='single_choice'?indices(q.answer).map(i=>q.options[i]?.label).join(', ')||'–':q.answer||'–'}</strong>}
           {!q.isExample && <QuestionScore q={q} patch={patch} />}
           <QuestionTypeSelect q={q} patch={patch} onOpenReading={onOpenReading}/>
           {q.type === 'true_false' && <label className="inline-flex items-center gap-1 text-xs font-semibold">

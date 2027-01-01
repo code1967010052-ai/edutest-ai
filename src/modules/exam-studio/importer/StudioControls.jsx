@@ -185,7 +185,7 @@ export function QuestionSupplementary({ q, patch }) {
     <details className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
       <summary className="cursor-pointer font-semibold text-slate-700 select-none flex items-center justify-between gap-2">
         <span>
-          Lời giải
+          Lời giải{q.pdfQuestion&&q.explanationImageUrl?' · Xem ảnh từ PDF':''}
           {hasExtra && <span className="ml-1.5 inline-block w-2 h-2 rounded-full bg-blue-500 align-middle" title="Đã có nội dung bổ sung" />}
         </span>
       </summary>
@@ -214,7 +214,10 @@ export function QuestionSupplementary({ q, patch }) {
           )}
         </label>
         {q.explanationImageUrl && (
-          <img className="max-h-36 rounded border bg-white" src={q.explanationImageUrl} alt="Ảnh lời giải" />
+          <div>
+            <img className={q.pdfQuestion?'w-full rounded border bg-white':'max-h-36 rounded border bg-white'} src={q.explanationImageUrl} alt="Ảnh lời giải" />
+            {q.pdfQuestion&&<button type="button" className="text-red-700" onClick={()=>patch({explanationImageUrl:''})}>Xóa ảnh lời giải</button>}
+          </div>
         )}
         <label className="block space-y-1">
           <span className="font-semibold text-slate-600">Audio Script (Kịch bản nghe)</span>

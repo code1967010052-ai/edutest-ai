@@ -42,6 +42,7 @@ export function planMathPdf(lines,fileName){
     (s.expected&&s.questions.length!==s.expected)))return null;
   questions.at(-1).end=stop;
   const {keys,scores}=readKeys(lines.slice(stop));
+  const solutions=solutionBlocks(lines.slice(stop));
   const left=Math.max(0,Math.min(...questions.map(q=>lines[q.start].bbox.x))-.008);
   for(const q of questions){
     const rows=lines.slice(q.start,q.end);
@@ -52,6 +53,14 @@ export function planMathPdf(lines,fileName){
       const bottom=next?.pageNumber===page ? next.bbox.y-.003 : Math.min(.95,last.bbox.y+last.bbox.h+.008);
       if(bottom<=top)return null;
       q.ranges.push({pageNumber:page,bbox:{x:left,y:top,w:.96-left,h:bottom-top}});
+    }
+    q.solutionRanges=[];
+    const block=solutions.get(q.part+':'+q.ref);
+    if(block)for(const [pageNumber,group] of groupPages(block.rows)){
+      const top=Math.max(0,group[0].bbox.y-.005);
+      const bottom=block.next?.pageNumber===pageNumber?block.next.bbox.y-.003:
+        Math.min(1,group.at(-1).bbox.y+group.at(-1).bbox.h+.012);
+      if(bottom>top)q.solutionRanges.push({pageNumber,bbox:{x:left,y:top,w:.96-left,h:bottom-top}});
     }
     q.answer=keys.get(q.part+':'+q.ref)||'';
   }
@@ -65,6 +74,25 @@ function groupPages(rows){
     pages.get(row.pageNumber).push(row);
   }
   return pages;
+}
+
+// Solution pages repeat question numbers in each part. Skip the repeated stem.
+function solutionBlocks(lines){
+  const blocks=new Map();
+  let part,id,start;
+  for(let i=0;i<=lines.length;i++){
+    const value=i<lines.length?text(lines[i]).trim():'';
+    const heading=value.match(sectionPattern), question=value.match(questionPattern);
+    if(heading||question||i===lines.length||/^[-–—\s]*hết[-–—.\s]*$/iu.test(value)){
+      if(id&&start!=null)blocks.set(id,blocks.has(id)?null:{rows:lines.slice(start,i),next:lines[i]});
+      if(heading)part=heading[1].toUpperCase();
+      id=question&&part?part+':'+Number(question[1]):null;
+      start=null;
+    }else if(id&&start==null&&/^(?:phương pháp|cách giải|lời giải|hướng dẫn giải)\s*[:.]?(?:\s|$)/iu.test(value)){
+      start=i;
+    }
+  }
+  return blocks;
 }
 
 function readKeys(lines){
@@ -96,7 +124,7 @@ function readKeys(lines){
   return {keys,scores};
 }
 
-export async function composeMathPdf(raw,plan,crop,defaultPoints=.25){
+export async function composeMathPdf(raw,plan,crop,defaultPoints=.25,combine){
   const mediaMap={};
   const sections=[];
   for(const part of plan){
@@ -119,10 +147,21 @@ export async function composeMathPdf(raw,plan,crop,defaultPoints=.25){
       const letters=['A','B','C','D'];
       const tf=format.type==='true_false';
       const answer=format.type==='single_choice' ? String(letters.indexOf(item.answer)) : item.answer;
+      const solution=[];
+      for(const range of item.solutionRanges){
+        const page=raw.pages.find(p=>p.pageNumber===range.pageNumber);
+        const image=await crop(page?.previewUrl,range.bbox,820,.78,'image/webp');
+        if(!image){solution.length=0;break;}
+        solution.push(image);
+      }
+      const explanationImageUrl=solution.length>1?await combine?.(solution,'image/webp'):solution[0];
+      const key=tf||answer==='-1'?'':item.answer.includes(',')?answer+'|'+answer.replace(',','.'):answer;
       questions.push({
         id,sourceRef:String(item.ref),questionRef:String(item.ref),type:format.type,points:scores[questionIndex]??defaultPoints,
         prompt:'',mediaIds,pageNumber:item.ranges[0].pageNumber,pdfQuestion:true,fixedOrder:true,
-        answer:tf||answer==='-1'?'':item.answer.includes(',')?answer+'|'+answer.replace(',','.'):answer,
+        answer:key,
+        ...(item.answer?{autoFields:{answer:tf?item.answer.replaceAll('Đ','T').replaceAll('S','F'):key}}:{}),
+        ...(explanationImageUrl?{explanationImageUrl}:{}),
         answerStatus:item.answer?'matched':'missing',
         options:format.type==='single_choice'?letters.map(label=>({id:id+'-'+label,label,text:'Phương án '+label})):[],
         ...(tf?{statements:letters.map((label,i)=>({id:id+'-'+label,text:'Ý '+label.toLowerCase()+')',

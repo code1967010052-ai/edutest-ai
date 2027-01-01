@@ -1164,7 +1164,7 @@ async function eduCropManualPage(dataUrl, rectangle) {
 
 // V22: ghép các vùng theo thứ tự giáo viên đã chọn, cả đề lẫn lời giải.
 // Vẫn giữ một imageUrl/explanationImageUrl để tương thích màn hình chỉnh sửa và làm bài cũ.
-async function eduCombinePdfCrops(images) {
+async function eduCombinePdfCrops(images,mime='image/jpeg') {
   const all = (images || []).filter(Boolean);
   if (!all.length) return '';
   if (all.length === 1) return all[0];
@@ -1188,7 +1188,7 @@ async function eduCombinePdfCrops(images) {
     ctx.drawImage(im, 0, top * scale, im.naturalWidth * scale, im.naturalHeight * scale);
     top += im.naturalHeight + 12;
   }
-  return canvas.toDataURL('image/jpeg', .84);
+  return canvas.toDataURL(mime, .84);
 }
 
 function EduManualPdfImporter({ file, subject, onImport }) {
@@ -4069,7 +4069,7 @@ export default function App() {
         const defaultPoints=Number(primaryPointsPerQuestion)||.25;
         const mathPlan=extractedDoc.sourceType==='pdf'&&materialOptions?.withImages!==false
           ?planMathPdf(extractedDoc.lines,extractedDoc.fileName):null;
-        const visualMath=mathPlan?await composeMathPdf(extractedDoc,mathPlan,cropImageUrlRegion,defaultPoints):null;
+        const visualMath=mathPlan?await composeMathPdf(extractedDoc,mathPlan,cropImageUrlRegion,defaultPoints,eduCombinePdfCrops):null;
         const analyzed = visualMath||importStudio(extractedDoc,defaultPoints);
         setPrimaryUploadedFileName(extractedDoc.fileName);
         setPrimaryExtractedRaw(extractedDoc);
@@ -4090,7 +4090,11 @@ export default function App() {
         setSourceOpen(false);setSourceChanged(false);setPrimaryDraftQuestions([]);
         setPrimaryRawText(analyzed.sourceText);
         setPrimaryAnswerKeyRaw(analyzed.teacherRaw||'');
-        if(visualMath)setImportReviewNotice('Công thức, hình vẽ và phương án lấy từ PDF gốc. Kiểm tra đáp án và tổng điểm trước khi xuất bản.');
+        if(visualMath){
+          const items=visualMath.sections.flatMap(s=>s.tasks[0].questions);
+          setImportReviewNotice('PDF Toán · Đã ghép '+items.filter(q=>q.autoFields?.answer).length+'/'+items.length+
+            ' đáp án và '+items.filter(q=>q.explanationImageUrl).length+' lời giải. Mở Lời giải dưới từng câu để kiểm tra.');
+        }
         if (analyzed.title) setPrimaryDetectedTitle(analyzed.title);
         setPrimarySplitStatus(
           `Đã phân tích "${extractedDoc.fileName}" (${extractedDoc.pageCount} trang): ${stats.sectionCount} Sections • ${stats.taskCount} Tasks • ${stats.cardCount} thẻ • ${stats.questionCount} thành phần tính điểm • ${stats.mediaCount} hình ảnh.`

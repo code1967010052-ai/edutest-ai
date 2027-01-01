@@ -48,3 +48,19 @@ test('declines incomplete layouts and leaves contradictory answers empty',()=>{
   const conflicting=[...lines.slice(0,11),line(3,.22,'1) C'),...lines.slice(11)];
   assert.equal(planMathPdf(conflicting,'math.pdf')[0].questions[0].answer,'');
 });
+
+test('attaches only the scoped PDF solution and retains automatic answer counts after reopening',async()=>{
+  const sample=[...lines.slice(0,12),line(3,.4,'Phương pháp:'),line(3,.5,'Cách giải:'),
+    line(4,.06,'Đáp án: D.'),...lines.slice(12)];
+  const plan=planMathPdf(sample,'math.pdf');
+  const pages=[1,2,3,4,5].map(pageNumber=>({pageNumber,previewUrl:'page-'+pageNumber}));
+  const doc=await composeMathPdf({pages,fileName:'math.pdf'},plan,async url=>url,.25,parts=>parts.join('+'));
+  const exam=await projectStudio(doc);
+  const questions=unpackStudio(packStudio(doc,exam)).sections.map(s=>s.tasks[0].questions[0]);
+  assert.deepEqual(questions.map(q=>q.autoFields.answer),['3','TFTF','0,86|0.86']);
+  assert.equal(questions[0].explanationImageUrl,'page-3+page-4');
+  assert.equal(questions[1].explanationImageUrl,undefined);
+  const {y,h}=plan[0].questions[0].solutionRanges[1].bbox;
+  assert.ok(y+h<.15);
+  assert.equal(Object.keys(doc.mediaMap).length,4);
+});
