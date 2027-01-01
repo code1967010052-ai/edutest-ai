@@ -1,3 +1,4 @@
+import {ExamLimit,TeacherLimit,countExamImport} from './components/ExamLimit.jsx';
 import StaffCreateForm from './components/StaffCreateForm.jsx';
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
@@ -3453,6 +3454,7 @@ export default function App() {
   // V38 PILOT: Firebase Authentication email/password is the authenticated upload identity.
   // This is independent of browser-supplied role/localStorage. Google Drive ownership stays server-side.
   const [listeningUploadState, setListeningUploadState] = useState({idx:-1, progress:0, busy:false, error:''});
+  const [staffExamLimit,setStaffExamLimit]=useState(0);
   const [staffUnlimited, setStaffUnlimited] = useState(true);
   const [staffSessionError, setStaffSessionError] = useState('');
   const connectStaff = async (id,username,password) => {
@@ -3835,6 +3837,7 @@ export default function App() {
         return;
       }
       if (createMode==='ai_file') {
+        if(uploadedFile&&!await countExamImport(currentUser))return;
         openImportedItems(formattedWithSolutions.map(({selected,...q})=>q),{aiReview:true,...(detectedTitle?{title:detectedTitle}:{})});
         setAiPreviewList([]);
         return;
@@ -3898,6 +3901,7 @@ export default function App() {
         if (!parsed.questions.length) throw new Error('Không nhận diện được câu nào từ Word. Thầy có thể chuyển sang chế độ khoanh PDF hoặc soạn thủ công.');
         const conversionWarnings = (htmlResult.messages || []).filter(m => m.type === 'warning').slice(0, 5).map(m => m.message);
         // V25: chuyển hẳn sang trang chỉnh sửa, không đổ danh sách câu ngay dưới ô tải tệp.
+        if(uploadedFile&&!await countExamImport(currentUser))return;
         openImportedItems(parsed.questions,{
           sourceText:blocks.map(b=>b.text || b.plainText).filter(Boolean).join('\n'),
           ...(parsed.title ? {title:parsed.title} : {}),...(parsed.duration?{duration:parsed.duration}:{}),
@@ -3908,9 +3912,10 @@ export default function App() {
         let raw = rawPasteText;
         if (uploadedFile && /\.txt$/i.test(uploadedFile.name)) raw = await uploadedFile.text();
         else if (uploadedFile && uploadedFile.type.startsWith('image/')) throw new Error('Ảnh chưa có OCR ở chế độ không AI. Hãy chuyển ảnh thành PDF rồi khoanh vùng.');
-        if(splitMaterial(raw).teacher||hasTasks(raw))return await handlePrimaryImportFiles([new File([raw],uploadedFile?.name||'Đề đã dán.txt',{type:'text/plain'})]);
+        if(splitMaterial(raw).teacher||hasTasks(raw))return await handlePrimaryImportFiles([new File([raw],uploadedFile?.name||'Đề đã dán.txt',{type:'text/plain'})],undefined,!uploadedFile);
         const prompts = eduSplitPlainExamText(raw);
         if(!prompts.length) throw new Error('Không thấy nội dung câu hỏi. Hãy chọn file Word hoặc dán văn bản.');
+        if(uploadedFile&&!await countExamImport(currentUser))return;
         openImportedItems(prompts.map(eduQuestionFromPlainText),{sourceText:raw});
         setImportReviewNotice('Chưa phát hiện phần đáp án riêng trong văn bản. Có thể bổ sung ở mục Ghép đáp án.');
       }
@@ -3918,10 +3923,11 @@ export default function App() {
     finally {setAiProcessing(false);}
   };
 
-  const handleImportManualQuestions = (items) => {
-    if (!items?.length) return;
+  const handleImportManualQuestions = async (items) => {
+    if (!items?.length || !await countExamImport(currentUser)) return false;
     openImportedItems(items);
     setAiErrorMsg('');
+    return true;
   };
 
   const buildPrimaryDraftFromSource = (sourceText, existingKeyRaw = '') => {
@@ -3976,7 +3982,7 @@ export default function App() {
     }
   };
 
-  const handlePrimaryImportFiles = async (fileList, materialOptions) => {
+  const handlePrimaryImportFiles = async (fileList, materialOptions, pasted=false) => {
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
     if (!materialOptions && files.some(f => /\.(pdf|txt|docx)$/i.test(f.name)) && !reviewDraft.leave()) return;
@@ -4053,7 +4059,7 @@ export default function App() {
         }
       }
 
-      if (addedImages.length > 0) {
+      if (!extractedDoc && addedImages.length > 0) {
         if(primaryImportDoc&&!extractedDoc)reviewDraft.change(doc=>({...doc,mediaMap:{...doc.mediaMap,...Object.fromEntries(addedImages.map(x=>[x.id,x]))}}));
         setPrimaryAttachments((prev) => [...prev, ...addedImages]);
       }
@@ -4073,14 +4079,17 @@ export default function App() {
             mediaList: [],
           };
         }
-        if (primaryExtractedRaw?.pages) {
-          revokePageObjectUrls(primaryExtractedRaw.pages);
-        }
         const defaultPoints=Number(primaryPointsPerQuestion)||.25;
         const mathPlan=extractedDoc.sourceType==='pdf'&&materialOptions?.withImages!==false
           ?planMathPdf(extractedDoc.lines,extractedDoc.fileName):null;
         const visualMath=mathPlan?await composeMathPdf(extractedDoc,mathPlan,cropImageUrlRegion,defaultPoints,eduCombinePdfCrops):null;
         const analyzed = visualMath||importStudio(extractedDoc,defaultPoints);
+        if(!pasted && !await countExamImport(currentUser)){
+          revokePageObjectUrls(extractedDoc.pages||[]);
+          return;
+        }
+        if(primaryExtractedRaw?.pages)revokePageObjectUrls(primaryExtractedRaw.pages);
+        if(addedImages.length)setPrimaryAttachments(prev=>[...prev,...addedImages]);
         setPrimaryUploadedFileName(extractedDoc.fileName);
         setPrimaryExtractedRaw(extractedDoc);
         const studioDoc = {...analyzed,...(materialOptions?.meta || studioMeta()),
@@ -4273,7 +4282,7 @@ export default function App() {
       setSourceChanged(false);setSourceOpen(false);setPrimaryImportReviewOpen(true);return;
     }
     if(primaryImportDoc&&sourceChanged&&!window.confirm('Nội dung đề đã đổi. Phân tích thành đề mới sẽ thay bản đang mở. Bạn đã lưu nháp chưa?'))return;
-    return handlePrimaryImportFiles([new File([primaryRawText],'Đề đã dán.txt',{type:'text/plain'})]);
+    return handlePrimaryImportFiles([new File([primaryRawText],'Đề đã dán.txt',{type:'text/plain'})],undefined,true);
   };
   const handlePrimaryPasteMedia=e=>{
     if(e.target?.closest?.('input,textarea,select,[contenteditable=true]'))return;
@@ -4559,12 +4568,12 @@ export default function App() {
     openImportedItems(nextQuestions,{preservePoints:true,title:nextTitle,description:metaParts.join(' • '),sourceText:studentText});
   };
 
-  const handleApproveAiQuestions = () => {
+  const handleApproveAiQuestions = async () => {
     const approved = aiPreviewList
       .filter(q => q.selected)
       .map(({ selected, ...rest }) => rest);
     if (approved.length === 0) return;
-    if(createMode==='ai_file'){openImportedItems(approved,{aiReview:true});setAiPreviewList([]);return;}
+    if(createMode==='ai_file'){if(uploadedFile&&!await countExamImport(currentUser))return;openImportedItems(approved,{aiReview:true});setAiPreviewList([]);return;}
     const merged = [...questions, ...approved];
     setQuestions(recalcScores(merged, Number(examTotalScore) || 10));
     setAiPreviewList([]);
@@ -8695,7 +8704,7 @@ useEffect(() => {
                               ))}
                             </div>
                             <div className="flex gap-2 flex-wrap">
-                              <button type="button" className="rounded-xl bg-emerald-600 text-white px-4 py-2 font-bold text-sm" onClick={() => { handleImportManualQuestions(wordImportPreview.questions); setWordImportPreview(null); }}>Hoàn tất quét → Trang chỉnh sửa ({wordImportPreview.questions.length} câu)</button>
+                              <button type="button" className="rounded-xl bg-emerald-600 text-white px-4 py-2 font-bold text-sm" onClick={async () => { if(await handleImportManualQuestions(wordImportPreview.questions))setWordImportPreview(null); }}>Hoàn tất quét → Trang chỉnh sửa ({wordImportPreview.questions.length} câu)</button>
                               <button type="button" className="rounded-xl border px-4 py-2 font-bold text-sm" onClick={() => setWordImportPreview(null)}>Quét lại / Hủy kết quả</button>
                             </div>
                           </div>
@@ -11883,7 +11892,7 @@ useEffect(() => {
                     </div>
                     <div className="space-y-2 max-h-[420px] overflow-y-auto">
                       {teachers.map(t => (
-                        <div key={t.id} className="p-3 border border-slate-200 rounded-xl flex items-center justify-between gap-2 text-xs">
+                        <div key={t.id} className="p-3 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div>
                             <div className="font-bold text-slate-900 flex items-center gap-1.5">
                               <span>{t.fullName}</span>
@@ -11911,7 +11920,7 @@ useEffect(() => {
                                     await staffSession(currentUser.id,{action:'grant',id:t.id,unlimited});
                                     setStaffMgmtMsg(t.username + (unlimited ? ' được tải không giới hạn ngày.' : ' được tải 15 lượt/ngày.'));
                                   } catch (error) { setStaffMgmtMsg('Lỗi: ' + error.message); }
-                                }}>{unlimited ? 'Cấp tải không giới hạn ngày' : 'Đặt 15 lượt/ngày'}</button>
+                                }}>{unlimited ? 'Âm thanh không giới hạn' : 'Âm thanh 15 lượt/ngày'}</button>
                             ))}
                           </div>
                           <button
@@ -11924,6 +11933,7 @@ useEffect(() => {
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
+                          {t.staffRole!=='admin'&&<TeacherLimit key={t.examDailyLimit} teacher={t} account={currentUser}/>}
                         </div>
                       ))}
                     </div>
@@ -11937,8 +11947,9 @@ useEffect(() => {
                     <StaffCreateForm key={currentUser.id} account={currentUser} notify={setStaffMgmtMsg}
                       payload={{action:'create',fullName:newStaffFullName.trim(),dob:newStaffDob,
                         username:newStaffUsername.trim(),password:newStaffPassword.trim(),staffRole:newStaffRole,
-                        workspaceIds:newStaffWsIds,unlimited:staffUnlimited}}
+                        workspaceIds:newStaffWsIds,examDailyLimit:Number(staffExamLimit),unlimited:staffUnlimited}}
                       teachers={teachers} onCreated={() => {
+                        setStaffExamLimit(0);setStaffUnlimited(true);
                         setStaffSessionError('');
                         setNewStaffFullName('');
                         setNewStaffDob('');
@@ -11967,6 +11978,7 @@ useEffect(() => {
                           </button>
                         </div>
                       </div>
+                      {newStaffRole==='teacher'&&<ExamLimit value={staffExamLimit} onChange={setStaffExamLimit}/>}
                       {newStaffRole === 'teacher' && <label className="flex gap-2 text-sm">
                         <input type="checkbox" checked={staffUnlimited} onChange={e=>setStaffUnlimited(e.target.checked)} />
                         Cho phép tải âm thanh không giới hạn ngày (bỏ chọn để áp dụng 15 lượt/ngày)

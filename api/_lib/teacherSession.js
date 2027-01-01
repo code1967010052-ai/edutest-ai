@@ -102,6 +102,43 @@ export async function verifiedTeacher(req) {
   return {db,uid:id,sid,...await permissions(db,id,profile)};
 }
 
+function examPolicy(id,limit){
+  if(!Number.isSafeInteger(limit)||limit<0||limit>9999)throw problem(400,'Hạn mức phải từ 1 đến 9999 đề hoặc chọn không giới hạn.');
+  return {examDailyLimit:limit,examLimitProof:seal({kind:'exam-limit',id,limit})};
+}
+
+export async function setExamLimit(user,id,limit){
+  if(!user.manager||!validId(id)||id==='admin-root')throw problem(403,'Chỉ quản trị viên được chỉnh hạn mức giáo viên.');
+  const profile=await account(user.db,id);
+  if(profile.data.staffRole==='admin')throw problem(400,'Quản trị viên không bị giới hạn tải đề.');
+  await user.db.doc(root+'/teachers/'+id).update(examPolicy(id,limit));
+  return {limit};
+}
+
+export async function examUsage({db,uid,manager},consume=false){
+  const day=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+  const free={day,limit:0,remaining:null};
+  if(manager||uid==='admin-root')return free;
+  const teacher=db.doc(root+'/teachers/'+uid);
+  const counter=db.doc('edutest_exam_imports/'+uid+'_'+day);
+  return db.runTransaction(async tx=>{
+    const data=(await tx.get(teacher)).data();
+    if(!data)throw denied();
+    // Older staff accounts carry a role, while self-registration has no staffRole.
+    let limit=data.staffRole==='teacher'||data.staffRole==='admin'?0:15;
+    if(data.examLimitProof){
+      const policy=unseal(data.examLimitProof);
+      if(policy.kind!=='exam-limit'||policy.id!==uid)throw problem(403,'Hạn mức tải đề không hợp lệ.');
+      limit=policy.limit;
+    }
+    if(!limit)return free;
+    const used=(await tx.get(counter)).data()?.used||0;
+    if(consume&&used>=limit)throw problem(429,'Đã hết '+limit+' lượt tải đề hôm nay. Lượt mới được cấp lúc 0 giờ Việt Nam. Hãy liên hệ quản trị viên nếu cần thêm.');
+    if(consume)tx.set(counter,{used:used+1});
+    return {day,limit,remaining:Math.max(0,limit-used-Number(consume))};
+  });
+}
+
 // Only a verified manager can create accounts carrying a management grant.
 export async function createStaff(user, input) {
   if (!user.manager) throw problem(403,'Cần quyền quản trị viên.');
@@ -112,10 +149,11 @@ export async function createStaff(user, input) {
       typeof unlimited !== 'boolean') throw problem(400,'Thông tin tài khoản không hợp lệ.');
   const teachers = user.db.collection(root+'/teachers');
   const ref = teachers.doc();
+  const policy=examPolicy(ref.id,staffRole==='admin'?0:input.examDailyLimit??0);
   await user.db.runTransaction(async tx => {
     const existing = await tx.get(teachers.where('username','==',username).limit(1));
     if (!existing.empty) throw problem(409,'Tên đăng nhập đã tồn tại.');
-    tx.create(ref,{username, fullName, dob, workspaceIds, staffRole, passwordHash:hash(password), createdAt:new Date().toISOString()});
+    tx.create(ref,{...policy,username, fullName, dob, workspaceIds, staffRole, passwordHash:hash(password), createdAt:new Date().toISOString()});
   });
   try { await setGrant(user,ref.id,unlimited || staffRole==='admin',staffRole==='admin'); }
   catch { throw problem(503,'Đã tạo tài khoản nhưng chưa ghi được quyền âm thanh. Kiểm tra lại trong danh sách giáo viên.'); }

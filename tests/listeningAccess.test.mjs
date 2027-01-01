@@ -15,7 +15,7 @@ const db={
   doc(path) {
     return {
       get:async()=>({exists:records.has(path),data:()=>records.get(path),createTime:{toMillis:()=>1234}}),
-      set:async data=>records.set(path,data),delete:async()=>records.delete(path),
+      update:async data=>records.set(path,{...records.get(path),...data}),set:async data=>records.set(path,data),delete:async()=>records.delete(path),
     };
   },
   collection(path){
@@ -30,7 +30,7 @@ process.env.GOOGLE_CLIENT_SECRET='fixture-only';
 mock.module('../api/_lib/firebaseTeacher.js',{exports:{firebaseServices:()=>({
   db,auth:{verifyIdToken:async token=>({uid:token[0],firebase:{sign_in_provider:'anonymous'}})},
 })}});
-const {login, logout, verifiedTeacher, setGrant, createStaff}=await import('../api/_lib/teacherSession.js');
+const {login, logout, verifiedTeacher, setGrant, createStaff, examUsage, setExamLimit}=await import('../api/_lib/teacherSession.js');
 const request=(id,uid)=>({headers:{authorization:'Bearer '+uid.repeat(120),'x-edutest-account':id}});
 const response={setHeader(key,value){this[key]=value;}};
 async function enter(id,name,uid) {
@@ -83,3 +83,25 @@ test('server grants, account binding, expiry, disable, password change and logou
   await assert.rejects(verifiedTeacher(root.req),{status:401});
 });
 
+
+test('exam limits are separate from audio and reset at midnight in Vietnam',async t=>{
+  const admin={db,manager:true,uid:'admin-root'};
+  const user={db,manager:false,uid:'quotaTeacher'};
+  const path=base+'teachers/'+user.uid;
+  records.set(path,{passwordHash,username:'quota'});
+  const clock=t.mock.method(Date,'now',()=>Date.parse('2027-01-01T16:59:59Z'));
+  assert.equal((await examUsage(user)).limit,15);
+  assert.equal((await examUsage(admin,true)).limit,0);
+  await assert.rejects(setExamLimit(user,user.uid,0),{status:403});
+  await assert.rejects(setExamLimit(admin,user.uid,-1),{status:400});
+  await setExamLimit(admin,user.uid,2);
+  assert.equal((await examUsage(user,true)).remaining,1);
+  assert.equal((await examUsage(user,true)).remaining,0);
+  await assert.rejects(examUsage(user,true),{status:429});
+  clock.mock.mockImplementation(()=>Date.parse('2027-01-01T17:00:00Z'));
+  assert.equal((await examUsage(user)).remaining,2);
+  await setExamLimit(admin,user.uid,0);
+  assert.equal((await examUsage(user,true)).remaining,null);
+  const {id}=await createStaff(admin,{username:'created',password:pass,staffRole:'teacher',workspaceIds:[],fullName:'A',dob:'',unlimited:false});
+  assert.equal((await examUsage({db,uid:id},true)).limit,0);
+});
