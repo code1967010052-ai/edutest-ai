@@ -83,6 +83,7 @@ const click=async text=>act(async()=>{await button(text).props.onClick();});
 const inputs=()=>tree.root.findAllByType('input').filter(b=>b.props.accept?.includes('.mp3'));
 assert.equal(inputs().length,30);
 await click('Chia điểm');
+await click('Áp dụng');
 const sum=()=>summarizeImportDocument(h.current).totalPoints;
 assert.equal(sum(),10);
 assert(h.current.sections.flatMap(s=>s.tasks.flatMap(t=>t.questions.flatMap(q=>q.pairs||[q]))).every(x=>x.points===.4));

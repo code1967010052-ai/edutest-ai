@@ -1223,6 +1223,7 @@ export default function ImportReviewWorkspace({
   loadSource,
   importNotice,
   onChangeDoc,
+  editingLive,
   onPublish,
   onSaveDraft,
   leaveRequested,
@@ -1732,7 +1733,7 @@ export default function ImportReviewWorkspace({
           <h1 title={importDoc.title}>{importDoc.title?.trim() || 'Đề chưa đặt tên'}</h1>
         </div>
         <div className="studio-header-actions">
-          <StudioActions {...actions} />
+          <StudioActions {...actions} editingLive={editingLive} />
           {savedNotice && !draft.dirty && <p role="status" className="text-xs text-emerald-800">Đã lưu vào Đề đang thiết kế.</p>}
         </div>
       </header>

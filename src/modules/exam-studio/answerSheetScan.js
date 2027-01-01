@@ -1,3 +1,4 @@
+import {trueFalsePoints} from './importer/scores.js';
 import { answerSheetLocations, handwrittenLocations } from './answerSheet.js';
 import { canonical, indices } from './importer/choices.js';
 
@@ -164,10 +165,15 @@ export function scoreScannedParts(exam, parts) {
   });
   const byQuestion = new Map();
   for (const part of scored) {
-    const totals = byQuestion.get(part.questionId) || { points: 0, max: 0 };
+    const totals = byQuestion.get(part.questionId) || { points: 0, max: 0, hits:0 };
+    if(part.correct)totals.hits++;
     if (part.correct) totals.points += part.max;
     totals.max += part.max;
     byQuestion.set(part.questionId, totals);
+  }
+  for(const [id,row] of byQuestion){
+    const q=questions.get(id);
+    if(q.tfProgressive&&q.type==='true_false')row.points=trueFalsePoints(q,row.hits);
   }
   const sum = field => Number([...byQuestion.values()].reduce((n, x) => n + Number(x[field].toFixed(2)), 0).toFixed(2));
   return { scored, points: sum('points'), max: sum('max') };

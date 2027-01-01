@@ -1,3 +1,4 @@
+import {trueFalsePoints} from './importer/scores.js';
 import { eligible } from './publishing.js';
 import { canonical, indices } from './importer/choices.js';
 
@@ -56,7 +57,7 @@ export function paperSubmission(exam, assignment, student, input, teacherId) {
       answers[q.id] = Object.fromEntries(statements.map(s => [s.id, values[s.id]]));
       const hits = statements.filter(s => values[s.id] === s.answer).length;
       correct = hits === statements.length;
-      earned = round(max * hits / statements.length);
+      earned = trueFalsePoints(q,hits);
     } else if (max > 0) {
       const value = input.manual[q.id];
       earned = Number(value);

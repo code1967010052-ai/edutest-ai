@@ -121,6 +121,7 @@ export async function projectStudio(source) {
         imageUrl:doc.mediaMap[q.mediaIds?.[0]]?.dataUrl || '', binaryStyle:q.binaryStyle || 'words', statements:sampleStatements});
       questions.push({
         ...item,...(q.multiple && q.type!=='listen_tick_cross'?{multiple:true}:{}), sectionId:sec.id, groupId,
+        ...(q.tfProgressive&&complexTF&&q.statements.length-sampleStatements.length===4?{tfProgressive:true}:{}),
         ...(q.pdfQuestion?{pdfQuestion:true,fixedOrder:true}:{}),
         groupTitle: groupId ? [sec.title,task.title].filter(Boolean).join(' · ') : '',
         ...(reading ? {

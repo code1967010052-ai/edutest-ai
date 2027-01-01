@@ -45,6 +45,7 @@ import {
 } from './components/EduTestVisuals';
 import { CreateModes, ExamSteps, TeacherArt, TeacherArrow, TeacherBrand, TeacherHeading, TeacherQuickAction } from './components/TeacherDesign.jsx';
 import { cropImageUrlRegion, extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
+import {trueFalsePoints} from './modules/exam-studio/importer/scores.js';
 import { composeMathPdf, planMathPdf } from './modules/exam-studio/importer/mathPdf.js';
 import { extractDocxDocument } from './modules/exam-studio/importer/docxImporter';
 import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/documentAnalyzer';
@@ -2183,6 +2184,7 @@ export default function App() {
   const [primaryExtractedRaw, setPrimaryExtractedRaw] = useState(null);
   const studioScope = JSON.stringify([currentUser?.id, selectedWorkspaceId]);
   const reviewDraft = useReviewDraft(studioScope);
+  const editingSnapshot=useRef(null);
   const studioOpenRequest = useRef(0);
   const primaryImportDoc = reviewDraft.current;
   const [sourceOpen,setSourceOpen]=useState(false);
@@ -4668,7 +4670,16 @@ export default function App() {
   const openEditExistingExam = async (exam,keepSetup=false) => {
     const request = ++studioOpenRequest.current;
     if (!keepSetup) setStudioDraftId('');
-    if(!keepSetup&&exam.hasWorkingCopy)return openSetup(exam);
+    const live=exams.find(x=>x.id===exam.id)||exam;
+    let copy;
+    if(live.hasWorkingCopy&&!keepSetup){
+      try{copy=(await getDoc(workingRef(exam.id))).data()}
+      catch{alert('Không đọc được bản sửa. Hãy mở lại đề.');return}
+      if(request!==studioOpenRequest.current)return;
+      if(!copy){alert('Bản sửa vừa thay đổi. Hãy tải lại trang.');return}
+      exam={...live,...copy,id:live.id};
+    }
+    editingSnapshot.current={id:live.id,updatedAt:live.updatedAt,revision:live.answerRevision,copy};
     let restored;
     if(exam.studioV2){
       const source=keepSetup&&setup?.source
@@ -4746,6 +4757,38 @@ export default function App() {
     const prior=editingExamId&&setup?.id===editingExamId?setup:existing;
     const base={...existing,...payload,status:existing?.status||'draft',createdAt:existing?.createdAt||payload.updatedAt};
     const next={...base,settings:{...(prior?.settings||settings(base)),title:base.title}};
+    if(existing?.status==='published'){
+      if(studio)validateStudio(studio);
+      const snapshot=editingSnapshot.current;
+      const id=editingExamId;
+      const ref=examRef(id);
+      const contentRevision=crypto.randomUUID();
+      await runTransaction(db,async tx=>{
+        const current=(await tx.get(ref)).data();
+        if(!current||current.workspaceId!==selectedWorkspaceId||current.status!=='published'||
+          (current.ownerId&&current.ownerId!==currentUser.id&&currentUser.role!=='admin')||
+          snapshot?.id!==id||current.updatedAt!==snapshot.updatedAt||current.answerRevision!==snapshot.revision)
+          throw Error('Đề đã thay đổi. Hãy mở lại trước khi lưu.');
+        const copy=current.hasWorkingCopy?(await tx.get(workingRef(id))).data():null;
+        if(!!snapshot.copy!==!!current.hasWorkingCopy||copy?.updatedAt!==snapshot.copy?.updatedAt)
+          throw Error('Bản sửa đã thay đổi. Hãy mở lại từ Kho đề.');
+        const assigned=doc(ASSIGNMENTS_COL(),id);
+        const assignment=(await tx.get(assigned)).data();
+        const {ownerId,ownerName,workspaceId,...fields}=payload;
+        const {title,grade,subject,duration,totalScore}=fields;
+        const config={...(current.settings||settings(current)),title,grade,subject,duration};
+        if(!studio&&fields.questions.some(q=>q.type!=='essay'&&(q.type==='true_false'?
+          !q.statements?.length||q.statements.some(s=>!['T','F'].includes(s.answer)):
+          q.type==='matching'?!q.matchKey?.length:!String(q.answer??'').trim())))throw Error('Hãy kiểm tra đáp án trước khi lưu.');
+        tx.update(ref,{...fields,settings:config,hasWorkingCopy:false,contentRevision});
+        if(assignment?.examId===id)tx.update(assigned,{examTitle:title,grade,subject,duration,totalScore,questionCount:fields.questions.length});
+        if(copy)tx.delete(workingRef(id));
+      });
+      if(source)await rememberStudioSource(studioScope,id,source).catch(()=>{});
+      setSetup(null);setEditingExamId('');setStudioDraftId('');setInspectingExamId('');
+      setSelectedFolderId(payload.folderId);setActiveTab('exams');
+      return;
+    }
     if(editingExamId){
       next.id=editingExamId;
       await saveWorkingCopy(next);
@@ -4861,6 +4904,7 @@ export default function App() {
     const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
     const previous=exams.find(x=>x.id===id);
     const changed=changes(previous.questions,next.questions);
+    if(previous.contentRevision!==data.contentRevision)throw Error('Nội dung đề vừa thay đổi. Hãy mở lại thiết lập.');
     if(previous.answerRevision!==data.answerRevision)
       throw Error('Đáp án đã thay đổi. Hãy mở lại bản đang thi trước khi lưu.');
     if(changed===null && submissions.some(x=>x.examId===id))
@@ -4877,7 +4921,9 @@ export default function App() {
     const batch=writeBatch(db);
     next.status='published';
     next.hasWorkingCopy=Boolean(previous?.hasWorkingCopy&&liveOnly);
-    batch.set(examRef(id),next,{merge:true});
+    if(liveOnly){
+      batch.update(examRef(id),{settings:c,title:c.title,grade:c.grade,subject:c.subject,duration:c.duration,updatedAt:next.updatedAt});
+    }else batch.set(examRef(id),next,{merge:true});
     if(previous?.hasWorkingCopy&&!liveOnly)batch.delete(workingRef(id));
     const prior=assignments.find(a=>a.id===id);
     batch.set(doc(ASSIGNMENTS_COL(),id),{...assignment,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
@@ -4945,7 +4991,7 @@ export default function App() {
   };
 
   const openAssignPageForExam = (exam) => {
-    if(exam?.status||exam?.hasWorkingCopy)return openSetup(exam);
+    if(exam?.status||exam?.hasWorkingCopy)return openSetup(exam,exam.status==='published');
     if (!exam) return;
     const now = new Date();
     const oneWeekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
@@ -5074,7 +5120,7 @@ export default function App() {
         const statements = Array.isArray(q.statements) ? q.statements : [];
         const values = rawAns && typeof rawAns === 'object' ? rawAns : {};
         const matches = statements.filter(st => (values[st.id] === 'T' || values[st.id] === 'F') && values[st.id] === st.answer).length;
-        earned = statements.length ? Math.round(pts * matches / statements.length * 100) / 100 : 0;
+        earned = trueFalsePoints(q,matches);
         isCorrect = statements.length > 0 && matches === statements.length;
         autoScore += earned;
         if (isCorrect) correctCount++; else wrongCount++;
@@ -5327,13 +5373,13 @@ export default function App() {
           active.maxAttempts>0&&takingAssignment.attempt>active.maxAttempts||
           existing.exists())throw Error('Không còn quyền hoặc lượt nộp bài.');
         const latest=(await tx.get(examRef(takingAssignment.examId))).data();
-        const updated=latest?.answerRevision
+        const updated=latest?.answerRevision&&latest.contentRevision===takingAssignment.exam.contentRevision
           ? gradeUpdate(latest.questions,submission,evaluateSubmission,latest.answerRevision) : {};
         tx.set(ref,{...submission,...updated,attempt:takingAssignment.attempt});
         tx.set(submissionMarker(takingAssignment.examId),{receipt:submission.receiptCode});
         return latest;
       }).then(latest=>{
-        if(latest?.answerRevision)setTakingAssignment(prev=>prev&&({...prev,exam:{...prev.exam,
+        if(latest?.answerRevision&&latest.contentRevision===takingAssignment.exam.contentRevision)setTakingAssignment(prev=>prev&&({...prev,exam:{...prev.exam,
           questions:refreshKeys(prev.exam.questions,latest.questions)}}));
       });
     }catch(e){
@@ -7348,6 +7394,7 @@ useEffect(() => {
             loadSource={/\.(pdf|docx)$/i.test(primaryImportDoc.fileName || '') ? loadStudioSource : null}
             upload={(file,progress)=>uploadListeningFile(currentUser.id,file,progress)}
             onPreview={previewStudio}
+            editingLive={exams.some(x=>x.id===editingExamId&&x.status==='published')}
             onPublish={publishStudio}
             onSaveDraft={saveStudioDraft}
             leaveRequested={studioDestination}
@@ -8221,7 +8268,7 @@ useEffect(() => {
                                 </div>
                                 <div>
                                   <div className="font-bold text-slate-900 text-base hover:text-blue-600">{ex.title}</div>
-                                  {ex.status&&<span className="text-xs font-bold text-indigo-700">{ex.status==='published'?'Đã xuất bản':'Bản nháp'}{ex.hasWorkingCopy?' · Có bản sửa':''}</span>}
+                                  {ex.status&&<span className="text-xs font-bold text-indigo-700">{ex.status==='published'?'Đã xuất bản':'Bản nháp'}</span>}
                                   <div className="text-xs text-slate-500 mt-1">
                                     Môn: {ex.subject} • {ex.questions?.length || 0} câu • {ex.duration} phút • Thang {ex.totalScore} điểm
                                   </div>
@@ -8255,7 +8302,7 @@ useEffect(() => {
                                 >
                                   {ex.status?'Thiết lập':'Giao bài'}
                                 </button>
-                                {ex.status==='published'&&ex.hasWorkingCopy&&<button className="text-xs font-bold text-blue-700" onClick={()=>openSetup(ex,true)}>Thiết lập bản đang thi</button>}
+
                                 </>}
                               </div>}
                             </div>
@@ -9241,7 +9288,7 @@ useEffect(() => {
                       if(!examTitle.trim()||!questions.length)return alert('Hãy nhập tên đề và thêm câu hỏi.');
                       setSavingContent(true);
                       try{await handleSaveExam()}catch(e){alert(e.message)}finally{setSavingContent(false)}
-                    }}>Lưu đề</button>
+                    }}>{exams.some(x=>x.id===editingExamId&&x.status==='published')?'Lưu thay đổi':'Lưu đề'}</button>
                     <button type="button" className="text-red-600" onClick={() => window.confirm('Hủy và xóa bản nháp này?') && handleDiscardExamBuilder()}>Hủy</button>
                   </div>
                   <textarea aria-label="Mô tả đề" className="w-full border rounded-xl p-2" placeholder="Mô tả (nếu có)" value={examDescription} onChange={e=>setExamDescription(e.target.value)}/>

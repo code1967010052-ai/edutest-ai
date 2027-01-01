@@ -68,7 +68,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
       </div>
       <button type="button" className="mt-4 underline" onClick={back}>Quay lại chỉnh sửa đề</button>
     </dialog>}
-    {exam.liveOnly&&!done&&<p>Đang thay đổi thiết lập cho bản đã xuất bản. Bản sửa trong kho vẫn được giữ riêng.</p>}
+    {exam.liveOnly&&!done&&<p>Thiết lập áp dụng cho đề đã xuất bản.</p>}
     <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
     {done?<Group title="Xuất bản thành công">
       <p>{c.duration} phút · {exam.targetLabel}</p>
@@ -133,7 +133,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
           {!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
           {!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
           <button type="button" className={button} onClick={close}>Về kho đề</button>
-          <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">{practice?'Xuất bản bài luyện tập':'Xuất bản bài thi'}</button>
+          <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">{exam.liveOnly?'Lưu thiết lập':practice?'Xuất bản bài luyện tập':'Xuất bản bài thi'}</button>
         </div>
       </fieldset>
     </form>}

@@ -21,11 +21,11 @@ export function StudioMeta({doc,change,folders}) {
   </>;
 }
 
-export function StudioActions({busy,save,preview,publish}) {
+export function StudioActions({busy,save,preview,publish,editingLive}) {
   return <div className="studio-actions flex flex-wrap items-center gap-2 text-xs font-bold">
-    <button type="button" disabled={busy} onClick={save}><Save size={15} aria-hidden="true"/>Lưu bản nháp</button>
+    {!editingLive&&<button type="button" disabled={busy} onClick={save}><Save size={15} aria-hidden="true"/>Lưu bản nháp</button>}
     <button type="button" disabled={busy} onClick={preview}><Eye size={15} aria-hidden="true"/>Xem trước</button>
-    <button type="button" disabled={busy} onClick={publish}><Send size={15} aria-hidden="true"/>Lưu và Xuất bản</button>
+    <button type="button" disabled={busy} onClick={publish}><Send size={15} aria-hidden="true"/> {editingLive?'Lưu thay đổi':'Lưu và Xuất bản'}</button>
   </div>;
 }
 

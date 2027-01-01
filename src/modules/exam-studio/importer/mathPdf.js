@@ -168,7 +168,7 @@ export async function composeMathPdf(raw,plan,crop,defaultPoints=.25,combine){
           answer:({Đ:'T',S:'F'})[item.answer[i]]||''}))}:{}),
       });
     }
-    sections.push({id:sectionId,title:part.title,skill:'general',tasks:[{
+    sections.push({id:sectionId,title:part.title,...(part.declaredPoints!=null?{declaredPoints:part.declaredPoints}:{}),skill:'general',tasks:[{
       id:sectionId+'-task',title:'',instruction:part.instruction,taskType:'general',questions,mediaIds:[],
     }]});
   }

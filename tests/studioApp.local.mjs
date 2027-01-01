@@ -27,7 +27,9 @@ const firestore={
   query:(ref)=>ref,
   runTransaction:async (db,fn)=>{
     if(failSubmit)throw Error('offline');
-    await fn({get:async key=>({data:()=>key==='task'?assignment:user,exists:()=>false}),set:(key,data)=>{if(key!=='lastSubmission')submitted.push(data)}});
+    let reads=0;
+    await fn({get:async key=>({data:()=>key==='exam'?(reads++?assignment:saved):key==='task'?assignment:user,exists:()=>false}),
+      update:(key,patch)=>{assert.equal(key,'exam');Object.assign(patch.questions?saved:assignment,patch)},set:(key,data)=>{if(key!=='lastSubmission')submitted.push(data)}});
   },
   setDoc:async(id,data)=>{assert.equal(id,'exam');saved=structuredClone(data);notify({docs:[{id,data:()=>saved}]})},
   writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
@@ -236,6 +238,17 @@ try{
   assert.equal(tree.root.findAllByProps({'data-prompt':true}).length,3);
   assert.deepEqual(tree.root.findAllByProps({'aria-label':'Đáp án sắp xếp'}).map(x=>x.props.value),['quả lê','This is my book.']);
   assert.equal(audioInputs()[2].props.value,'https://example.invalid/2.mp3');
+  submitted.push({examId:'exam',finalScore:7.5});
+  const before=structuredClone(assignment);
+  await click('Chia điểm');
+  await click('Áp dụng');
+  await click('Lưu thay đổi');
+  assert(saved.contentRevision);
+  assert.equal(saved.totalScore,10);
+  assert.equal(assignment.shareCode,before.shareCode);
+  assert.equal(assignment.duration,42);
+  assert.deepEqual(submitted,[{examId:'exam',finalScore:7.5}]);
+  submitted.pop();
   console.log('PASS: App import, student preview, back, save and reopen with Firestore mock');
   act(()=>tree.unmount());
   Object.assign(user,{role:'student',workspaceId:'ws',studentCode:'S1',classId:'class',id:process.env.TEST_STUDENT||'student'});
