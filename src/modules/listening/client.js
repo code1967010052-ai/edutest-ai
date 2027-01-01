@@ -1,7 +1,7 @@
 import { ensureAuth } from '../../firebase';
 
 async function request(endpoint, account, body, extra) {
-  const token = await (await ensureAuth()).getIdToken();
+  const token = await (await ensureAuth()).getIdToken(body?.action==='login');
   const response = await fetch('/api/listening/' + endpoint, {
     method: extra ? 'PUT' : 'POST',
     credentials: 'same-origin',
@@ -16,7 +16,7 @@ async function request(endpoint, account, body, extra) {
   });
   const data = await response.json().catch(() => null);
   if (!data) throw new Error('Máy chủ âm thanh chưa sẵn sàng (HTTP ' + response.status + ').');
-  if (!response.ok) throw new Error(data.error || 'Không thể kết nối kho âm thanh.');
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Không thể kết nối máy chủ.'),{status:response.status});
   return data;
 }
 

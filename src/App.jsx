@@ -1,3 +1,4 @@
+import StaffCreateForm from './components/StaffCreateForm.jsx';
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
 import {compareSubmissionNames, matchesSubmissionName} from './components/submissionNames.js';
@@ -11933,36 +11934,19 @@ useEffect(() => {
                     <h3 className="font-bold text-slate-900 text-lg border-b border-slate-100 pb-3">
                       Tạo tài khoản Giáo viên / Quản trị viên mới
                     </h3>
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        setStaffMgmtMsg('');
-                        const uname = newStaffUsername.trim();
-                        if (newStaffPassword.trim().length < 6) {
-                          setStaffMgmtMsg('Lỗi: Mật khẩu phải từ 6 ký tự trở lên.');
-                          return;
-                        }
-                        if (uname.toLowerCase() === 'admin' || teachers.some(t => t.username.toLowerCase() === uname.toLowerCase())) {
-                          setStaffMgmtMsg('Lỗi: Tên đăng nhập này đã tồn tại.');
-                          return;
-                        }
-                        try {
-                          await staffSession(currentUser.id,{
-                            action:'create', fullName:newStaffFullName.trim(), dob:newStaffDob,
-                            username:uname, password:newStaffPassword.trim(), staffRole:newStaffRole,
-                            workspaceIds:newStaffWsIds, unlimited:staffUnlimited,
-                          });
-                        } catch (error) {
-                          setStaffMgmtMsg('Lỗi: ' + error.message);
-                          return;
-                        }
+                    <StaffCreateForm key={currentUser.id} account={currentUser} notify={setStaffMgmtMsg}
+                      payload={{action:'create',fullName:newStaffFullName.trim(),dob:newStaffDob,
+                        username:newStaffUsername.trim(),password:newStaffPassword.trim(),staffRole:newStaffRole,
+                        workspaceIds:newStaffWsIds,unlimited:staffUnlimited}}
+                      teachers={teachers} onCreated={() => {
+                        setStaffSessionError('');
                         setNewStaffFullName('');
                         setNewStaffDob('');
                         setNewStaffUsername('');
                         setNewStaffPassword('');
                         setStaffMgmtMsg(`Đã tạo tài khoản ${newStaffRole === 'admin' ? 'Quản trị viên' : 'Giáo viên'} thành công!`);
                       }}
-                      className="space-y-3.5"
+
                     >
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Vai trò phân quyền</label>
@@ -12028,7 +12012,7 @@ useEffect(() => {
                           <input
                             type="password"
                             required
-                            value={newStaffPassword}
+                            autoComplete="new-password" value={newStaffPassword}
                             onChange={e => setNewStaffPassword(e.target.value)}
                             placeholder="••••••••"
                             className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm outline-none"
@@ -12065,11 +12049,7 @@ useEffect(() => {
                           {staffMgmtMsg}
                         </p>
                       )}
-
-                      <button type="submit" className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-sm">
-                        + Tạo tài khoản ngay
-                      </button>
-                    </form>
+                    </StaffCreateForm>
                   </div>
                 </div>
               ) : (
