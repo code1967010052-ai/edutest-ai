@@ -44,7 +44,8 @@ import {
   LoginCardBottomWave
 } from './components/EduTestVisuals';
 import { CreateModes, ExamSteps, TeacherArt, TeacherArrow, TeacherBrand, TeacherHeading, TeacherQuickAction } from './components/TeacherDesign.jsx';
-import { extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
+import { cropImageUrlRegion, extractPdfDocument } from './modules/exam-studio/importer/pdfImporter';
+import { composeMathPdf, planMathPdf } from './modules/exam-studio/importer/mathPdf.js';
 import { extractDocxDocument } from './modules/exam-studio/importer/docxImporter';
 import {enhanceAnalysisWithGemini} from './modules/exam-studio/importer/documentAnalyzer';
 import {indices,canonical,selectChoice,describeChoices} from './modules/exam-studio/importer/choices.js';
@@ -1867,7 +1868,8 @@ function EduReleasedAnswerDetails({ exam, answers = {}, answerImages = {}, evalu
             <BinaryExamples items={q.studioBinaryExamples} Text={EduMathText}/>
             {!q.studioBinaryExamples?.length && q.groupExample && <figure className="my-2 rounded-lg bg-slate-50 p-2 text-sm">{q.groupExampleImage && <img src={q.groupExampleImage} alt="Hình ví dụ" className="max-w-full max-h-32 object-contain"/>}<figcaption>Ví dụ · {q.groupExample}</figcaption></figure>}
             {q.prompt && <EduMathText content={q.prompt} allowHtml className="text-sm text-slate-900" />}
-            {q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
+            {q.pdfQuestion?<QuestionImages images={[q.imageUrl,...(q.extraImages||[])]} fullPageWidth/>:
+              q.imageUrl && <img src={q.imageUrl} alt={`Hình câu ${idx + 1}`} className="max-w-full max-h-72 object-contain rounded-lg" />}
             {q.type==='matching'?<>
               <strong>Bài làm của em</strong>
               <MatchingBoard matching={q.matching} value={answer||{}} feedback={solution(q)}/>
@@ -4064,11 +4066,16 @@ export default function App() {
         if (primaryExtractedRaw?.pages) {
           revokePageObjectUrls(primaryExtractedRaw.pages);
         }
-        const analyzed = importStudio(extractedDoc,Number(primaryPointsPerQuestion)||.25);
+        const defaultPoints=Number(primaryPointsPerQuestion)||.25;
+        const mathPlan=extractedDoc.sourceType==='pdf'&&materialOptions?.withImages!==false
+          ?planMathPdf(extractedDoc.lines,extractedDoc.fileName):null;
+        const visualMath=mathPlan?await composeMathPdf(extractedDoc,mathPlan,cropImageUrlRegion,defaultPoints):null;
+        const analyzed = visualMath||importStudio(extractedDoc,defaultPoints);
         setPrimaryUploadedFileName(extractedDoc.fileName);
         setPrimaryExtractedRaw(extractedDoc);
         const studioDoc = {...analyzed,...(materialOptions?.meta || studioMeta()),
-          title:analyzed.title || (materialOptions ? extractedDoc.fileName.replace(/\.[^.]+$/, '') : examTitle) || 'Đề kiểm tra',targetScore:10};
+          ...(visualMath?{subject:'Toán',...(/thpt/i.test(extractedDoc.fileName)?{grade:'Lớp 12'}:{})}:{}),
+          title:analyzed.title || (materialOptions ? extractedDoc.fileName.replace(/\.[^.]+$/, '') : examTitle) || 'Đề kiểm tra',targetScore:analyzed.targetScore||10};
         if(!materialOptions && primaryAudioUrl){
           const first=studioDoc.sections.find(s=>s.tasks.some(t=>t.isListening)) || studioDoc.sections[0];
           if(first) Object.assign(first,{audioUrl:primaryAudioUrl,audioName:primaryAudioName,maxPlays:Number(primaryMaxPlays)});
@@ -4082,7 +4089,8 @@ export default function App() {
         const stats = summarizeImportDocument(analyzed);
         setSourceOpen(false);setSourceChanged(false);setPrimaryDraftQuestions([]);
         setPrimaryRawText(analyzed.sourceText);
-        setPrimaryAnswerKeyRaw(analyzed.teacherRaw);
+        setPrimaryAnswerKeyRaw(analyzed.teacherRaw||'');
+        if(visualMath)setImportReviewNotice('Công thức, hình vẽ và phương án lấy từ PDF gốc. Kiểm tra đáp án và tổng điểm trước khi xuất bản.');
         if (analyzed.title) setPrimaryDetectedTitle(analyzed.title);
         setPrimarySplitStatus(
           `Đã phân tích "${extractedDoc.fileName}" (${extractedDoc.pageCount} trang): ${stats.sectionCount} Sections • ${stats.taskCount} Tasks • ${stats.cardCount} thẻ • ${stats.questionCount} thành phần tính điểm • ${stats.mediaCount} hình ảnh.`
@@ -6521,7 +6529,7 @@ useEffect(() => {
                 const statement = q.type==='true_false' && q.statements?.length===1 ? q.statements[0] : null;
                 const hasIllustration = q.imageUrl || statement?.imageUrl || q.extraImages?.some(Boolean);
                 const compactText = [q.prefixText,prompt,statement?.text===prompt ? '' : statement?.text].filter(Boolean).join(' ');
-                const pairable = Boolean((statement || shortAnswer) && hasIllustration &&
+                const pairable = Boolean(!q.pdfQuestion && (statement || shortAnswer) && hasIllustration &&
                   compactText.length<=100 && !/[\r\n<]/.test(compactText) &&
                   !reading && !blankItems.length && !pictureItems.length && !q.passage && !mediaInfo &&
                   !q.studioAudio?.some(track=>track.scope==='Câu') &&
@@ -6627,12 +6635,13 @@ useEffect(() => {
                         <ReadingSource reading={reading} Text={EduMathText}/>
                       </details>}
                       <div className={reading ? 'min-w-0 space-y-3' : 'contents'}>
+                      {q.pdfQuestion&&<QuestionImages images={[q.imageUrl,...(q.extraImages||[])]} fullPageWidth/>}
                       {isBuilder(q)&&(q.imageUrl||q.extraImages?.length>0)&&<div className="exam-builder">
                         <div className="exam-illustration"><QuestionImages images={[q.imageUrl,...(q.extraImages || [])]}/></div>
                         <EduMathText content={q.prompt||''} className="whitespace-pre-wrap text-slate-800 font-medium"/>
                         <BuilderBoard q={q} value={studentAnswers[q.id]} onChange={ids=>setStudentAnswers(prev=>({...prev,[q.id]:ids}))}/>
                       </div>}
-                      {!shortAnswer && !isBuilder(q) && q.type!=='true_false' &&
+                      {!q.pdfQuestion && !shortAnswer && !isBuilder(q) && q.type!=='true_false' &&
                         <QuestionImages images={[q.imageUrl,...(q.extraImages || [])]}/>}
 
                       {((isBuilder(q)&&!q.imageUrl&&!q.extraImages?.length)||q.type==='matching')&&<>
@@ -6642,7 +6651,7 @@ useEffect(() => {
                           <MatchingBoard matching={q.matching} value={studentAnswers[q.id]||{}}
                             onChange={v=>setStudentAnswers(prev=>({...prev,[q.id]:v}))}/>}
                       </>}
-                      {q.type==='true_false'&&<TrueFalseBoard q={q} Text={EduMathText} value={studentAnswers[q.id]}
+                      {q.type==='true_false'&&<TrueFalseBoard q={q.pdfQuestion?{...q,imageUrl:'',extraImages:[]}:q} Text={EduMathText} value={studentAnswers[q.id]}
                         onChange={next=>setStudentAnswers(prev=>({...prev,[q.id]:next}))}/>}
 
                       {q.type === 'mcq' && (
@@ -6668,7 +6677,8 @@ useEffect(() => {
                                   />
                                   <span className="font-bold text-slate-600">{String.fromCharCode(65 + oIdx)}.</span>
                                   <span className="text-slate-800 flex-1 min-w-0">
-                                    {opt && !(q.optionImages?.[oIdx]&&/^Hình [A-Z]$/i.test(opt)) && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
+                                    {opt && !(q.pdfQuestion&&/^Phương án [A-D]$/u.test(opt)) &&
+                                      !(q.optionImages?.[oIdx]&&/^Hình [A-Z]$/i.test(opt)) && <EduMathText content={opt} allowHtml className="inline-block align-middle" />}
                                     {q.optionImages?.[oIdx] && <img src={q.optionImages[oIdx]} alt={`Phương án ${String.fromCharCode(65 + oIdx)}`} />}
                                   </span>
                                 </label>
@@ -6730,7 +6740,7 @@ useEffect(() => {
                         );
                       })()}
 
-                      {shortAnswer && <ExamShortAnswer question={q} number={cardNumber} english={english} Text={EduMathText}
+                      {shortAnswer && <ExamShortAnswer question={q.pdfQuestion?{...q,imageUrl:'',extraImages:[]}:q} number={cardNumber} english={english} Text={EduMathText}
                         value={studentAnswers[q.id]} onAnswer={value=>setStudentAnswers(prev=>({...prev,[q.id]:value}))}/>}
 
                       {q.type === 'essay' && (
@@ -7339,7 +7349,7 @@ useEffect(() => {
             leaveRequested={studioDestination}
             onCancelLeave={() => setStudioDestination('')}
             onClose={closeStudio}
-            onRunGeminiEnhance={primaryExtractedRaw ? handlePrimaryEnhanceWithGemini : null}
+            onRunGeminiEnhance={primaryExtractedRaw&&!primaryImportDoc.mathPdf ? handlePrimaryEnhanceWithGemini : null}
             geminiEnhancing={primaryGeminiEnhancing}
             geminiError={primaryGeminiError}
             defaultPoints={Number(primaryPointsPerQuestion) || 0.25}

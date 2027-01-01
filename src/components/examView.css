@@ -442,6 +442,9 @@ button.reading-input{width:auto;max-width:100%;overflow-wrap:anywhere}
 .exam-question-images{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .exam-question-images>.tf-thumb{flex:1 1 clamp(58px,25%,105px);max-width:210px;min-width:0;min-height:0;margin:0}
 .exam-question-images>.tf-thumb img{display:block;width:100%;height:clamp(84px,19dvh,156px);object-fit:contain}
+.exam-pdf-question-images { display: grid; max-width: 62rem; }
+.exam-pdf-question-images>.tf-thumb { width: 100%; max-width: none; background: white; }
+.exam-pdf-question-images>.tf-thumb img { height: auto; max-height: none; }
 .exam-card .tf-line.tf-picture{grid-template-columns:minmax(0,var(--exam-media-width,428px)) minmax(0,235px);align-items:center}
 :is(.exam-short-with-image,.exam-card .tf-line.tf-picture):has(>.exam-question-images>.tf-thumb:only-of-type){--exam-media-width:210px}
 .exam-card .tf-picture .tf-options{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}

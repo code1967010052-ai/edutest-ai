@@ -343,7 +343,7 @@ export function cropCanvasRegion(canvas, bbox, maxWidth = 820, quality = 0.8) {
   return out.toDataURL('image/jpeg', quality);
 }
 
-export function cropImageUrlRegion(imageUrl, bbox, maxWidth = 820, quality = 0.82) {
+export function cropImageUrlRegion(imageUrl, bbox, maxWidth = 820, quality = 0.82, mime='image/jpeg') {
   return new Promise((resolve) => {
     const norm = normalizeBbox(bbox);
     if (!imageUrl || !norm || typeof document === 'undefined') {
@@ -368,7 +368,7 @@ export function cropImageUrlRegion(imageUrl, bbox, maxWidth = 820, quality = 0.8
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, out.width, out.height);
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, out.width, out.height);
-      resolve(out.toDataURL('image/jpeg', quality));
+      resolve(out.toDataURL(mime, quality));
     };
     img.onerror = () => resolve('');
     img.src = imageUrl;

@@ -24,11 +24,11 @@ export function ZoomImage({src,label}){
   </>;
 }
 
-export function QuestionImages({images}){
+export function QuestionImages({images,fullPageWidth=false}){
   const sources=images.filter(Boolean);
   if(!sources.length)return null;
-  return <div className="exam-question-images">
-    {sources.map((src,index)=><ZoomImage key={index} src={src} label={'hình '+(index+1)}/>)}
+  return <div className={fullPageWidth?'exam-question-images exam-pdf-question-images':'exam-question-images'}>
+    {sources.map((src,index)=><ZoomImage key={index} src={src} label={(fullPageWidth?'phần đề gốc ':'hình ')+(index+1)}/>)}
   </div>;
 }
 
