@@ -42,6 +42,7 @@ import mammoth from 'mammoth';
 import { db, appId, ensureAuth, auth } from './firebase';
 import { signOut as firebaseSignOut } from 'firebase/auth';
 import Publishing from './modules/exam-studio/ExamPublishingPage.jsx';
+import {canUseOriginal,deliveryFor,personalAssignment} from './modules/exam-studio/personalExam.js';
 import {settings,eligible,assignmentFor,prepareAttempt,practiceScoreRows} from './modules/exam-studio/publishing.js';
 import { staffSession, uploadListeningFile } from './modules/listening/client';
 import {
@@ -4811,11 +4812,15 @@ export default function App() {
     };
 
     const existing=exams.find(x=>x.id===editingExamId);
-    if(editingExamId&&(!existing||(existing.workspaceId!==selectedWorkspaceId&&!(existing.ownerId===currentUser.id&&!existing.workspaceId&&existing.status==='draft'))))
+    if(editingExamId&&!canUseOriginal(existing,currentUser,selectedWorkspaceId))
       throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
+    if(existing?.workspaceId)payload.workspaceId=existing.workspaceId;
     const prior=editingExamId&&setup?.id===editingExamId?setup:existing;
     const base={...existing,...payload,status:existing?.status||'draft',createdAt:existing?.createdAt||payload.updatedAt};
-    const next={...base,settings:{...(prior?.settings||settings(base)),title:base.title}};
+    const config=existing?.workspaceId&&existing.workspaceId!==selectedWorkspaceId&&prior!==setup
+      ?deliveryFor(base,selectedWorkspaceId,assignments).settings
+      :prior?.settings||settings(base);
+    const next={...base,settings:{...config,title:base.title}};
     if(existing?.status==='published'){
       if(studio)validateStudio(studio);
       const snapshot=editingSnapshot.current;
@@ -4826,7 +4831,7 @@ export default function App() {
       let graded=0;
       await runTransaction(db,async tx=>{
         const current=(await tx.get(ref)).data();
-        if(!current||current.workspaceId!==selectedWorkspaceId||current.status!=='published'||
+        if(!canUseOriginal(current,currentUser,selectedWorkspaceId)||current.status!=='published'||
           (current.ownerId&&current.ownerId!==currentUser.id&&currentUser.role!=='admin')||
           snapshot?.id!==id||current.updatedAt!==snapshot.updatedAt||current.answerRevision!==snapshot.revision)
           throw Error('Đề đã thay đổi. Hãy mở lại trước khi lưu.');
@@ -4856,7 +4861,8 @@ export default function App() {
             const rows=await Promise.all(list.docs.map(row=>tx.get(row.ref)));
             const updates=rows.filter(row=>row.exists()).map(row=>{
               const sub=row.data();
-              if(sub.examId!==id||!sub.answers||sub.workspaceId&&sub.workspaceId!==selectedWorkspaceId)
+              if(sub.examId!==id||!sub.answers||sub.workspaceId&&sub.workspaceId!==current.workspaceId&&
+                !(current.ownerId===currentUser.id&&assignments.some(a=>a.id===sub.assignmentId&&a.examId===id&&a.workspaceId===sub.workspaceId&&!a.loanId)))
                 throw Error('Có bài thiếu dữ liệu gốc. Chưa lưu thay đổi.');
               const update=gradeUpdate(fields.questions,sub,evaluateSubmission,revision);
               const manualMax=fields.questions.filter(q=>sub.source==='paper'?!['mcq','true_false'].includes(q.type):q.type==='essay')
@@ -4884,13 +4890,13 @@ export default function App() {
     }
     if(editingExamId){
       next.id=editingExamId;
-      await saveWorkingCopy(next);
+      await saveWorkingCopy(next.workspaceId!==selectedWorkspaceId?{...next,settings:existing.settings||settings(base)}:next);
     }else{
       const ref=await addDoc(EXAMS_COL(),next);
       next.id=ref.id;
     }
     if (source) await rememberStudioSource(studioScope, next.id, source).catch(() => {});
-    setSetup({...next,password:prior?.password||'',
+    setSetup({...next,deliveryWorkspace:selectedWorkspaceId,password:prior?.password||'',
       ...(source ? {source,fromStudioDraftId:studioDraftId || prior?.fromStudioDraftId} : {})});
     setPublished(false);
     setEditingExamId(next.id);
@@ -4912,7 +4918,9 @@ export default function App() {
       const copy=!liveOnly&&exam.hasWorkingCopy?(await getDoc(workingRef(exam.id))).data():null;
       const data={...exam,...copy};
       if(!data.workspaceId&&data.ownerId===currentUser.id&&data.status==='draft')data.workspaceId=selectedWorkspaceId;
-      setSetup({...data,liveOnly,settings:copy?.settings||data.settings||settings(data)});
+      if(!canUseOriginal(exam,currentUser,selectedWorkspaceId))throw Error('Bạn không có quyền sử dụng đề này.');
+      const delivery=deliveryFor(data,selectedWorkspaceId,assignments);
+      setSetup({...data,liveOnly,deliveryWorkspace:selectedWorkspaceId,deliveryId:delivery.id,settings:delivery.settings});
       setPublished(false);
       setEditingExamId(data.id);
       setActiveTab('publishing');
@@ -4942,7 +4950,7 @@ export default function App() {
       const results=query(SUBMISSIONS_COL(),where('examId','==',id));
       await runTransaction(db,async tx=>{
         const live=(await tx.get(examRef(id))).data();
-        if(!live||live.workspaceId!==selectedWorkspaceId||
+        if(!canUseOriginal(live,currentUser,selectedWorkspaceId)||
           (live.ownerId&&live.ownerId!==currentUser.id&&currentUser.role!=='admin')||
           live.answerRevision!==previous.answerRevision||changes(live.questions,previous.questions)?.length!==0)
           throw Error('Đề đã thay đổi. Hãy mở lại trước khi sửa đáp án.');
@@ -4969,9 +4977,12 @@ export default function App() {
   }
 
   const saveSetup=async publish=>{
-    const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,loanId,deliveryId,...data}=setup;
+    const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,loanId,deliveryId,deliveryWorkspace,...data}=setup;
     if(loanId&&!publish)throw Error('Chỉ có thể giao bài từ đề được chia sẻ.');
-    if(data.workspaceId!==selectedWorkspaceId||!exams.some(x=>x.id===id))
+    const original=exams.find(x=>x.id===id);
+    const separate=!loanId&&data.workspaceId!==selectedWorkspaceId;
+    if((deliveryWorkspace||data.workspaceId)!==selectedWorkspaceId||!original||
+      (!loanId&&!canUseOriginal(original,currentUser,selectedWorkspaceId)))
       throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
     const c={...data.settings};
     if(password){
@@ -4981,8 +4992,8 @@ export default function App() {
     }
     const next={...data,settings:c,title:c.title,grade:c.grade,subject:c.subject,duration:c.duration,updatedAt:new Date().toISOString()};
     if(!publish){
-      await saveWorkingCopy({...next,id});
-      setSetup({...next,id,source,fromStudioDraftId});
+      await saveWorkingCopy({...next,id,...(separate?{settings:original.settings||settings(original)}:{})});
+      setSetup({...next,id,source,fromStudioDraftId,deliveryWorkspace});
       return;
     }
     if(next.studioV2)validateStudio(next);
@@ -4996,7 +5007,7 @@ export default function App() {
       });
       if(missing.length)throw Error('Cần kiểm tra đáp án câu '+missing.join(', '));
     }
-    const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
+    const assignment=assignmentFor({...next,id,workspaceId:selectedWorkspaceId},wsClasses,wsStudents);
     if(assignment.rosterMode==='pin'){
       await staffSession(currentUser.id,{action:'roster-prepare',classId:assignment.classId});
     }
@@ -5024,14 +5035,20 @@ export default function App() {
       return;
     }
     const batch=writeBatch(db);
+    const destination=separate?deliveryFor(previous,selectedWorkspaceId,assignments).id||doc(ASSIGNMENTS_COL()).id:id;
     next.status='published';
     next.hasWorkingCopy=Boolean(previous?.hasWorkingCopy&&liveOnly);
-    if(liveOnly){
+    if(separate&&liveOnly){
+      // Changing a center's audience or schedule must never change the original exam.
+      if(previous.ownerId!==currentUser.id||previous.status!=='published')throw Error('Hãy mở lại đề.');
+    }else if(liveOnly){
       batch.update(examRef(id),{settings:c,title:c.title,grade:c.grade,subject:c.subject,duration:c.duration,updatedAt:next.updatedAt});
-    }else batch.set(examRef(id),next,{merge:true});
+    }else batch.set(examRef(id),separate?{...next,settings:previous.settings||settings({...next,settings:undefined})}:next,{merge:true});
     if(previous?.hasWorkingCopy&&!liveOnly)batch.delete(workingRef(id));
-    const prior=assignments.find(a=>a.id===id);
-    batch.set(doc(ASSIGNMENTS_COL(),id),{...assignment,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
+    const prior=assignments.find(a=>a.id===destination);
+    if(prior&&(prior.workspaceId!==selectedWorkspaceId||prior.examId!==id))throw Error('Đợt giao bài đã thay đổi. Hãy mở lại thiết lập.');
+    const delivery=separate?personalAssignment(assignment,destination,c):assignment;
+    batch.set(doc(ASSIGNMENTS_COL(),destination),{...delivery,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
     if (fromStudioDraftId) {
       const ref = studioDraftRef(fromStudioDraftId);
       const draft = (await getDoc(ref)).data();
@@ -5042,7 +5059,7 @@ export default function App() {
     }
     await batch.commit();
     setStudioDraftId('');
-    setSetup({...next,id,source,liveOnly,targetLabel:assignment.className});
+    setSetup({...next,id,source,liveOnly,deliveryWorkspace,deliveryId:destination,targetLabel:assignment.className});
     setPublished(true);
   };
 
@@ -5051,18 +5068,18 @@ export default function App() {
     if (inspectingExamId === examId) setInspectingExamId('');
   };
 
-  // Chỉ thao tác trên đề riêng thuộc đơn vị hiện tại, không tác động đề của giáo viên khác.
+  // Đề cá nhân theo chủ sở hữu, thư mục đích theo đơn vị đang chọn.
   const handleBulkExamAction = async (action) => {
     const chosen = myPrivateExams.filter(e => selectedExamIds.includes(e.id));
     if (!chosen.length || bulkExamBusy) return;
-    if(chosen.some(e=>e.workspaceId&&e.workspaceId!==selectedWorkspaceId))return alert('Chỉ thao tác hàng loạt với đề tại đơn vị đang chọn.');
+    if(chosen.some(e=>!canUseOriginal(e,currentUser,selectedWorkspaceId)))return alert('Không có quyền thao tác với đề đã chọn.');
     if (action === 'move') {
       const validFolder = bulkExamFolderId === DEFAULT_FOLDER_ID || myFolders.some(f => f.id === bulkExamFolderId);
       if (!validFolder) { alert('Thư mục đích không hợp lệ.'); return; }
     }
     const countInUse = chosen.filter(e => assignments.some(a => a.examId === e.id)).length;
     const message = action === 'delete'
-      ? `Xóa vĩnh viễn ${chosen.length} đề đã chọn?${countInUse ? `\nCó ${countInUse} đề đã được giao. Việc xóa có thể ảnh hưởng phần xem lại bài làm. Nên xuất hoặc lưu kết quả trước.` : ''}\nKhông thể hoàn tác.`
+      ? `Xóa vĩnh viễn ${chosen.length} đề gốc đã chọn ở tất cả đơn vị?${countInUse ? `\nCó ${countInUse} đề đã được giao. Việc xóa có thể ảnh hưởng phần xem lại bài làm. Nên xuất hoặc lưu kết quả trước.` : ''}\nKhông thể hoàn tác.`
       : `Chuyển ${chosen.length} đề sang thư mục được chọn?`;
     if (!window.confirm(message)) return;
     setBulkExamBusy(true);
@@ -5661,7 +5678,7 @@ export default function App() {
   const wsAssignments = useMemo(() => assignments.filter(a => a.workspaceId === selectedWorkspaceId && (!staff||!a.loanId||a.teacherId===currentUser?.id)), [assignments, selectedWorkspaceId,staff,currentUser]);
 
   const canRecordPaper = exam => currentUser && currentUser.role !== 'student' &&
-    exam?.workspaceId === selectedWorkspaceId && visibleWorkspaces.some(w => w.id === selectedWorkspaceId) &&
+    (exam?.workspaceId === selectedWorkspaceId || canUseOriginal(exam,currentUser,selectedWorkspaceId)) && visibleWorkspaces.some(w => w.id === selectedWorkspaceId) &&
     (currentUser.role === 'admin' || !exam.ownerId || exam.ownerId === currentUser.id);
 
   async function recordPaper(exam, assignmentId, studentId, input) {
@@ -5690,7 +5707,7 @@ export default function App() {
         throw Error('Học sinh này đã có điểm từ phiếu trong đợt giao bài.');
       }
       const student = snapshot ? { ...snapshot.data(), id: studentId } : null;
-      tx.set(ref, paperSubmission(exam, { ...assignment, id: assignmentId }, student, input, currentUser.id));
+      tx.set(ref, paperSubmission({...exam,workspaceId:selectedWorkspaceId}, { ...assignment, id: assignmentId }, student, input, currentUser.id));
       tx.set(submissionMarker(exam.id),{receipt:docId});
     });
   }
@@ -5708,7 +5725,7 @@ export default function App() {
       await runTransaction(db, async tx => {
         const ref = doc(SUBMISSIONS_COL(), sub.id);
         const row = (await tx.get(ref)).data();
-        if (row?.source !== 'paper' || row.workspaceId !== exam.workspaceId || row.examId !== exam.id)
+        if (row?.source !== 'paper' || row.workspaceId !== selectedWorkspaceId || row.examId !== exam.id)
           throw Error('Không còn quyền sửa phiếu này.');
         tx.update(ref, { studentName: name.trim(), identityEditedAt: new Date().toISOString(), identityEditedBy: currentUser.id });
       });
@@ -7105,8 +7122,7 @@ useEffect(() => {
       ];
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
-  const canManageInspectedExam = inspectedExam && (!inspectedExam.workspaceId||inspectedExam.workspaceId===selectedWorkspaceId) && selectedFolderId !== SHARED_BANK_FOLDER_ID &&
-    (!inspectedExam.ownerId || inspectedExam.ownerId === currentUser?.id || currentUser?.role === 'admin');
+  const canManageInspectedExam = canUseOriginal(inspectedExam,currentUser,selectedWorkspaceId) && selectedFolderId !== SHARED_BANK_FOLDER_ID;
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
   const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
   const gradingQs = gradingExam?.questions || [];
@@ -8443,9 +8459,7 @@ useEffect(() => {
                                     className="px-3 py-1.5 rounded-xl bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
                                     Lưu bản sao về Kho riêng
                                   </button>
-                                ) : ex.workspaceId&&ex.workspaceId!==selectedWorkspaceId?
-                                  <button type="button" className="text-blue-700 p-2 font-bold" onClick={()=>handleCloneSharedExamToPrivate(ex)}>Tạo bản sao tại đơn vị này</button>
-                                : <>
+                                ) : <>
                                 <button
                                   type="button"
                                   onClick={() => openEditExistingExam(ex)}
@@ -8515,7 +8529,7 @@ useEffect(() => {
                     }}>Khôi phục bản trước lần sửa này</button>
                   </div>)}
                 </div>}
-              <ExamResults key={inspectedExam.id} exam={inspectedExam} manage={canManageInspectedExam}
+              <ExamResults key={selectedWorkspaceId+':'+inspectedExam.id} exam={inspectedExam} manage={canManageInspectedExam}
                 classes={wsClasses} submissions={wsSubmissions} assignments={wsAssignments}
                 onDelete={()=>handleDeleteExam(inspectedExam.id)}
                 onSetup={()=>inspectedExam.status==='published'?openSetup(inspectedExam,true):openAssignPageForExam(inspectedExam)}
@@ -8648,7 +8662,7 @@ useEffect(() => {
           )}
 
           {/* TAB: TẠO / CHỈNH SỬA ĐỀ KIỂM TRA (BƯỚC 1: NHẬP ĐỀ AI LỚN BÊN TRÁI + 3 CHẾ ĐỘ BÊN PHẢI -> BƯỚC 2: CHỈNH SỬA & CHIA ĐIỂM -> LƯU THƯ MỤC) */}
-          {activeTab==='publishing'&&setup&&currentUser.role!=='student'&&setup.workspaceId===selectedWorkspaceId&&
+          {activeTab==='publishing'&&setup&&currentUser.role!=='student'&&(setup.deliveryWorkspace||setup.workspaceId)===selectedWorkspaceId&&
             <Publishing exam={setup} classes={wsClasses} students={wsStudents} done={published}
               change={next=>{setPublished(false);setSetup(next)}} save={saveSetup}
               back={()=>{if(setup.loanId){setSetup(null);setActiveTab('exams')}else openEditExistingExam({...setup,...setup.settings},true)}}

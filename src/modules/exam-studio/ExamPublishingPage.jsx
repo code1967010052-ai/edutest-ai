@@ -32,7 +32,8 @@ export default function Publishing({exam,classes,students,change,save,back,close
   const c=exam.settings;
   const practice=c.mode==='practice';
   const draft=exam.status!=='published' && !exam.liveOnly && !done;
-  const chooseMode=draft&&(!c.mode||selectAgain);
+  const freshCenter=exam.liveOnly&&exam.deliveryWorkspace!==exam.workspaceId&&!exam.deliveryId&&!done;
+  const chooseMode=(draft||freshCenter)&&(!c.mode||selectAgain);
   useEffect(()=>{
     if(chooseMode&&!modeDialog.current?.open)modeDialog.current?.showModal?.();
   },[chooseMode]);
@@ -72,7 +73,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
       </div>
       <button type="button" className="mt-4 underline" onClick={back}>{exam.loanId?'Về kho đề':'Quay lại chỉnh sửa đề'}</button>
     </dialog>}
-    {exam.liveOnly&&!done&&<p>Thiết lập áp dụng cho đề đã xuất bản.</p>}
+    {exam.liveOnly&&!done&&<p>Thiết lập giao bài chỉ áp dụng tại đơn vị đang chọn. Nội dung đề được dùng chung giữa các đơn vị.</p>}
     <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
     {done?<Group title="Xuất bản thành công">
       <p>{c.duration} phút · {exam.targetLabel}</p>
@@ -155,7 +156,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
           {toggle('review','Cho học sinh xem lại đề thi và đáp án đúng')}
         </Group>
         <div className="flex flex-wrap gap-2">
-          {draft&&<button type="button" className={button} onClick={()=>setSelectAgain(true)}>Đổi hình thức xuất bản</button>}
+          {(draft||freshCenter)&&<button type="button" className={button} onClick={()=>setSelectAgain(true)}>Đổi hình thức xuất bản</button>}
           {!exam.loanId&&!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
           {!exam.loanId&&!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
           <button type="button" className={button} onClick={close}>Về kho đề</button>

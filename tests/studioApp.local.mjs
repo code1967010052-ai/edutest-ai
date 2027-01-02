@@ -34,7 +34,7 @@ const firestore={
   },
   setDoc:async(id,data)=>{assert.equal(id,'exam');saved=structuredClone(data);notify({docs:[{id,data:()=>saved}]})},
   writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
-  collection:ref,doc:ref,getDoc:async()=>({exists:()=>true,data:()=>({})}),
+  collection:ref,doc:(...args)=>args.length===1&&args[0]==='assignments'?{id:'second-link'}:ref(...args),getDoc:async()=>({exists:()=>true,data:()=>({})}),
   onSnapshot:(name,cb)=>{
     if(name==='workspaces')cb({docs:[{id:'ws',data:()=>({name:'Test'})}]});
     if(name==='exams'){
@@ -257,6 +257,27 @@ try{
   assert(messages[0].includes('chấm lại 1 bài'));
 
   submitted.pop();
+  const oldExam=structuredClone(saved);
+  const oldDelivery=assignment;
+  saved.workspaceId='origin';
+  oldDelivery.workspaceId='origin';
+  const originSettings=structuredClone(saved.settings);
+  await act(async()=>notify({docs:[{id:'exam',data:()=>saved}]}));
+  assert(!text(tree.root).includes('Tạo bản sao tại đơn vị này'));
+  assert(text(tree.root).includes('Sửa đề'));
+  await click('Thiết lập');
+  await click('Tổ chức kiểm tra');
+  act(()=>duration().props.onChange({target:{value:'29'}}));
+  await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
+  assert.equal(tree.root.findByProps({readOnly:true}).props.value,'http://127.0.0.1:4173/?exam=second-link');
+  assert.equal(assignment.workspaceId,'ws');
+  assert.equal(assignment.examId,'exam');
+  assert.equal(assignment.duration,29);
+  assert.equal(oldDelivery.shareCode,'exam');
+  assert.equal(oldDelivery.duration,42);
+  assert.equal(saved.workspaceId,'origin');
+  assert.deepEqual(saved.settings,originSettings);
+  saved=oldExam;
   console.log('PASS: App import, student preview, back, save and reopen with Firestore mock');
   act(()=>tree.unmount());
   Object.assign(user,{role:'student',workspaceId:'ws',studentCode:'S1',classId:'class',id:process.env.TEST_STUDENT||'student'});
