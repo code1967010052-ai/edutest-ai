@@ -1,4 +1,5 @@
-import React,{useEffect,useState} from 'react';
+import {pinSheet} from './pinSheet.js';
+import React,{useEffect,useState,useRef,useMemo} from 'react';
 import {Clock,GraduationCap,LockKeyhole,Search,ArrowRight,Printer} from 'lucide-react';
 import {staffSession} from '../listening/client';
 import {hasProgress} from '../../studentAccess.js';
@@ -103,39 +104,56 @@ export function PinCards({classId,teacher,label}){
   const [cards,set]=useState([]);
   const [busy,wait]=useState(false);
   const [error,notice]=useState('');
+  const preview=useRef(null);
+  const [showSheet,toggleSheet]=useState(false);
+  const [ready,setReady]=useState(null);
+  const html=useMemo(()=>pinSheet(cards,label),[cards,label]);
+  function close(){set([]);setReady(null);toggleSheet(false);notice('')}
+  function print(){
+    const frame=preview.current?.contentWindow;
+    try{
+      frame.focus();
+      frame.print();
+    }catch{
+      notice('Không mở được hộp thoại in. Hãy thử lại bằng Chrome hoặc Edge trên máy tính.');
+    }
+  }
   async function load(reset){
     wait(true);notice('');
-    try{set((await staffSession(teacher,{action:'roster-cards',classId,reset})).cards)}
+    try{
+      const result=await staffSession(teacher,{action:'roster-cards',classId,reset});
+      set(result.cards);
+      if(!result.cards.length)notice('Lớp chưa có học sinh để in thẻ.');
+    }
     catch(e){notice(e.message)}finally{wait(false)}
   }
   return <>
     <button type="button" disabled={busy} onClick={()=>load()} className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white text-blue-800 px-3 py-2 font-bold"><LockKeyhole size={16}/>{busy?'Đang tạo thẻ…':'Thẻ PIN'}</button>
-    {error&&<span role="alert" className="text-red-700">{error}</span>}
-    {!!cards.length&&<dialog ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={()=>set([])}
-      className="m-auto p-5 rounded-2xl backdrop:bg-slate-950/50 w-[min(94vw,850px)] max-h-[90dvh]">
-      <div className="flex justify-between items-center mb-3 gap-3">
-        <b>Thẻ cá nhân · {label}</b>
-        <button className={primary} disabled={busy} onClick={()=>{
-          const page=window.open('','_blank');
-          if(!page)return notice('Hãy cho phép cửa sổ in.');
-          const doc=page.document;
-          doc.title='Thẻ học sinh';
-          const style=doc.createElement('style');
-          style.textContent='body{display:grid;grid-template-columns:1fr 1fr;gap:12px;font:16px Arial;color:#163379} article{border:1px dashed #7088ab;border-radius:14px;break-inside:avoid;padding:18px;line-height:1.55}b,strong{display:block;font-size:20px}';
-          doc.head.append(style);
-          for(const node of document.querySelectorAll('[data-pin-card]'))doc.body.append(node.cloneNode(true));
-          page.print();
-        }}><Printer size={17}/>In thẻ</button>
-        <button disabled={busy} onClick={()=>set([])}>Đóng</button>
+    {error&&!cards.length&&<span role="alert" className="text-red-700">{error}</span>}
+    {!!cards.length&&<dialog ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={close}
+      className="m-auto px-5 pb-5 rounded-2xl backdrop:bg-slate-950/50 w-[min(94vw,850px)] max-h-[90dvh] overflow-y-auto">
+      <div className="sticky top-0 bg-white py-4 space-y-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <b className="mr-auto">Thẻ PIN · {label} ({cards.length})</b>
+          <button type="button" className="text-blue-700 font-bold" onClick={()=>toggleSheet(v=>!v)}>{showSheet?'Danh sách':'Xem trước'}</button>
+          <button type="button" className={primary} disabled={busy||ready!==html} onClick={print}>
+            <Printer size={17}/>In / Lưu PDF</button>
+          <button type="button" disabled={busy} onClick={close}>Đóng</button>
+        </div>
+        <p className="text-sm text-slate-600">Chọn A4 dọc, tỉ lệ 100%, tắt đầu và chân trang. Cắt theo nét đứt, tối đa 10 thẻ mỗi trang.</p>
+        {error&&<p role="alert" className="text-red-700">{error}</p>}
       </div>
-      {error&&<p className="text-red-700">{error}</p>}
-      <div className="grid sm:grid-cols-2 gap-3">{cards.map(s=><div key={s.id} className="rounded-xl bg-blue-50 p-4">
-        <article data-pin-card="">EduTest AI · {label} · Số {s.number}
+      <iframe ref={preview} title="Xem trước thẻ PIN A4" srcDoc={html}
+        sandbox="allow-same-origin allow-modals" onLoad={e=>{if(e.currentTarget.contentDocument?.querySelector('article'))setReady(html)}}
+        className={showSheet?'w-full h-[60dvh] border rounded-xl':'absolute w-px h-px opacity-0 pointer-events-none'}
+        tabIndex={showSheet?0:-1} aria-hidden={!showSheet}/>
+      <div className={showSheet?'hidden':'grid sm:grid-cols-2 gap-3'}>{cards.map(s=><div key={s.id} className="rounded-xl bg-blue-50 p-4">
+        <article>EduTest AI · {label} · Số {s.number}
           <b className="block text-lg">{s.name}</b>Mã học sinh {s.code}
           <strong className="block text-xl text-blue-800">PIN {s.pin}</strong>
           <small>Em nhớ giữ bí mật mã của mình.</small>
         </article>
-        <button disabled={busy} className="text-blue-700 mt-2" onClick={()=>{if(window.confirm('Đổi PIN của '+s.name+'? Mã cũ sẽ hết hiệu lực.'))load(s.id)}}>Cấp lại PIN</button>
+        <button type="button" disabled={busy} className="text-blue-700 mt-2" onClick={()=>{if(window.confirm('Đổi PIN của '+s.name+'? Mã cũ sẽ hết hiệu lực.'))load(s.id)}}>Cấp lại PIN</button>
       </div>)}</div>
     </dialog>}
   </>

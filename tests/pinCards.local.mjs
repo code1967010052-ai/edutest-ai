@@ -1,0 +1,30 @@
+import {createRequire} from 'node:module';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const req=createRequire(process.env.STUDIO_TEST_DEPS+'/index.js');
+const React=req('react'),{act,create}=req('react-test-renderer');
+globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+const out=await build({entryPoints:['src/modules/exam-studio/ClassAccess.jsx'],platform:'node',bundle:true,format:'cjs',write:false,
+ external:['react'],plugins:[{name:'mock',setup(b){b.onResolve({filter:/listening\/client$/},()=>({path:'memory',external:true}));}}]});
+const mod={};
+let calls=0,printed=0,tree;
+const staffSession=async()=>{calls++;return {cards:[{id:'s',name:'Demo',code:'HS01',number:1,pin:'123456'}]}};
+new Function('module','require',out.outputFiles[0].text)(mod,key=>key==='memory'?{staffSession}:req(key));
+const frame={contentWindow:{focus(){},print(){printed++}},contentDocument:{querySelector:()=>true}};
+await act(async()=>{tree=create(React.createElement(mod.exports.PinCards,{classId:'a',teacher:'t',label:'Test'}),
+ {createNodeMock:e=>e.type==='iframe'?frame:null})});
+const button=name=>tree.root.findAllByType('button').find(b=>b.children.includes(name));
+await act(async()=>button('Thẻ PIN').props.onClick());
+const print=()=>button('In / Lưu PDF');
+assert.equal(print().props.disabled,true);
+const iframe=tree.root.findByType('iframe');
+assert.ok(iframe.props.srcDoc.includes('123456'));
+act(()=>iframe.props.onLoad({currentTarget:frame}));
+assert.equal(print().props.disabled,false);
+act(()=>button('Xem trước').props.onClick());
+act(()=>print().props.onClick());
+assert.equal(printed,1);
+assert.equal(calls,1);
+act(()=>button('Đóng').props.onClick());
+assert.equal(tree.root.findAllByType('iframe').length,0);
+act(()=>tree.unmount());
