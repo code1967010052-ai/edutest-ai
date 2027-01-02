@@ -72,7 +72,7 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,onSa
           {root&&<span className="ml-auto bg-slate-200 text-slate-700 flex items-center gap-2" title="Tài khoản gốc được bảo vệ"><Lock size={16}/>Đã khóa</span>}
         </div>
         {!root&&<div className="staff-tools">
-          {admin&&<span>{workspaces.filter(w=>t.managedCenters?.includes(w.id)).map(w=>w.name).join(', ')||'Chưa phân công'}</span>}
+          {admin&&<div className="staff-centers">{t.managedCenters?.length?workspaces.filter(w=>t.managedCenters.includes(w.id)).map(w=><span key={w.id}>{w.name}</span>):'Chưa phân công'}</div>}
           {account.id==='admin-root'&&<>
             <button type="button" disabled={!!busy} onClick={()=>openRole(t)}><UserCog size={18}/>Phân quyền</button>
             <ResetStaff account={account} teacher={t} notify={warn}/>

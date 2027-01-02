@@ -12063,7 +12063,7 @@ useEffect(() => {
                       {newStaffRole==='teacher'&&<ExamLimit value={staffExamLimit} onChange={setStaffExamLimit}/>}
                       {newStaffRole === 'teacher' && <label className="flex gap-2 text-sm">
                         <input type="checkbox" checked={staffUnlimited} onChange={e=>setStaffUnlimited(e.target.checked)} />
-                        Cho phép tải âm thanh không giới hạn ngày (bỏ chọn để áp dụng 15 lượt/ngày)
+                        Tải âm thanh không giới hạn (bỏ chọn để áp dụng 15 lượt/ngày)
                       </label>}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -12116,7 +12116,7 @@ useEffect(() => {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Phân công Trường / Trung tâm được phép truy cập:</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Trường / Trung tâm được phép truy cập:</label>
                         <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-xl p-2.5 space-y-1.5 bg-slate-50">
                           {workspaces.filter(w=>!w.archived).map(w => {
                             const checked = newStaffWsIds.includes(w.id);

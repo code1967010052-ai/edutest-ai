@@ -1,8 +1,15 @@
 import React,{useState,useEffect} from 'react';
-import {KeyRound,Trash2} from 'lucide-react';
+import {KeyRound,Trash2,UserCog,Info,X} from 'lucide-react';
 import {staffSession} from '../modules/listening/client';
 
-function Units({units,ids,set}){
+function Units({units,ids,set,expanded}){
+  if(expanded)return <section aria-label="Trung tâm được phân công">
+    <div className="unit-heading"><strong>Trung tâm được phân công</strong><span aria-live="polite">Đã chọn {ids.length}/{units.length}</span></div>
+    <div className="unit-list">{units.map(w=><label key={w.id}>
+      <input type="checkbox" checked={ids.includes(w.id)} onChange={e=>set(e.target.checked?[...ids,w.id]:ids.filter(id=>id!==w.id))}/>
+      <span><strong>{w.name}</strong>{w.type&&<small>{w.type}</small>}</span>
+    </label>)}{!units.length&&'Chưa có trung tâm đang hoạt động.'}</div>
+  </section>
   return <fieldset className="border rounded-xl p-3 space-y-2 max-h-56 overflow-auto">
     <legend className="font-bold px-1">Trung tâm được phân công</legend>
     {units.map(w=><label className="flex items-center gap-2" key={w.id}>
@@ -33,22 +40,25 @@ export function RoleDialog({teacher,account,workspaces,close,notify,onSaved}){
       close();
     }catch(e){warn(e.message)}finally{lock(false)}
   }
-  return <dialog aria-label="Phân quyền" className="m-auto rounded-2xl p-6 w-[min(92vw,500px)] backdrop:bg-slate-950/40"
+  const parts=(teacher.fullName||teacher.username).trim().split(/\s+/);
+  const initials=(parts[0][0]+(parts.length>1?parts.at(-1)[0]:'')).toUpperCase();
+  return <dialog aria-label="Phân quyền" className="role-sheet"
     ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={e=>{e.preventDefault();if(!busy)close()}}>
-    <fieldset disabled={busy} className="space-y-4">
-      <h2 className="text-xl font-bold">Phân quyền · {teacher.fullName}</h2>
-      <p>@{teacher.username}</p>
-      <select className="w-full" aria-label="Vai trò" value={role} onChange={e=>choose(e.target.value)}>
+    <fieldset disabled={busy}>
+      <header><UserCog/><h2>Phân quyền tài khoản</h2><button type="button" aria-label="Đóng" onClick={close}><X/></button></header>
+      <div className="role-content">
+      <div className="role-person"><span className="staff-avatar">{initials}</span><div><strong>{teacher.fullName}</strong><p>@{teacher.username}</p></div></div>
+      <label className="block font-bold">Vai trò phân quyền
+      <select className="w-full font-medium" aria-label="Vai trò" value={role} onChange={e=>choose(e.target.value)}>
         <option value="teacher">Giáo viên</option><option value="admin">Quản trị viên trung tâm</option>
-      </select>
+      </select></label>
       {role==='admin'?<>
-        <p>Giữ các chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao. Không được sửa lớp, đề hoặc kết quả của giáo viên khác.</p>
-        <Units units={units} ids={ids} set={set}/>
-        <p className="font-semibold text-blue-700">Đã chọn {ids.length}/{units.length} đơn vị</p>
+        <p className="role-info"><Info/>Giữ các chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao. Không được sửa lớp, đề hoặc kết quả của giáo viên khác.</p>
+        <Units expanded units={units} ids={ids} set={set}/>
         {!ids.length&&<p>Chọn ít nhất một trung tâm để lưu.</p>}
-      </>:<p>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản trị trung tâm sẽ bị gỡ.</p>}
-      <p role="alert" className="text-red-700">{error}</p>
-      <div className="flex gap-4 justify-end"><button type="button" onClick={close}>Hủy</button>
+      </>:<p className="role-info"><Info/>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản trị trung tâm sẽ bị gỡ.</p>}
+      </div><p role="alert" className="text-red-700">{error}</p>
+      <div className="role-actions"><button type="button" onClick={close}>Hủy</button>
         <button type="button" className="bg-blue-600 rounded-xl text-white p-3 disabled:opacity-50" disabled={role==='admin'&&!ids.length} onClick={save}>Lưu phân quyền</button>
       </div>
     </fieldset>
