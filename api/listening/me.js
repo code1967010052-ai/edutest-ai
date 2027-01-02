@@ -1,7 +1,7 @@
 import {examShares,checkLoan} from '../_lib/examShares.js';
 import {manageRoster,visitRoster} from '../_lib/classRoster.js';
 import {examPassword} from '../_lib/examPassword.js';
-import { client, login, logout, verifiedTeacher, setGrant, createStaff, setExamLimit, examUsage } from '../_lib/teacherSession.js';
+import { client, login, logout, verifiedTeacher, setGrant, staffAudioLimits, createStaff, setExamLimit, examUsage } from '../_lib/teacherSession.js';
 import { handlerError, requestJson } from '../_lib/drive.js';
 export default async function handler(req,res) {
   try {if(req.method!=='POST') return res.status(405).json({error:'POST only'});
@@ -24,6 +24,7 @@ export default async function handler(req,res) {
     if(body.action==='exam-limit')return res.status(200).json(await setExamLimit(user,body.id,body.limit));
     if(body.action==='exam-import'||body.action==='exam-usage')return res.status(200).json(await examUsage(user,body.action==='exam-import'));
     if (body.action === 'create') return res.status(200).json(await createStaff(user,body));
+    if(body.action==='staff-audio')return res.status(200).json(await staffAudioLimits(user,body.ids));
     if (body.action === 'grant') {
       const delegate = user.uid === 'admin-root' && body.delegate === true;
       await setGrant(user,body.id,body.unlimited,delegate);

@@ -1,4 +1,5 @@
-import {ExamLimit,TeacherLimit,countExamImport} from './components/ExamLimit.jsx';
+import StaffDirectory from './components/StaffDirectory.jsx';
+import {ExamLimit,countExamImport} from './components/ExamLimit.jsx';
 import {SendExam,Shares,ShareNotice} from './components/ExamSharing.jsx';
 import StaffCreateForm from './components/StaffCreateForm.jsx';
 import StudentNotices from './components/StudentNotices.jsx';
@@ -2086,6 +2087,7 @@ export default function App() {
   const skipDirectory=Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
 
   // Cấu hình Admin & Danh sách nhiều API Key dự phòng
+  const [rootLogin,setRootLogin]=useState('Admin');
   const [adminDisplayName, setAdminDisplayName] = useState('Quản trị viên Hệ thống');
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
@@ -2295,6 +2297,8 @@ export default function App() {
   const [newStaffFullName, setNewStaffFullName] = useState('');
   const [newStaffDob, setNewStaffDob] = useState('');
   const [newStaffUsername, setNewStaffUsername] = useState('');
+  const [revealStaff,reveal]=useState(false);
+  useEffect(()=>{reveal(false)},[activeTab,staffMgmtSubTab,currentUser?.id]);
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [newStaffWsIds, setNewStaffWsIds] = useState([]);
   const [staffMgmtMsg, setStaffMgmtMsg] = useState('');
@@ -2394,6 +2398,7 @@ export default function App() {
           });
         } else {
           const d = adminSnap.data();
+          if(d.username)setRootLogin(d.username);
           if (d.displayName) setAdminDisplayName(d.displayName);
           if (d.geminiApiKey) setGeminiApiKey(d.geminiApiKey);
           if (d.geminiModel) setGeminiModel(d.geminiModel);
@@ -2406,7 +2411,8 @@ export default function App() {
           onSnapshot(ADMIN_DOC_REF(), snap => {
             if (snap.exists()) {
               const d = snap.data();
-              if (d.displayName) setAdminDisplayName(d.displayName);
+              if(d.username)setRootLogin(d.username);
+          if (d.displayName) setAdminDisplayName(d.displayName);
               if (d.geminiApiKey !== undefined) setGeminiApiKey(d.geminiApiKey);
               if (d.geminiModel) setGeminiModel(d.geminiModel);
               if (typeof d.geminiAutoFallback === 'boolean') setGeminiAutoFallback(d.geminiAutoFallback);
@@ -11910,91 +11916,18 @@ useEffect(() => {
 
           {/* TAB: QUẢN TRỊ, TẠO GIÁO VIÊN / QUẢN TRỊ VIÊN & DANH SÁCH API KEY */}
           {activeTab === 'admin_panel' && (
-            <div className="max-w-4xl space-y-5">
-              {currentUser.role === 'admin' && (
-                <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 w-fit shadow-sm">
-                  <button
-                    type="button"
-                    onClick={() => setStaffMgmtSubTab('profile')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition ${staffMgmtSubTab === 'profile' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-                  >
-                    Tài khoản cá nhân & API Key dự phòng
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStaffMgmtSubTab('create_staff')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${staffMgmtSubTab === 'create_staff' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-                  >
-                    <UserCog className="w-4 h-4" /> Tạo Giáo viên & Quản trị viên ({teachers.length})
-                  </button>
-                </div>
-              )}
-
+            <div className={staffMgmtSubTab==='create_staff'&&currentUser.role==='admin'?'account-page':'account-page max-w-4xl'}>
+              <h1 className="teacher-title flex items-center gap-3"><Users className="text-blue-600" size={34}/>Quản lý tài khoản</h1>
+              {currentUser.role==='admin'&&<div className="staff-tabs">
+                <button type="button" aria-pressed={staffMgmtSubTab==='profile'} onClick={()=>setStaffMgmtSubTab('profile')}><KeyRound/>Tài khoản cá nhân & API Key dự phòng</button>
+                <button type="button" aria-pressed={staffMgmtSubTab==='create_staff'} onClick={()=>setStaffMgmtSubTab('create_staff')}><Users/>Giáo viên & Quản trị viên ({teachers.length})</button>
+              </div>}
               {currentUser.role === 'admin' && staffMgmtSubTab === 'create_staff' ? (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  {/* Cột trái: Danh sách Giáo viên & Quản trị viên hiện có */}
-                  <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-sm">
-                    <h3 className="font-bold text-slate-900 text-base border-b border-slate-100 pb-2.5">
-                      Danh sách nhân sự ({teachers.length + 1})
-                    </h3>
-                    <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl text-xs space-y-0.5">
-                      <div className="font-bold text-blue-900">{adminDisplayName} (Quản trị gốc)</div>
-                      <div className="text-blue-700">Tài khoản: {currentUser.username}</div>
-                    </div>
-                    <div className="space-y-2 max-h-[420px] overflow-y-auto">
-                      {teachers.map(t => (
-                        <div key={t.id} className="p-3 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div>
-                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                              <span>{t.fullName}</span>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${t.staffRole === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                                {t.staffRole === 'admin' ? 'Quản trị viên' : 'Giáo viên'}
-                              </span>
-                            </div>
-                            <div className="text-slate-500 mt-0.5">Tài khoản: <strong className="font-mono">{t.username}</strong></div>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {currentUser.id === 'admin-root' && t.staffRole === 'admin' && (
-                              <button type="button" className="text-xs text-purple-700 p-1 border rounded"
-                                onClick={async () => {
-                                  if (!window.confirm('Cấp quyền quản lý tài khoản và hạn mức âm thanh cho ' + t.username + '?')) return;
-                                  try {
-                                    await staffSession(currentUser.id,{action:'grant',id:t.id,unlimited:true,delegate:true});
-                                    setStaffMgmtMsg('Đã cấp quyền quản lý cho ' + t.username);
-                                  } catch (error) { setStaffMgmtMsg('Lỗi: ' + error.message); }
-                                }}>Cấp quyền quản lý</button>
-                            )}
-                            {[true,false].map(unlimited => (
-                              <button type="button" key={String(unlimited)} className="text-xs text-blue-700 p-1 border rounded"
-                                onClick={async () => {
-                                  try {
-                                    await staffSession(currentUser.id,{action:'grant',id:t.id,unlimited});
-                                    setStaffMgmtMsg(t.username + (unlimited ? ' được tải không giới hạn ngày.' : ' được tải 15 lượt/ngày.'));
-                                  } catch (error) { setStaffMgmtMsg('Lỗi: ' + error.message); }
-                                }}>{unlimited ? 'Âm thanh không giới hạn' : 'Âm thanh 15 lượt/ngày'}</button>
-                            ))}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teachers', t.id));
-                            }}
-                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg"
-                            title="Xóa tài khoản này"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                          {t.staffRole!=='admin'&&<TeacherLimit key={t.examDailyLimit} teacher={t} account={currentUser}/>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Cột phải: Form tạo tài khoản Giáo viên / Quản trị viên mới */}
-                  <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm">
-                    <h3 className="font-bold text-slate-900 text-lg border-b border-slate-100 pb-3">
-                      Tạo tài khoản Giáo viên / Quản trị viên mới
-                    </h3>
+                <div className="staff-grid">
+                  <StaffDirectory key={currentUser.id} account={currentUser} teachers={teachers} rootName={adminDisplayName} rootLogin={rootLogin}
+                    remove={id=>deleteDoc(doc(db,'artifacts',appId,'public','data','teachers',id))}/>
+                  <div className="staff-box staff-create">
+                    <h2>Tạo tài khoản mới</h2>
                     <StaffCreateForm key={currentUser.id} account={currentUser} notify={setStaffMgmtMsg}
                       payload={{action:'create',fullName:newStaffFullName.trim(),dob:newStaffDob,
                         username:newStaffUsername.trim(),password:newStaffPassword.trim(),staffRole:newStaffRole,
@@ -12005,28 +11938,20 @@ useEffect(() => {
                         setNewStaffFullName('');
                         setNewStaffDob('');
                         setNewStaffUsername('');
-                        setNewStaffPassword('');
+                        setNewStaffPassword('');reveal(false);
                         setStaffMgmtMsg(`Đã tạo tài khoản ${newStaffRole === 'admin' ? 'Quản trị viên' : 'Giáo viên'} thành công!`);
                       }}
 
                     >
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Vai trò phân quyền</label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setNewStaffRole('teacher')}
-                            className={`py-2.5 px-3 rounded-xl border text-xs font-bold ${newStaffRole === 'teacher' ? 'bg-emerald-50 border-emerald-600 text-emerald-800' : 'border-slate-200 text-slate-600'}`}
-                          >
-                            Giáo viên giảng dạy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setNewStaffRole('admin')}
-                            className={`py-2.5 px-3 rounded-xl border text-xs font-bold ${newStaffRole === 'admin' ? 'bg-purple-50 border-purple-600 text-purple-800' : 'border-slate-200 text-slate-600'}`}
-                          >
-                            Quản trị viên hệ thống
-                          </button>
+                        <div className="staff-roles">
+                          {['teacher','admin'].map(role=><button key={role} type="button" aria-pressed={newStaffRole===role}
+                            onClick={()=>{setNewStaffRole(role);setStaffMgmtMsg('')}}>
+                            {role==='teacher'?<GraduationCap/>:<UserCog/>}
+                            {role==='teacher'?'Giáo viên giảng dạy':'Quản trị viên hệ thống'}
+                            {newStaffRole===role&&<CheckCircle2 className="ml-auto"/>}
+                          </button>)}
                         </div>
                       </div>
                       {newStaffRole==='teacher'&&<ExamLimit value={staffExamLimit} onChange={setStaffExamLimit}/>}
@@ -12072,14 +11997,15 @@ useEffect(() => {
                         </div>
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">Mật khẩu (tối thiểu 6 ký tự) *</label>
-                          <input
-                            type="password"
+                          <div className="relative"><input
+                            type={revealStaff?'text':'password'}
                             required
                             autoComplete="new-password" value={newStaffPassword}
                             onChange={e => setNewStaffPassword(e.target.value)}
                             placeholder="••••••••"
                             className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm outline-none"
                           />
+                          <button type="button" className="absolute top-0 right-0 h-full px-3" aria-label={revealStaff?'Ẩn mật khẩu':'Hiện mật khẩu'} onClick={()=>reveal(!revealStaff)}>{revealStaff?<EyeOff size={19}/>:<Eye size={19}/>}</button></div>
                         </div>
                       </div>
 
@@ -12108,8 +12034,8 @@ useEffect(() => {
                       </div>
 
                       {staffMgmtMsg && (
-                        <p className={`text-xs font-bold ${staffMgmtMsg.startsWith('Lỗi') ? 'text-red-600' : 'text-emerald-600'}`}>
-                          {staffMgmtMsg}
+                        <p className={`staff-feedback ${staffMgmtMsg.startsWith('Lỗi') ? 'text-red-600' : 'text-emerald-600'}`}>
+                          {staffMgmtMsg.startsWith('Lỗi')?<AlertTriangle/>:<CheckCircle2/>}{staffMgmtMsg}
                         </p>
                       )}
                     </StaffCreateForm>

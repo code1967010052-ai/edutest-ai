@@ -47,6 +47,17 @@ async function permissions(db, id, profile) {
   return { manager:proof.manager === true, unlimited:proof.unlimited === true };
 }
 
+export async function staffAudioLimits(user,ids){
+  if(!user.manager||!Array.isArray(ids)||ids.length>10||!ids.every(validId))
+    throw problem(403,'Cần quyền quản lý tài khoản.');
+  return {limits:Object.fromEntries(await Promise.all(ids.map(async id=>{
+    const profile=await user.db.doc(root+'/teachers/'+id).get();
+    if(!profile.exists)return [id,null];
+    const rights=await permissions(user.db,id,{created:profile.createTime.toMillis()});
+    return [id,rights.unlimited];
+  })))};
+}
+
 export async function setGrant(user, id, unlimited, manager = false) {
   if (!user.manager || !validId(id) || id === 'admin-root' || typeof unlimited !== 'boolean') {
     throw problem(403, 'Chỉ quản trị viên được cấp quyền tải.');

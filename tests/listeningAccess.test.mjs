@@ -30,7 +30,7 @@ process.env.GOOGLE_CLIENT_SECRET='fixture-only';
 mock.module('../api/_lib/firebaseTeacher.js',{exports:{firebaseServices:()=>({
   db,auth:{verifyIdToken:async token=>({uid:token[0],firebase:{sign_in_provider:'anonymous'}})},
 })}});
-const {login, logout, verifiedTeacher, setGrant, createStaff, examUsage, setExamLimit}=await import('../api/_lib/teacherSession.js');
+const {login, logout, verifiedTeacher, setGrant, staffAudioLimits, createStaff, examUsage, setExamLimit}=await import('../api/_lib/teacherSession.js');
 const request=(id,uid)=>({headers:{authorization:'Bearer '+uid.repeat(120),'x-edutest-account':id}});
 const response={setHeader(key,value){this[key]=value;}};
 async function enter(id,name,uid) {
@@ -65,8 +65,11 @@ test('server grants, account binding, expiry, disable, password change and logou
   assert.equal((await verifiedTeacher(created.req)).unlimited,true);
   assert.equal(created.account.manager,false);
   await setGrant(admin,'t1',true);
+  await assert.rejects(staffAudioLimits(user,['t1']),{status:403});
+  assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,true);
   assert.equal((await verifiedTeacher(req)).unlimited,true);
   await setGrant(admin,'t1',false);
+  assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,false);
   assert.equal((await verifiedTeacher(req)).unlimited,false);
   for(const change of [{'x-edutest-account':'s1'},{authorization:'Bearer '+'s'.repeat(120)},{cookie:req.headers.cookie+'tampered'}]){
     await assert.rejects(verifiedTeacher({headers:{...req.headers,...change}}),{status:401});
