@@ -81,3 +81,28 @@ test('rate limit is enforced before PIN comparison',async()=>{
   for(let i=0;i<6;i++)await assert.rejects(visit('verify',{token,value:'bad'}),{status:403});
   await assert.rejects(visit('verify',{token,value:'bad'}),{status:429});
 });
+
+test('lab cards require both credentials, do not list students and respect reset and class password',async()=>{
+  const {visit,a,teacher,students,exam,c}=fixture();
+  exam.settings={...exam.settings,rosterMode:'card',lab:true};
+  Object.assign(a,assignmentFor(exam,[c],students));
+  assert.equal(a.lab,true);
+  assert.throws(()=>assignmentFor({...exam,settings:{...exam.settings,mode:'practice'}},[c],students));
+  assert.throws(()=>assignmentFor(exam,[c],[students[0],students[0]]));
+  const {cards}=await teacher();
+  const value=cards[0].pin;
+  await assert.rejects(visit('list'));
+  await assert.rejects(visit('verify',{value}));
+  await assert.rejects(visit('verify',{value:'12345',code:'HS1'}));
+  await assert.rejects(visit('verify',{value:value==='123456'?'123457':'123456',code:'HS1'}));
+  const user=await visit('verify',{code:' hs1 ',value});
+  assert.equal(user.id,'a');
+  await visit('start',{token:user.start,attempt:1});
+  await assert.rejects(visit('start',{token:user.start,attempt:1},'another'));
+  a.passwordRef=(await examPassword({examId:'test',password:'test-class'})).ref;
+  await assert.rejects(visit('verify',{code:'HS1',value}));
+  const input={code:'HS1',value,password:'test-class'};
+  assert.equal((await visit('verify',input)).id,'a');
+  await teacher({reset:'a'});
+  await assert.rejects(visit('verify',input));
+});

@@ -41,8 +41,15 @@ export function assignmentFor(exam,classes,students){
   const ids=picker||c.audience==='class'?classes.filter(x=>c.classes.includes(x.id)):[];
   const roster=students.filter(x=>!x.archived&&(c.audience==='students'?c.students.includes(x.id):ids.some(y=>y.id===x.classId))).map(x=>x.id);
   if(picker&&(ids.length!==1||ids[0].archived||ids[0].workspaceId!==exam.workspaceId||
-    !['pin','code','name'].includes(c.rosterMode)||!students.some(s=>s.classId===ids[0].id&&!s.archived&&!s.banned)))
+    !['pin','code','name','card'].includes(c.rosterMode)||!students.some(s=>s.classId===ids[0].id&&!s.archived&&!s.banned)))
     throw Error('Chọn một lớp có học sinh đang hoạt động và cách xác nhận danh tính.');
+  if(picker&&c.rosterMode==='card'){
+    if(practice||!c.lab)throw Error('Thẻ phòng máy chỉ dùng khi thi tại phòng máy.');
+    const codes=students.filter(s=>s.classId===ids[0].id&&!s.archived&&!s.banned)
+      .map(s=>String(s.studentCode||'').trim().toUpperCase());
+    if(codes.some(code=>!code||code.length>64)||new Set(codes).size!==codes.length)
+      throw Error('Kiểm tra mã học sinh trong lớp. Mỗi em cần một mã riêng để dùng thẻ phòng máy.');
+  }
   if(!exam.questions.length||!c.title.trim()||!c.subject.trim()||!c.grade||
     !Number.isSafeInteger(c.duration)||c.duration<1||![c.maxAttempts,c.plays].every(n=>Number.isSafeInteger(n)&&n>=0))
     throw Error('Kiểm tra tên, môn, khối, thời gian và giới hạn số lượt.');

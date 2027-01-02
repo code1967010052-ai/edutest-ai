@@ -74,12 +74,14 @@ export async function visitRoster({db,browser},body){
   if(!valid(id))throw deny();
   const a=(await db.doc(root+'assignments/'+id).get()).data();
   if(a?.loanId)await checkLoan({db},id);
-  if(a?.targetType!=='class'||!['pin','code','name'].includes(a.rosterMode))throw deny();
+  if(a?.targetType!=='class'||!['pin','code','name','card'].includes(a.rosterMode))throw deny();
   const c=await classInfo(db,a.classId);
   if(c.workspaceId!==a.workspaceId||a.classIds?.length!==1||a.classIds[0]!==c.id)throw deny();
   const now=Date.now();
   if(Date.parse(a.startTime)>now||Date.parse(a.endTime)<=now)throw problem(403,'Bài chưa mở hoặc đã đóng.');
   const context=hash([browser,id,c.id,c.workspaceId,a.rosterMode,a.passwordRef]);
+  const card=a.rosterMode==='card';
+  if(card&&(!a.lab||a.mode==='practice'||body.action==='roster-list'))throw deny();
   if(body.action==='roster-list'){
     await limit(db,['list',browser],30);
     if(a.passwordRef)await examPassword({examId:a.examId,ref:a.passwordRef,password:body.password},{db,browser});
@@ -87,7 +89,17 @@ export async function visitRoster({db,browser},body){
     return {rows:list.map((s,i)=>({name:s.fullName,number:i+1,
       token:seal({kind:'class-seat',id:s.id,context,expires:now+15*60000})}))};
   }
-  const seat=unseal(body.token);
+  let seat;
+  if(card&&body.action==='roster-verify'){
+    await limit(db,['browser',browser],12);
+    if(a.passwordRef)await examPassword({examId:a.examId,ref:a.passwordRef,password:body.password},{db,browser});
+    const code=String(body.code||'').trim().toUpperCase();
+    const wrong=()=>problem(403,'Mã học sinh hoặc PIN chưa đúng. Em hãy xem lại thẻ.');
+    if(!code||code.length>64||!/^\d{6}$/.test(String(body.value||'')))throw wrong();
+    const matches=(await members(db,c)).filter(row=>String(row.studentCode||'').trim().toUpperCase()===code);
+    if(matches.length!==1)throw wrong();
+    seat={kind:'class-seat',id:matches[0].id,context,expires:now+15*60000};
+  }else seat=unseal(body.token);
   if(seat.expires<=now)throw problem(403,'Phiên chọn tên đã hết hạn. Em hãy tải lại trang.');
   if(seat.context!==context||!valid(seat.id))throw deny();
   const s=(await db.doc(root+'students/'+seat.id).get()).data();
@@ -100,18 +112,18 @@ export async function visitRoster({db,browser},body){
   }
   if(seat.kind!=='class-seat')throw deny();
   if(a.rosterMode!=='name'){
-    await limit(db,['browser',browser],12);
+    if(!card)await limit(db,['browser',browser],12);
     await limit(db,['seat',seat.id],6);
     const input=String(body.value||'').trim().toUpperCase();
     let expected=String(s.studentCode||'').trim().toUpperCase();
-    if(a.rosterMode==='pin'){
+    if(card||a.rosterMode==='pin'){
       const stored=(await pinDoc(db,seat.id).get()).data();
       if(!stored||stored.classId!==c.id||stored.workspaceId!==c.workspaceId)throw problem(403,'Em hãy nhờ giáo viên cấp mã PIN.');
       const data=unseal(stored.key);
       if(data.kind!=='student-pin'||data.id!==seat.id)throw deny();
       expected=data.pin;
     }
-    if(!expected||expected!==input)throw problem(403,'Mã chưa đúng. Em hãy kiểm tra tên và mã của mình.');
+    if(!expected||expected!==input)throw problem(403,card?'Mã học sinh hoặc PIN chưa đúng. Em hãy xem lại thẻ.':'Mã chưa đúng. Em hãy kiểm tra tên và mã của mình.');
   }
   return {id:seat.id,name:s.fullName,start:seal({...seat,kind:'class-start'})};
 }

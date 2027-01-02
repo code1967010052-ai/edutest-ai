@@ -19,6 +19,8 @@ export function ClassAccess({assignment:a,identify,participant,owner,count,begin
   const [now,tick]=useState(Date.now);
   const closed=now>=Date.parse(a.endTime),early=now<Date.parse(a.startTime);
   const mode=a.rosterMode;
+  const card=mode==='card';
+  const [code,setCode]=useState('');
   const ready=participant&&owner===participant.id;
   const done=ready&&a.maxAttempts>0&&count>=a.maxAttempts;
   const resume=ready&&hasProgress(a,participant.id,count);
@@ -39,11 +41,12 @@ export function ClassAccess({assignment:a,identify,participant,owner,count,begin
     const timer=setInterval(()=>tick(Date.now()),15000);
     return ()=>clearInterval(timer);
   },[]);
-  useEffect(()=>{if(!a.passwordRef&&!early&&!closed)load()},[early,closed]);
+  useEffect(()=>{if(!card&&!a.passwordRef&&!early&&!closed)load()},[early,closed]);
   function reset(){select(null);identify(null);setValue('');notice('')}
   async function confirm(){
     await run(async()=>{
-      const user=await call('roster-verify',{token:selected.token,value});
+      const user=await call('roster-verify',card?{code:code.trim(),value,password}:{token:selected.token,value});
+      if(card){select({name:user.name});setCode('');setPassword('')}
       setValue('');
       identify({...user,role:'student',studentCode:'',guest:true,roster:mode,assignmentId:a.id,workspaceId:a.workspaceId,classId:a.classId});
     });
@@ -60,13 +63,26 @@ export function ClassAccess({assignment:a,identify,participant,owner,count,begin
       </header>
       <div className="rounded-3xl bg-white border border-blue-100 shadow-lg p-5 sm:p-8 space-y-4">
         {closed||early?<h2 className="text-xl font-bold">{closed?'Đã đóng bài':'Chưa đến giờ làm bài'}</h2>:
-        !rows?<form className="max-w-md mx-auto space-y-4" onSubmit={e=>{e.preventDefault();load()}}>
+        card&&!participant?<form className="max-w-md mx-auto space-y-5" autoComplete="off" onSubmit={e=>{e.preventDefault();confirm()}}>
+          <h2 className="text-2xl font-bold">Thi phòng máy</h2>
+          <p>Nhập hai mã trên thẻ giáo viên phát cho em.</p>
+          <label className="block font-bold">Mã học sinh
+            <input required className={field+' mt-2'} autoComplete="off" maxLength={64} value={code} onChange={e=>setCode(e.target.value)}/>
+          </label>
+          <label className="block font-bold">PIN trên thẻ
+            <input required type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="6 chữ số" autoComplete="off" className={field+' mt-2'} value={value} onChange={e=>setValue(e.target.value)}/>
+          </label>
+          {a.passwordRef&&<label className="block font-bold">Mật khẩu đề thi
+            <input required type="password" autoComplete="off" className={field+' mt-2'} value={password} onChange={e=>setPassword(e.target.value)}/>
+          </label>}
+          <button className={primary+' w-full'} disabled={busy}>Xác nhận <ArrowRight size={18}/></button>
+        </form>:!card&&!rows?<form className="max-w-md mx-auto space-y-4" onSubmit={e=>{e.preventDefault();load()}}>
           {a.passwordRef&&<label className="block text-xl font-bold">Mật khẩu vào lớp
             <input required className={field+' mt-3'} type="password" autoComplete="off" value={password} onChange={e=>setPassword(e.target.value)}/>
           </label>}
           <button className={primary} disabled={busy}>{busy?'Đang mở lớp…':'Xem danh sách lớp'}</button>
         </form>:selected?<div className="mx-auto max-w-md text-center space-y-5">
-          <div className="mx-auto grid place-items-center rounded-full bg-blue-100 text-3xl text-blue-800 font-bold w-20 h-20">{selected.number}</div>
+          {!card&&<div className="mx-auto grid place-items-center rounded-full bg-blue-100 text-3xl text-blue-800 font-bold w-20 h-20">{selected.number}</div>}
           <h2 className="text-3xl font-bold">{selected.name}</h2>
           <p>{a.className} · {participant?'Đã xác nhận':'Đây có phải là em không?'}</p>
           {!participant?<form className="space-y-4" onSubmit={e=>{e.preventDefault();confirm()}}>
@@ -79,7 +95,7 @@ export function ClassAccess({assignment:a,identify,participant,owner,count,begin
             <button disabled={busy||!ready} className={primary} onClick={()=>run(()=>begin(participant,count+1))}>
               {owner==='error'?'Không tải được lượt làm bài':!ready?'Đang kiểm tra lượt…':resume?'Tiếp tục làm bài':count?'Làm lại bài':practice?'Bắt đầu luyện tập':'Bắt đầu thi'}
             </button>}
-          <button type="button" disabled={busy} className="block mx-auto text-blue-700 font-semibold" onClick={reset}>Chọn lại tên</button>
+          <button type="button" disabled={busy} className="block mx-auto text-blue-700 font-semibold" onClick={reset}>{card?'Nhập lại thẻ':'Chọn lại tên'}</button>
         </div>:<>
           <h2 className="text-2xl font-extrabold">Xin chào! Em tên là gì?</h2>
           <label className="flex items-center gap-2 border border-blue-200 rounded-xl px-4 focus-within:ring-2 ring-blue-300">
@@ -128,13 +144,13 @@ export function PinCards({classId,teacher,label}){
     catch(e){notice(e.message)}finally{wait(false)}
   }
   return <>
-    <button type="button" disabled={busy} onClick={()=>load()} className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white text-blue-800 px-3 py-2 font-bold"><LockKeyhole size={16}/>{busy?'Đang tạo thẻ…':'Thẻ PIN'}</button>
+    <button type="button" disabled={busy} onClick={()=>load()} className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white text-blue-800 px-3 py-2 font-bold"><LockKeyhole size={16}/>{busy?'Đang tạo thẻ…':'Thẻ phòng máy'}</button>
     {error&&!cards.length&&<span role="alert" className="text-red-700">{error}</span>}
     {!!cards.length&&<dialog ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={close}
       className="m-auto px-5 pb-5 rounded-2xl backdrop:bg-slate-950/50 w-[min(94vw,850px)] max-h-[90dvh] overflow-y-auto">
       <div className="sticky top-0 bg-white py-4 space-y-2">
         <div className="flex flex-wrap items-center gap-3">
-          <b className="mr-auto">Thẻ PIN · {label} ({cards.length})</b>
+          <b className="mr-auto">Thẻ phòng máy · {label} ({cards.length})</b>
           <button type="button" className="text-blue-700 font-bold" onClick={()=>toggleSheet(v=>!v)}>{showSheet?'Danh sách':'Xem trước'}</button>
           <button type="button" className={primary} disabled={busy||ready!==html} onClick={print}>
             <Printer size={17}/>In / Lưu PDF</button>

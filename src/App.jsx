@@ -5008,7 +5008,7 @@ export default function App() {
       if(missing.length)throw Error('Cần kiểm tra đáp án câu '+missing.join(', '));
     }
     const assignment=assignmentFor({...next,id,workspaceId:selectedWorkspaceId},wsClasses,wsStudents);
-    if(assignment.rosterMode==='pin'){
+    if(['pin','card'].includes(assignment.rosterMode)){
       await staffSession(currentUser.id,{action:'roster-prepare',classId:assignment.classId});
     }
     if(loanId){
@@ -5295,6 +5295,9 @@ export default function App() {
 
   const startTakingExam = async (assignmentOrExam, previewMode = false, participant = currentUser, guestExam = null) => {
     if(opening.current)return;
+    if(!previewMode&&assignmentOrExam.rosterMode==='card'&&participant?.roster!=='card'){
+      setPendingExamCode(assignmentOrExam.shareCode||assignmentOrExam.id);return;
+    }
     if(!previewMode&&assignmentOrExam.loanId){
       opening.current=true;
       try{
@@ -5531,6 +5534,7 @@ export default function App() {
 
     setCheatWarningModal(null);
     if(takingAssignment.lab&&currentUser.role==='student'){
+      setSeat(null);
       setTakingAssignment(null);setQueued(null);setStudentAnswers({});setStudentAnswerImages({});setEvents([]);
       setAudioPlayCounts({});setFlaggedQs({});setCheatBannerMsg('');
       setUsernameInput('');setPasswordInput('');setExamJoinPasswordInput('');
@@ -5831,6 +5835,14 @@ useEffect(() => {
       </div>
     </main>;
   }
+  if(linkedAssignment?.rosterMode==='card'&&currentUser?.role==='student'&&!takingAssignment){
+    return <main className="min-h-screen grid place-items-center bg-blue-50">
+      <button type="button" className="rounded-xl bg-blue-700 p-4 text-white font-bold"
+        onClick={()=>{writeSavedSessionUser(null);setCurrentUser(null);setUseAccount(false);setSeat(null)}}>
+        Đăng xuất và vào thi bằng thẻ phòng máy
+      </button>
+    </main>
+  }
   if(classLink&&!takingAssignment){
     const a=linkedAssignment;
     const count=submissions.filter(s=>s.assignmentId===a.id&&s.studentId===attemptId&&s.source!=='paper').length;
@@ -5838,7 +5850,7 @@ useEffect(() => {
       identify={user=>setSeat(user?{user,key:classKey}:null)}
       begin={async(user,attempt)=>{
         const row=await getDoc(doc(EXAMS_COL(),a.examId));
-        if(!row.exists()||row.data().status==='draft'||row.data().workspaceId!==a.workspaceId)throw Error('Đề không còn mở. Hãy liên hệ giáo viên.');
+        if(!row.exists()||row.data().status==='draft'||(row.data().workspaceId!==a.workspaceId&&!(a.personalDelivery&&row.data().ownerId&&!row.data().loanId&&a.shareCode===a.id)))throw Error('Đề không còn mở. Hãy liên hệ giáo viên.');
         await staffSession('',{action:'roster-start',assignment:a.id,token:user.start,attempt});
         const {start,...identity}=user;
         await startTakingExam(a,false,identity,{...row.data(),id:row.id});

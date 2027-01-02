@@ -14,7 +14,7 @@ const frame={contentWindow:{focus(){},print(){printed++}},contentDocument:{query
 await act(async()=>{tree=create(React.createElement(mod.exports.PinCards,{classId:'a',teacher:'t',label:'Test'}),
  {createNodeMock:e=>e.type==='iframe'?frame:null})});
 const button=name=>tree.root.findAllByType('button').find(b=>b.children.includes(name));
-await act(async()=>button('Thẻ PIN').props.onClick());
+await act(async()=>button('Thẻ phòng máy').props.onClick());
 const print=()=>button('In / Lưu PDF');
 assert.equal(print().props.disabled,true);
 const iframe=tree.root.findByType('iframe');

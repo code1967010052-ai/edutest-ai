@@ -31,6 +31,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
   const modeDialog=useRef(null);
   const c=exam.settings;
   const practice=c.mode==='practice';
+  const card=c.audience==='roster'&&c.rosterMode==='card';
   const draft=exam.status!=='published' && !exam.liveOnly && !done;
   const freshCenter=exam.liveOnly&&exam.deliveryWorkspace!==exam.workspaceId&&!exam.deliveryId&&!done;
   const chooseMode=(draft||freshCenter)&&(!c.mode||selectAgain);
@@ -50,7 +51,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
     required={k!=='classLabel'} min={1} value={c[k]??''} onChange={e=>set(k,type==='number'?Number(e.target.value):e.target.value)}/></label>;
   async function persist(publish){
     if(busy)return;
-    if(publish&&c.audience==='roster'&&!exam.password&&!c.passwordRef&&!allowList){
+    if(publish&&!card&&c.audience==='roster'&&!exam.password&&!c.passwordRef&&!allowList){
       notify('Hãy đặt mật khẩu đề hoặc xác nhận cho phép người có liên kết xem danh sách lớp.');return;
     }
     setBusy(true);notify('');
@@ -66,7 +67,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
       <h2 id="publish-mode-heading" className="text-xl font-bold mb-4">Bạn muốn dùng đề này để làm gì?</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         <button type="button" className={button} onClick={()=>{
-          change({...exam,settings:{...c,...(!c.mode?{maxAttempts:0,review:true}:{}),mode:'practice'}});
+          change({...exam,settings:{...c,...(card?{lab:false,rosterMode:'code'}:{}),...(!c.mode?{maxAttempts:0,review:true}:{}),mode:'practice'}});
           setSelectAgain(false);
         }}>Giao bài luyện tập</button>
         <button type="button" className={button} onClick={()=>{set('mode','exam');setSelectAgain(false);}}>Tổ chức kiểm tra</button>
@@ -100,14 +101,17 @@ export default function Publishing({exam,classes,students,change,save,back,close
           </div>}
         </Group>
         <Group title={practice?'Đối tượng luyện tập':'Đối tượng dự thi'}>
-          <select className={field} aria-label="Đối tượng dự thi" value={c.audience} onChange={e=>{
+          <select className={field} aria-label="Đối tượng dự thi" value={card?'card':c.audience} onChange={e=>{
             const audience=e.target.value;allow(false);
-            if(audience==='roster')change({...exam,settings:{...c,audience,classes:c.classes.slice(0,1),rosterMode:c.rosterMode||(practice?'name':'pin')}});
-            else set('audience',audience);
+            if(audience==='card'||audience==='roster'){
+              change({...exam,settings:{...c,audience:'roster',classes:c.classes.slice(0,1),
+                rosterMode:audience==='card'?'card':'code',lab:audience==='card'}});
+            }else change({...exam,settings:{...c,audience,...(card?{lab:false,rosterMode:'code'}:{})}});
           }}>
             <option value="public">Ai có đường link đều có thể làm (không cần đăng nhập)</option>
             <option value="everyone">Học sinh có đường link và tài khoản (cần đăng nhập)</option>
             <option value="roster">Giao theo lớp – Chọn tên học sinh</option>
+            {!practice&&<option value="card">Thi phòng máy – Mã học sinh và PIN</option>}
             <option value="class">Giao theo lớp học (có tài khoản)</option><option value="students">Giao theo học sinh</option>
           </select>
           {c.audience==='roster'&&<div className="rounded-xl bg-blue-50 p-4 space-y-3">
@@ -117,15 +121,21 @@ export default function Publishing({exam,classes,students,change,save,back,close
                 {classes.filter(x=>!x.archived).map(x=><option key={x.id} value={x.id}>{x.name} · {students.filter(s=>s.classId===x.id&&!s.archived&&!s.banned).length} học sinh</option>)}
               </select>
             </label>
+            {card?<div className="space-y-2 text-blue-900">
+              <strong>Vào thi bằng thẻ phòng máy</strong>
+              <p>Vào Lớp học → Thẻ phòng máy để in và cắt thẻ. Học sinh nhập mã học sinh và PIN trên thẻ, không cần chọn tên.</p>
+              <p>Sau khi nộp bài thành công, máy tự đăng xuất để đón học sinh tiếp theo.</p>
+            </div>:<>
             <strong className="block">Xác nhận danh tính</strong>
-            {[['name','Chỉ chọn tên'],['code','Chọn tên và nhập mã học sinh'],['pin','Chọn tên và nhập PIN cá nhân']].map(([id,label])=>
+            {[['name','Chỉ chọn tên'],['code','Chọn tên và nhập mã học sinh']].map(([id,label])=>
               <label className="flex gap-2 items-center" key={id}><input type="radio" name="rosterMode" checked={c.rosterMode===id} onChange={()=>set('rosterMode',id)}/>{label}</label>)}
-            {c.rosterMode==='pin'&&<p>Hệ thống tạo PIN cho học sinh chưa có mã. Vào Lớp học → Thẻ PIN để xem, in hoặc cấp lại.</p>}
-            {c.rosterMode==='name'&&<p className="text-amber-800">Học sinh có thể chọn nhầm hoặc chọn tên bạn khác. Nên dùng PIN khi kiểm tra.</p>}
+            {c.rosterMode==='pin'&&<p>Đề cũ vẫn dùng PIN. Chọn một cách xác nhận ở trên để thay đổi.</p>}
+            {c.rosterMode==='name'&&<p className="text-amber-800">Học sinh có thể chọn nhầm hoặc chọn tên bạn khác. Nên dùng mã học sinh khi kiểm tra.</p>}
             {!exam.password&&!c.passwordRef&&<div className="rounded-xl bg-white p-3 space-y-2 text-amber-900">
               <p>Nên đặt mật khẩu đề bên dưới để bảo vệ danh sách lớp.</p>
               <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" checked={allowList} onChange={e=>allow(e.target.checked)}/>Cho phép người có liên kết xem tên học sinh mà không cần mật khẩu lớp</label>
             </div>}
+            </>}
           </div>}
           {c.audience==='public'&&<p className="text-sm text-blue-800">Học sinh chỉ cần nhập họ tên. Lượt của khách được tính theo tên trên từng trình duyệt. Để giới hạn theo tài khoản, hãy chọn chế độ cần đăng nhập.</p>}
           {(byClass||c.audience==='students')&&<>
@@ -135,11 +145,11 @@ export default function Publishing({exam,classes,students,change,save,back,close
               {x.fullName||x.name} {x.studentCode}</label>)}</div>
             <button type="button" className={button} onClick={()=>set(key,[])}>Bỏ chọn ({c[key].length})</button>
           </>}
-          {!practice&&toggle('lab','Thi tại phòng máy · Đăng xuất học sinh sau khi nộp thành công')}
+          {!practice&&!card&&toggle('lab','Thi tại phòng máy · Đăng xuất học sinh sau khi nộp thành công')}
         </Group>
         <Group title="Quy định làm bài">
           <Limit label="Số lần làm bài" value={c.maxAttempts} change={n=>set('maxAttempts',n)}/>
-          <label className="block">{c.audience==='roster'?'Mật khẩu đề để xem danh sách lớp':'Mật khẩu đề thi (tùy chọn)'}
+          <label className="block">{c.audience==='roster'&&!card?'Mật khẩu đề để xem danh sách lớp':'Mật khẩu đề thi (tùy chọn)'}
             <input type="password" autoComplete="new-password" className={field} value={exam.password||''}
               placeholder={c.passwordRef?'Đã đặt · Nhập để thay thế':'Không yêu cầu'}
               onChange={e=>change({...exam,password:e.target.value})}/>
