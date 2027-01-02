@@ -1,8 +1,10 @@
 {
-  "rewrites": [
-    { "source": "/privacy", "destination": "/privacy/index.html" },
-    { "source": "/privacy/", "destination": "/privacy/index.html" },
-    { "source": "/terms", "destination": "/terms/index.html" },
-    { "source": "/terms/", "destination": "/terms/index.html" }
+  "functions": { "api/exam.js": { "includeFiles": "dist/index.html" } },
+  "routes": [
+    { "src": "^/$", "has": [{ "type": "query", "key": "exam" }], "dest": "/api/exam" },
+    { "src": "^/privacy$", "dest": "/privacy/index.html" },
+    { "src": "^/privacy/$", "dest": "/privacy/index.html" },
+    { "src": "^/terms$", "dest": "/terms/index.html" },
+    { "src": "^/terms/$", "dest": "/terms/index.html" }
   ]
 }

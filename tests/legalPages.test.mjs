@@ -63,11 +63,11 @@ test('Public static HTML pages, vercel.json rewrites, index.html & App login foo
   assert.match(appJsx, /href="\/terms"/);
 
   // 4. Kiểm tra vercel.json rewrite /privacy và /terms trực tiếp không cần đăng nhập
-  const sources = (vercelJson.rewrites || []).map((r) => r.source);
+  const sources = vercelJson.routes.filter(r=>r.dest===r.src.slice(1,-1)+'/index.html').map(r=>r.src.slice(1,-1));
   assert.ok(sources.includes('/privacy'));
   assert.ok(sources.includes('/terms'));
 
-  // 10 existing functions plus the private teacher materials endpoint.
+  // The two legal pages remain static. Count the exam preview and materials endpoints separately.
   function walkApi(dir, out = []) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
@@ -81,7 +81,7 @@ test('Public static HTML pages, vercel.json rewrites, index.html & App login foo
   }
   const routes = walkApi(path.join(ROOT, 'api'));
   assert.ok(routes.length <= 12);
-  const fnCount = routes.filter(file => file !== path.join(ROOT,'api','storage','materials.js')).length;
+  const fnCount = routes.filter(file => file !== path.join(ROOT,'api','storage','materials.js') && file !== path.join(ROOT,'api','exam.js')).length;
   assert.equal(fnCount, 10);
 });
 
