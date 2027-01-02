@@ -46,7 +46,7 @@ export async function manageStaff(user,body){
   const root=uid==='admin-root';
   const {action,id,role,ids}=body;
   if(!root&&!user.center)throw deny();
-  return db.runTransaction(async tx=>{
+  const result=await db.runTransaction(async tx=>{
     const units=root?[]:await centers(user,tx);
     const inScope=t=>isTeacher(t)&&idsOf(t).length>0&&idsOf(t).every(x=>units.some(w=>w.id===x));
     if(action==='staff-directory'&&!root){
@@ -69,6 +69,7 @@ export async function manageStaff(user,body){
       if(!['admin','teacher'].includes(role))throw deny();
       if(role==='admin')await validateCenters(tx,db,ids);
       tx.update(ref,{staffRole:role,authRevision,...scopeFields(id,role==='admin'?ids:[])});
+      return {authRevision};
     }else if(action==='staff-delete'){
       tx.delete(ref);
       tx.delete(backup(db,id));
@@ -91,4 +92,12 @@ export async function manageStaff(user,body){
     }else throw deny();
     return {ok:true};
   });
+  if(action!=='staff-role')return result;
+  // Confirm the committed revision, including edits made concurrently in another tab.
+  const saved=(await staff(db,id).get()).data();
+  const expected=role==='admin'?ids:[];
+  if(!saved||saved.authRevision!==result.authRevision||saved.staffRole!==role||
+    JSON.stringify(saved.managedCenters)!==JSON.stringify(expected))
+    throw problem(409,'Không xác nhận được quyền vừa lưu. Hãy tải lại danh sách và kiểm tra.');
+  return {ok:true,id,staffRole:saved.staffRole,managedCenters:saved.managedCenters,authRevision:saved.authRevision};
 }

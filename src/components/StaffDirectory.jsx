@@ -6,7 +6,7 @@ import {TeacherLimit} from './ExamLimit';
 import './staffDirectory.css';
 
 const normalize=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d').trim();
-export default function StaffDirectory({account,teachers,rootName,rootLogin,remove,workspaces=[]}){
+export default function StaffDirectory({account,teachers,rootName,rootLogin,onSaved,remove,workspaces=[]}){
   const [editing,edit]=useState(null);
   const [query,search]=useState(''),[role,filter]=useState(''),[page,go]=useState(0);
   const [limits,set]=useState({}),[warning,warn]=useState(''),[busy,lock]=useState('');
@@ -36,7 +36,7 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,remo
     }catch(e){warn(e.message)}finally{lock('')}
   }
   return <section className="staff-box">
-    {editing&&<RoleDialog account={account} teacher={editing} workspaces={workspaces} close={()=>edit(null)} notify={warn}/>}
+    {editing&&<RoleDialog onSaved={onSaved} account={account} teacher={editing} workspaces={workspaces} close={()=>edit(null)} notify={warn}/>}
     <h2>Danh sách nhân sự ({matches.length})</h2>
     <div className="staff-search">
       <label className="relative"><Search size={19} className="absolute left-3 top-3"/>

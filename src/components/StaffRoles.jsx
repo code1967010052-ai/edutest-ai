@@ -13,16 +13,22 @@ function Units({units,ids,set}){
   </fieldset>
 }
 
-export function RoleDialog({teacher,account,workspaces,close,notify}){
+export function RoleDialog({teacher,account,workspaces,close,notify,onSaved}){
   const units=workspaces.filter(w=>!w.archived);
   const [ids,set]=useState(()=>units.filter(w=>(teacher.managedCenters||teacher.workspaceIds||[]).includes(w.id)).map(w=>w.id));
   const [role,choose]=useState(teacher.staffRole==='admin'?'admin':'teacher');
   const [error,warn]=useState(''),[busy,lock]=useState(false);
   async function save(){
-    lock(true);
+    if(busy)return;
+    lock(true);warn('');
     try{
-      await staffSession(account.id,{action:'staff-role',id:teacher.id,role,ids});
-      notify('Đã lưu quyền cho '+teacher.username+'. Tài khoản cần đăng nhập lại.');
+      const selected=role==='admin'?ids:[];
+      const saved=await staffSession(account.id,{action:'staff-role',id:teacher.id,role,ids:selected});
+      if(!saved?.ok||saved.id!==teacher.id||saved.staffRole!==role||!saved.authRevision||
+         JSON.stringify(saved.managedCenters)!==JSON.stringify(selected))
+        throw new Error('Máy chủ chưa xác nhận đúng quyền. Hãy tải lại trang và kiểm tra.');
+      onSaved(teacher,{staffRole:saved.staffRole,managedCenters:saved.managedCenters,authRevision:saved.authRevision});
+      notify('Đã lưu quyền '+(role==='admin'?'quản trị trung tâm':'giáo viên')+' cho '+teacher.username+'. Tài khoản cần đăng nhập lại.');
       close();
     }catch(e){warn(e.message)}finally{lock(false)}
   }
@@ -37,6 +43,7 @@ export function RoleDialog({teacher,account,workspaces,close,notify}){
       {role==='admin'?<>
         <p>Giữ các chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao. Không được sửa lớp, đề hoặc kết quả của giáo viên khác.</p>
         <Units units={units} ids={ids} set={set}/>
+        {!ids.length&&<p>Chọn ít nhất một trung tâm để lưu.</p>}
       </>:<p>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản trị trung tâm sẽ bị gỡ.</p>}
       <p role="alert" className="text-red-700">{error}</p>
       <div className="flex gap-4 justify-end"><button type="button" onClick={close}>Hủy</button>

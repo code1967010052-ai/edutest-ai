@@ -12027,7 +12027,9 @@ useEffect(() => {
               </div>}
               {centerAdmin&&staffMgmtSubTab==='center'?<CenterAccounts key={currentUser.id} account={currentUser}/>:currentUser.role === 'admin' && staffMgmtSubTab === 'create_staff' ? (
                 <div className="staff-grid">
-                  <StaffDirectory key={currentUser.id} account={currentUser} teachers={teachers} rootName={adminDisplayName} rootLogin={rootLogin}
+                  <StaffDirectory onSaved={(previous,fields)=>setTeachers(rows=>rows.map(t=>
+                      t.id===previous.id&&t.authRevision===previous.authRevision?{...t,...fields}:t))}
+                    key={currentUser.id} account={currentUser} teachers={teachers} rootName={adminDisplayName} rootLogin={rootLogin}
                     workspaces={workspaces} remove={id=>staffSession(currentUser.id,{action:'staff-delete',id})}/>
                   <div className="staff-box staff-create">
                     <h2>Tạo tài khoản mới</h2>

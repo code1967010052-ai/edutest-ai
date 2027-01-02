@@ -117,7 +117,10 @@ test('center managers can manage only teachers entirely within assigned active c
   const unit=base+'workspaces/one';
   records.set(unit,{name:'One'});
   const manager={id:'t1',action:'staff-role',role:'admin',ids:['one']};
-  await manageStaff(root,manager);
+  const savedRole=await manageStaff(root,manager);
+  assert.deepEqual(savedRole,{ok:true,id:'t1',staffRole:'admin',managedCenters:['one'],authRevision:records.get(teacher).authRevision});
+  const staleDb={...db,runTransaction:async run=>run({get:ref=>ref.get(),update:()=>{}})};
+  await assert.rejects(manageStaff({...root,db:staleDb},manager),{status:409});
   const {req}=await enter('t1','teacher','m');
   const user=await verifiedTeacher(req);
   const create={staffRole:'teacher',username:'sample',fullName:'Sample',password:pass,workspaceIds:['one']};

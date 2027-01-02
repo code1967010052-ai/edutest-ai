@@ -9,13 +9,21 @@ const out=await build({entryPoints:['src/components/StaffDirectory.jsx'],platfor
 const mod={};
 new Function('module','require',out.outputFiles[0].text)(mod,key=>key==='memory'?{ensureAuth:async()=>({getIdToken:async()=> 'mock'})}:req(key));
 const calls=[];
+let confirmRole=false;
 globalThis.fetch=async(_,opts)=>{
   calls.push(JSON.parse(opts.body));
+  const body=calls.at(-1);
+  if(body.action==='staff-role')return {ok:true,json:async()=>confirmRole?
+    {ok:true,id:body.id,staffRole:body.role,managedCenters:body.ids,authRevision:'new'}:{ok:true}};
   return {ok:true,json:async()=>({limits:{t1:false,t2:true}})};
 };
 let tree;
 const teachers=[{id:'t1',username:'one',fullName:'Đặng Hoàng'},{id:'t2',username:'two',staffRole:'admin',fullName:'Hoàng'}];
-act(()=>{tree=create(React.createElement(mod.exports.default,{account:{id:'admin-root'},rootName:'Root',rootLogin:'Admin',teachers,workspaces:[{id:'w1',name:'Class'}]}))});
+function Directory(){
+  const [rows,setRows]=React.useState(teachers);
+  return React.createElement(mod.exports.default,{teachers:rows,onSaved:(prev,fields)=>setRows(rows.map(t=>t.id===prev.id?{...t,...fields}:t)),account:{id:'admin-root'},rootName:'Root',rootLogin:'Admin',workspaces:[{id:'w1',name:'Class'}]});
+}
+act(()=>{tree=create(React.createElement(Directory))});
 await act(async()=>{await new Promise(resolve=>setTimeout(resolve,350))});
 const audio=()=>tree.root.findByProps({'aria-label':'Âm thanh one'});
 assert.equal(audio().props.value,false);
@@ -32,7 +40,16 @@ assert.equal(button('Lưu phân quyền').props.disabled,true);
 act(()=>tree.root.findByType('dialog').findByProps({type:'checkbox'}).props.onChange({target:{checked:true}}));
 await act(async()=>button('Lưu phân quyền').props.onClick());
 assert.deepEqual(calls.at(-1),{action:'staff-role',role:'admin',id:'t1',ids:['w1']});
+assert.equal(tree.root.findAllByType('dialog').length,1);
+confirmRole=true;
+await act(async()=>button('Lưu phân quyền').props.onClick());
 assert.equal(tree.root.findAllByType('dialog').length,0);
+act(()=>button('Phân quyền').props.onClick());
+assert.equal(tree.root.findByProps({'aria-label':'Vai trò'}).props.value,'admin');
+assert.equal(tree.root.findByType('dialog').findByProps({type:'checkbox'}).props.checked,true);
+act(()=>tree.root.findByProps({'aria-label':'Vai trò'}).props.onChange({target:{value:'teacher'}}));
+await act(async()=>button('Lưu phân quyền').props.onClick());
+assert.deepEqual(calls.at(-1).ids,[]);
 globalThis.window={confirm:()=>true};
 await act(async()=>{button('Khôi phục mật khẩu').props.onClick();await new Promise(resolve=>setTimeout(resolve,10))});
 assert.deepEqual(calls.at(-1),{action:'staff-reset',id:'t1'});
