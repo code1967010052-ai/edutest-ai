@@ -1,3 +1,4 @@
+import {defaultFolder as DEFAULT_FOLDER_ID,visibleFolder,folderOf,draftCopy} from './modules/exam-studio/examFolders.js';
 import {CenterAccounts} from './components/StaffRoles.jsx';
 import StaffDirectory from './components/StaffDirectory.jsx';
 import {ExamLimit,countExamImport} from './components/ExamLimit.jsx';
@@ -1729,7 +1730,6 @@ const DRAFTS_COL = () => collection(db, 'artifacts', appId, 'public', 'data', 'e
 const ASSIGNMENTS_COL = () => collection(db, 'artifacts', appId, 'public', 'data', 'assignments');
 const SUBMISSIONS_COL = () => collection(db, 'artifacts', appId, 'public', 'data', 'submissions');
 
-const DEFAULT_FOLDER_ID = 'default_general';
 const DRAFTS_FOLDER_ID = 'system_drafts_folder';
 const MATERIALS_FOLDER_ID = 'system_materials_folder';
 const SHARED_BANK_FOLDER_ID = 'system_shared_bank';
@@ -2154,7 +2154,17 @@ export default function App() {
   const [correcting,setCorrecting]=useState(false);
   const [examSelectMode, setExamSelectMode] = useState(false);
   const [selectedExamIds, setSelectedExamIds] = useState([]);
-  const [bulkExamFolderId, setBulkExamFolderId] = useState(DEFAULT_FOLDER_ID);
+  const [showMove,setShowMove]=useState(false);
+  const [bulkNotice,setBulkNotice]=useState('');
+  useEffect(()=>{
+    setExamSelectMode(false);setSelectedExamIds([]);setShowMove(false);setExamSearchQuery('');
+  },[selectedFolderId,selectedWorkspaceId,currentUser?.id,activeTab]);
+  useEffect(()=>{setBulkNotice('')},[currentUser?.id,activeTab,selectedWorkspaceId]);
+  useEffect(()=>{
+    if(!bulkNotice)return;
+    const timer=setTimeout(()=>setBulkNotice(''),4000);
+    return ()=>clearTimeout(timer);
+  },[bulkNotice]);
   const [bulkExamBusy, setBulkExamBusy] = useState(false);
 
 
@@ -3322,7 +3332,8 @@ export default function App() {
       name: newFolderName.trim(),
       createdAt: new Date().toISOString()
     });
-    setSelectedFolderId(ref.id);
+    if(examSelectMode&&selectedExamIds.length)setShowMove(true);
+    else setSelectedFolderId(ref.id);
     setNewFolderName('');
     setCreatingFolder(false);
   };
@@ -3339,24 +3350,7 @@ export default function App() {
     if ((exam.ownerId!==currentUser?.id&&(!exam.isShared || (exam.status && exam.status !== 'published'))) ||
         !selectedWorkspaceId || !currentUser || currentUser.role === 'student') return;
     try {
-      const ref = await addDoc(EXAMS_COL(), {
-        workspaceId: selectedWorkspaceId,
-        ownerId: currentUser.id,
-        ownerName: currentUser.name || 'Giáo viên',
-        folderId: DEFAULT_FOLDER_ID,
-        title: `${exam.title} (Bản sao)`,
-        subject: exam.subject || 'Tiếng Anh',
-        grade: exam.grade || '',
-        description: exam.description || '',
-        duration: exam.duration || 45,
-        totalScore: exam.totalScore ?? 10,
-        questions: exam.questions || [],
-        ...(exam.studioV2 ? {studioV2:exam.studioV2} : {}),
-        status: 'draft',
-        isShared: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      });
+      const ref = await addDoc(EXAMS_COL(),draftCopy(exam,currentUser,selectedWorkspaceId));
       setSelectedFolderId(DEFAULT_FOLDER_ID);
       setInspectingExamId(ref.id);
     } catch (error) {
@@ -3365,8 +3359,9 @@ export default function App() {
   };
 
   const handleDeleteFolder = async (folderId) => {
-    if (folderId === DEFAULT_FOLDER_ID || folderId === DRAFTS_FOLDER_ID) return;
-    const affectedExams = exams.filter(ex => ex.folderId === folderId);
+    if(!folderIds.has(folderId)||bulkExamBusy)return;
+    const affectedExams = myPrivateExams.filter(ex => ex.folderId === folderId&&(!ex.ownerId||ex.ownerId===currentUser.id));
+    if(!window.confirm('Xóa thư mục này? Các đề bên trong sẽ trở về Đề cá nhân (Mặc định).'))return;
     for (const ex of affectedExams) {
       await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exams', ex.id), {
         folderId: DEFAULT_FOLDER_ID
@@ -4666,7 +4661,7 @@ export default function App() {
     setExamGrade('Lớp 6');
     setExamSubject('Tiếng Anh');
     setExamDescription('');
-    setExamFolderId((selectedFolderId === DRAFTS_FOLDER_ID || selectedFolderId === SHARED_BANK_FOLDER_ID) ? DEFAULT_FOLDER_ID : (selectedFolderId || DEFAULT_FOLDER_ID));
+    setExamFolderId(privateFolder?selectedFolderId:DEFAULT_FOLDER_ID);
     setExamDuration(45);
     setExamTotalScore(10);
     setMcqGroupScore(7);
@@ -4753,7 +4748,7 @@ export default function App() {
       catch{alert('Không đọc được bản sửa. Hãy mở lại đề.');return}
       if(request!==studioOpenRequest.current)return;
       if(!copy){alert('Bản sửa vừa thay đổi. Hãy tải lại trang.');return}
-      exam={...live,...copy,id:live.id};
+      exam={...live,...copy,id:live.id,folderId:live.folderId||DEFAULT_FOLDER_ID};
     }
     editingSnapshot.current={id:live.id,updatedAt:live.updatedAt,revision:live.answerRevision,copy};
     let restored;
@@ -4932,7 +4927,7 @@ export default function App() {
   const openSetup=async (exam,liveOnly=false)=>{
     try{
       const copy=!liveOnly&&exam.hasWorkingCopy?(await getDoc(workingRef(exam.id))).data():null;
-      const data={...exam,...copy};
+      const data={...exam,...copy,folderId:exam.folderId||DEFAULT_FOLDER_ID};
       if(!data.workspaceId&&data.ownerId===currentUser.id&&data.status==='draft')data.workspaceId=selectedWorkspaceId;
       if(!canUseOriginal(exam,currentUser,selectedWorkspaceId))throw Error('Bạn không có quyền sử dụng đề này.');
       const delivery=deliveryFor(data,selectedWorkspaceId,assignments);
@@ -5084,33 +5079,47 @@ export default function App() {
     if (inspectingExamId === examId) setInspectingExamId('');
   };
 
-  // Đề cá nhân theo chủ sở hữu, thư mục đích theo đơn vị đang chọn.
-  const handleBulkExamAction = async (action) => {
-    const chosen = myPrivateExams.filter(e => selectedExamIds.includes(e.id));
-    if (!chosen.length || bulkExamBusy) return;
-    if(chosen.some(e=>!canUseOriginal(e,currentUser,selectedWorkspaceId)))return alert('Không có quyền thao tác với đề đã chọn.');
-    if (action === 'move') {
-      const validFolder = bulkExamFolderId === DEFAULT_FOLDER_ID || myFolders.some(f => f.id === bulkExamFolderId);
-      if (!validFolder) { alert('Thư mục đích không hợp lệ.'); return; }
+  const handleBulkExamAction = async (action,target) => {
+    if(!privateFolder||!examSelectMode||bulkExamBusy||!selectedWorkspaceId||!['copy','move','delete'].includes(action))return;
+    const chosen=folderExams.filter(e=>selectedExamIds.includes(e.id));
+    if(!chosen.length)return;
+    if(chosen.some(e=>!canUseOriginal(e,currentUser,selectedWorkspaceId)||
+      (e.ownerId&&e.ownerId!==currentUser.id)))return alert('Chỉ thao tác với đề cá nhân của bạn.');
+    if(action==='move'&&(target===selectedFolderId||target!==DEFAULT_FOLDER_ID&&!folderIds.has(target)))return;
+    if(action==='delete'){
+      const used=chosen.filter(e=>assignments.some(a=>a.examId===e.id)).length;
+      if(!window.confirm('Xóa vĩnh viễn '+chosen.length+' đề gốc ở tất cả đơn vị?'+
+        (used?' Có '+used+' đề đã giao. Việc xóa có thể ảnh hưởng đến xem lại bài làm.':'')+' Không thể hoàn tác.'))return;
     }
-    const countInUse = chosen.filter(e => assignments.some(a => a.examId === e.id)).length;
-    const message = action === 'delete'
-      ? `Xóa vĩnh viễn ${chosen.length} đề gốc đã chọn ở tất cả đơn vị?${countInUse ? `\nCó ${countInUse} đề đã được giao. Việc xóa có thể ảnh hưởng phần xem lại bài làm. Nên xuất hoặc lưu kết quả trước.` : ''}\nKhông thể hoàn tác.`
-      : `Chuyển ${chosen.length} đề sang thư mục được chọn?`;
-    if (!window.confirm(message)) return;
     setBulkExamBusy(true);
-    try {
-      for (const e of chosen) {
-        const ref = doc(db, 'artifacts', appId, 'public', 'data', 'exams', e.id);
-        if (action === 'delete') await deleteDoc(ref);
-        else await updateDoc(ref, { folderId: bulkExamFolderId });
+    let completed=0;
+    try{
+      if(action==='copy'){
+        // Write large exams individually to keep requests below the Firestore batch size limit.
+        for(const exam of chosen){
+          await addDoc(EXAMS_COL(),draftCopy(exam,currentUser,selectedWorkspaceId,selectedFolderId));
+          completed++;
+        }
+      }else{
+        for(let i=0;i<chosen.length;i+=400){
+          const group=chosen.slice(i,i+400);
+          const batch=writeBatch(db);
+          for(const exam of group){
+            if(action==='delete')batch.delete(examRef(exam.id));
+            else batch.update(examRef(exam.id),{folderId:target});
+          }
+          await batch.commit();
+          completed+=group.length;
+        }
       }
-      setSelectedExamIds([]);
-      setExamSelectMode(false);
-      alert(action === 'delete' ? `Đã xóa ${chosen.length} đề.` : `Đã chuyển ${chosen.length} đề.`);
-    } catch (err) {
-      alert('Thao tác chưa hoàn tất. Hãy tải lại danh sách và kiểm tra: ' + err.message);
-    } finally { setBulkExamBusy(false); }
+      setSelectedExamIds([]);setExamSelectMode(false);setShowMove(false);setExamSearchQuery('');
+      if(action==='move')setSelectedFolderId(target);
+      setBulkNotice((action==='copy'?'Đã nhân bản ':action==='move'?'Đã chuyển ':'Đã xóa ')+completed+' đề.');
+    }catch(err){
+      const done=new Set(chosen.slice(0,completed).map(e=>e.id));
+      setSelectedExamIds(ids=>ids.filter(id=>!done.has(id)));
+      alert('Đã xử lý '+completed+'/'+chosen.length+' đề. '+err.message);
+    }finally{setBulkExamBusy(false)}
   };
 
   const handleBulkDeleteReports = async () => {
@@ -5666,14 +5675,10 @@ export default function App() {
   const wsClasses = useMemo(() => classes.filter(c => c.workspaceId === selectedWorkspaceId), [classes, selectedWorkspaceId]);
   const wsStudents = useMemo(() => students.filter(s => s.workspaceId === selectedWorkspaceId), [students, selectedWorkspaceId]);
 
-  // Phân quyền Kho đề riêng từng giáo viên (Admin xem được tất cả, Giáo viên chỉ xem đề & thư mục của mình)
-  const myFolders = useMemo(() => {
-    return folders.filter(f => {
-      if (f.workspaceId !== selectedWorkspaceId) return false;
-      if (!currentUser || currentUser.role === 'admin') return true;
-      return !f.ownerId || f.ownerId === currentUser.id;
-    });
-  }, [folders, selectedWorkspaceId, currentUser]);
+  const myFolders=useMemo(()=>folders.filter(f=>visibleFolder(f,currentUser,selectedWorkspaceId)),
+    [folders,currentUser,selectedWorkspaceId]);
+  const folderIds=useMemo(()=>new Set(myFolders.map(f=>f.id)),[myFolders]);
+  const privateFolder=selectedFolderId===DEFAULT_FOLDER_ID||folderIds.has(selectedFolderId);
 
   const myPrivateExams = useMemo(() => {
     return exams.filter(e => {
@@ -5795,13 +5800,11 @@ export default function App() {
     if (selectedFolderId === DRAFTS_FOLDER_ID) return [];
     const sourceList = selectedFolderId === SHARED_BANK_FOLDER_ID ? sharedBankExams : myPrivateExams;
     return sourceList.filter(ex => {
-      const matchFolder = selectedFolderId === SHARED_BANK_FOLDER_ID || (selectedFolderId===DEFAULT_FOLDER_ID&&ex.ownerId===currentUser?.id)
-        ? true
-        : (ex.folderId || DEFAULT_FOLDER_ID) === selectedFolderId;
+      const matchFolder = selectedFolderId===SHARED_BANK_FOLDER_ID || folderOf(ex,folderIds)===selectedFolderId;
       const matchQuery = !examSearchQuery.trim() || ex.title.toLowerCase().includes(examSearchQuery.trim().toLowerCase());
       return matchFolder && matchQuery;
     });
-  }, [myPrivateExams, sharedBankExams, selectedFolderId, examSearchQuery,currentUser]);
+  }, [myPrivateExams, sharedBankExams, selectedFolderId, examSearchQuery,folderIds]);
 useEffect(() => {
   if (!currentUser || currentUser.role === 'student') return;
   if (visibleWorkspaces.length === 0) {
@@ -7152,6 +7155,8 @@ useEffect(() => {
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
   const canManageInspectedExam = canUseOriginal(inspectedExam,currentUser,selectedWorkspaceId) && selectedFolderId !== SHARED_BANK_FOLDER_ID;
+  const selectableExams=examSelectMode&&privateFolder?folderExams.filter(e=>!e.ownerId||e.ownerId===currentUser.id):[];
+  const selectedCount=selectableExams.filter(e=>selectedExamIds.includes(e.id)).length;
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
   const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
   const gradingQs = gradingExam?.questions || [];
@@ -8229,9 +8234,9 @@ useEffect(() => {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <TeacherHeading subtitle={`Kho của tôi · ${myPrivateExams.length} đề riêng`}>Kho đề</TeacherHeading>
                 {!['received','sent',MATERIALS_FOLDER_ID].includes(selectedFolderId) && <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
-                    <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn nhiều đề'}
-                  </button>
+                  {privateFolder&&<button type="button" disabled={bulkExamBusy} aria-pressed={examSelectMode} onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); setShowMove(false);setBulkNotice(''); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
+                    <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn'}
+                  </button>}
                   <button
                     type="button"
                     onClick={() => setCreatingFolder(true)}
@@ -8322,7 +8327,7 @@ useEffect(() => {
                       <span className="truncate">Đề cá nhân (Mặc định)</span>
                     </span>
                     <span className={`text-xs px-2 py-0.5 rounded-full ${selectedFolderId === DEFAULT_FOLDER_ID ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                      {myPrivateExams.filter(e => e.ownerId===currentUser.id||(e.folderId || DEFAULT_FOLDER_ID) === DEFAULT_FOLDER_ID).length}
+                      {myPrivateExams.filter(e=>folderOf(e,folderIds)===DEFAULT_FOLDER_ID).length}
                     </span>
                   </button>
 
@@ -8429,28 +8434,44 @@ useEffect(() => {
                           <input
                             type="text"
                             value={examSearchQuery}
-                            onChange={e => setExamSearchQuery(e.target.value)}
+                            disabled={bulkExamBusy} onChange={e => {setExamSearchQuery(e.target.value);setSelectedExamIds([]);setShowMove(false)}}
                             placeholder="Tìm tên đề trong thư mục..."
                             className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
                           />
                         </div>
                       </div>
 
-                      {examSelectMode && selectedFolderId !== SHARED_BANK_FOLDER_ID && (
-                        <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-wrap gap-2 items-center">
-                          <label className="flex items-center gap-2 text-sm font-semibold text-indigo-900">
-                            <input type="checkbox" checked={folderExams.length > 0 && folderExams.every(e => selectedExamIds.includes(e.id))}
-                              onChange={e => setSelectedExamIds(e.target.checked ? [...new Set([...selectedExamIds, ...folderExams.map(x => x.id)])] : selectedExamIds.filter(id => !folderExams.some(x => x.id === id)))} />
-                            Chọn tất cả trang này ({selectedExamIds.length} đã chọn)
+                      {bulkNotice&&<p role="status" className="text-sm font-semibold text-emerald-700">{bulkNotice}</p>}
+                      {examSelectMode&&privateFolder&&<fieldset disabled={bulkExamBusy} className="p-3 bg-blue-50 border border-blue-200 rounded-xl space-y-3">
+                        <div className="flex flex-wrap gap-3 items-center text-sm font-bold">
+                          <label className="flex items-center gap-2 mr-auto cursor-pointer">
+                            <input type="checkbox" className="w-5 h-5 accent-blue-600" checked={selectedCount>0&&selectedCount===selectableExams.length}
+                              onChange={e=>setSelectedExamIds(e.target.checked?selectableExams.map(x=>x.id):[])}/>
+                            Chọn tất cả ({selectedCount} đã chọn)
                           </label>
-                          <select value={bulkExamFolderId} onChange={e => setBulkExamFolderId(e.target.value)} className="px-3 py-2 border rounded-lg text-sm">
-                            <option value={DEFAULT_FOLDER_ID}>Đề cá nhân (Mặc định)</option>
-                            {myFolders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-                          </select>
-                          <button type="button" disabled={!selectedExamIds.length || bulkExamBusy} onClick={() => handleBulkExamAction('move')} className="px-3 py-2 bg-blue-600 text-white rounded-lg disabled:opacity-50 text-xs font-bold">Chuyển vào thư mục</button>
-                          <button type="button" disabled={!selectedExamIds.length || bulkExamBusy} onClick={() => handleBulkExamAction('delete')} className="px-3 py-2 bg-red-600 text-white rounded-lg disabled:opacity-50 text-xs font-bold">Xóa đề đã chọn</button>
+                          <button type="button" disabled={!selectedCount} onClick={()=>handleBulkExamAction('copy')}
+                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-blue-200 text-blue-700 disabled:opacity-50">
+                            <Copy size={17}/>Nhân bản đề
+                          </button>
+                          <button type="button" aria-expanded={showMove} disabled={!selectedCount} onClick={()=>setShowMove(v=>!v)}
+                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50">
+                            <Folder size={17}/>Di chuyển <ChevronDown size={16}/>
+                          </button>
+                          <button type="button" disabled={!selectedCount} onClick={()=>handleBulkExamAction('delete')}
+                            className="inline-flex items-center gap-1 text-red-700 px-2 py-2 disabled:opacity-50"><Trash2 size={16}/>Xóa đề đã chọn</button>
                         </div>
-                      )}
+                        {showMove&&selectedCount>0&&<div className="bg-white p-3 rounded-xl border border-blue-100">
+                          <p className="font-bold text-sm mb-2">Chọn thư mục để chuyển {selectedCount} đề vào</p>
+                          <div className="grid gap-2 sm:grid-cols-2 max-h-60 overflow-y-auto">
+                            {[{id:DEFAULT_FOLDER_ID,name:'Đề cá nhân (Mặc định)'},...myFolders].filter(f=>f.id!==selectedFolderId).map(f=>
+                              <button key={f.id} type="button" className="flex items-center gap-2 p-3 text-left rounded-lg border hover:bg-blue-50 font-semibold"
+                                onClick={()=>handleBulkExamAction('move',f.id)}>
+                                <Folder size={20} className="text-amber-500 shrink-0"/><span className="break-words min-w-0">{f.name}</span>
+                              </button>)}
+                          </div>
+                          {!myFolders.length&&<p className="text-sm text-slate-600">Bấm “Tạo thư mục mới” để thêm nơi lưu đề.</p>}
+                        </div>}
+                      </fieldset>}
                       {folderExams.length === 0 ? (
                         <div className="text-center py-16 text-slate-400 space-y-2">
                           <Folder className="w-12 h-12 mx-auto opacity-40" />
@@ -8461,11 +8482,11 @@ useEffect(() => {
                           {folderExams.map(ex => (
                             <div
                               key={ex.id}
-                              onClick={() => { if (examSelectMode) { if (selectedFolderId !== SHARED_BANK_FOLDER_ID) setSelectedExamIds(prev => prev.includes(ex.id) ? prev.filter(id => id !== ex.id) : [...prev, ex.id]); } else setInspectingExamId(ex.id); }}
-                              className="p-4 bg-white hover:bg-blue-50/60 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition"
+                              onClick={() => { if (examSelectMode&&privateFolder) { if (!bulkExamBusy&&(!ex.ownerId||ex.ownerId===currentUser.id)) setSelectedExamIds(prev => prev.includes(ex.id) ? prev.filter(id => id !== ex.id) : [...prev, ex.id]); } else setInspectingExamId(ex.id); }}
+                              className={'p-4 hover:bg-blue-50/60 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition '+(selectedExamIds.includes(ex.id)?'bg-blue-50':'bg-white')}
                             >
                               <div className="flex items-start gap-3">
-                                {examSelectMode && selectedFolderId !== SHARED_BANK_FOLDER_ID && <input type="checkbox" aria-label={`Chọn đề ${ex.title}`} className="mt-3 w-5 h-5" checked={selectedExamIds.includes(ex.id)} onClick={e => e.stopPropagation()} onChange={e => setSelectedExamIds(prev => e.target.checked ? [...prev, ex.id] : prev.filter(id => id !== ex.id))} />}
+                                {examSelectMode && privateFolder && <input type="checkbox" disabled={bulkExamBusy||!!ex.ownerId&&ex.ownerId!==currentUser.id} aria-label={`Chọn đề ${ex.title}`} className="mt-3 w-5 h-5" checked={selectedExamIds.includes(ex.id)} onClick={e => e.stopPropagation()} onChange={e => setSelectedExamIds(prev => e.target.checked ? [...prev, ex.id] : prev.filter(id => id !== ex.id))} />}
                                 <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
                                   <FileText className="w-5 h-5" />
                                 </div>
@@ -8477,7 +8498,7 @@ useEffect(() => {
                                   </div>
                                 </div>
                               </div>
-                              {!examSelectMode && <div className="flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
+                              {(!examSelectMode||!privateFolder) && <div className="flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
                                 {ex.ownerId===currentUser.id&&selectedFolderId!==SHARED_BANK_FOLDER_ID&&(!ex.status||ex.status==='published')&&
                                   <div><SendExam exam={ex} account={currentUser} teachers={teachers}/></div>}
                                 <button

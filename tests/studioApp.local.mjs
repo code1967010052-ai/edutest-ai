@@ -20,6 +20,7 @@ globalThis.cancelAnimationFrame=()=>{};
 window.speechSynthesis={getVoices:()=>[{name:'Nam Minh',lang:'vi-VN'},{name:'Hoài My',lang:'vi-VN'}],speak:u=>spoken.push(u),cancel:()=>cancellations++};
 globalThis.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
 let saved,notify,assignment;
+const copies=[];
 const submitted=[];
 const storage=new Map();
 const ref=(...a)=>a.at(-1);
@@ -35,11 +36,12 @@ const firestore={
       update:(key,patch)=>{if(key==='result-0')return Object.assign(submitted[0],patch);assert.equal(key,'exam');Object.assign(patch.questions?saved:assignment,patch)},set:(key,data)=>{if(key!=='lastSubmission'&&!data.changedAt)submitted.push(data)}});
   },
   setDoc:async(id,data)=>{assert.equal(id,'exam');saved=structuredClone(data);notify({docs:[{id,data:()=>saved}]})},
-  writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
+  writeBatch:()=>({update:(id,patch)=>{assert.equal(id,'exam');Object.assign(saved,patch)},set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
   collection:ref,doc:(...args)=>args.length===1&&args[0]==='assignments'?{id:'second-link'}:ref(...args),getDoc:async()=>({exists:()=>true,data:()=>({})}),
   onSnapshot:(name,cb)=>{
     if(center&&name==='teachers')cb({docs:[{id:'test',data:()=>({staffRole:'admin',managedCenters:['ws']})}]});
     if(center&&name==='classes')cb({docs:['test','other'].map(id=>({id,data:()=>({createdBy:id,name:'Class-'+id,workspaceId:'ws'})}))});
+    if(name==='folders')cb({docs:[{id:'archive',data:()=>({name:'Review folder',ownerId:'test',workspaceId:'origin'})}]});
     if(name==='workspaces')cb({docs:[{id:'ws',data:()=>({name:'Test'})}]});
     if(name==='exams'){
       notify=cb;
@@ -53,6 +55,7 @@ const firestore={
   addDoc:async(name,data)=>{
     if(name==='classes')createdClass=data;
     if(name==='submissions')submitted.push(JSON.parse(JSON.stringify(data)));
+    if(name==='exams'&&data.title.endsWith('(Bản sao)')){copies.push(data);return {id:'copy'}}
     if(name==='exams'){saved=JSON.parse(JSON.stringify(data));notify({docs:[{id:'exam',data:()=>saved}]});}
     return {id:'exam'};
   },
@@ -286,6 +289,26 @@ try{
   await act(async()=>notify({docs:[{id:'exam',data:()=>saved}]}));
   assert(!text(tree.root).includes('Tạo bản sao tại đơn vị này'));
   assert(text(tree.root).includes('Sửa đề'));
+  const chooseExam=async()=>{
+    const button=tree.root.findAllByType('button').find(b=>text(b).trim()==='Chọn');
+    await act(async()=>button.props.onClick());
+    act(()=>tree.root.findByProps({'aria-label':'Chọn đề '+saved.title}).props.onChange({target:{checked:true}}));
+  };
+  await chooseExam();
+  await click('Di chuyển');
+  const dest=tree.root.findAllByType('button').filter(b=>text(b).includes('Review folder'));
+  assert.equal(dest.length,2);
+  await act(async()=>dest.at(-1).props.onClick());
+  assert.equal(saved.folderId,'archive');
+  assert.equal(saved.workspaceId,'origin');
+  await chooseExam();
+  await click('Nhân bản đề');
+  assert.equal(copies.length,1);
+  assert.equal(copies[0].folderId,'archive');
+  assert.equal(copies[0].status,'draft');
+  await click('Đề cá nhân (Mặc định)');
+  assert(!text(tree.root).includes('Sửa đề'));
+  await click('Review folder');
   await click('Thiết lập');
   await click('Tổ chức kiểm tra');
   act(()=>duration().props.onChange({target:{value:'29'}}));
