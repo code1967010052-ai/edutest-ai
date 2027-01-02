@@ -6,7 +6,7 @@ export default function StaffCreateForm({account,payload,teachers,notify,onCreat
   const [verify,setVerify]=useState(false);
   const [error,setError]=useState('');
   const locked=useRef(false);
-  const role=payload.staffRole==='admin'?'quản trị viên':'giáo viên';
+  const role=payload.staffRole==='admin'?'quản lý':'giáo viên';
   async function submit(event,renew=false){
     event.preventDefault();
     if(locked.current)return;

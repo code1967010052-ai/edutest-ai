@@ -294,6 +294,15 @@ try{
     await act(async()=>button.props.onClick());
     act(()=>tree.root.findByProps({'aria-label':'Chọn đề '+saved.title}).props.onChange({target:{checked:true}}));
   };
+  const folderButton=tree.root.findAllByType('button').find(b=>text(b)==='Review folder'&&b.props.onContextMenu);
+  const folderEvent={currentTarget:{getBoundingClientRect:()=>({left:0,bottom:0})},preventDefault(){},stopPropagation(){}};
+  act(()=>folderButton.props.onContextMenu(folderEvent));
+  assert(text(tree.root).includes('Tạo thư mục con'));
+  await click('Đổi tên');
+  const inline=tree.root.findByProps({'aria-label':'Tên mới'});
+  assert.equal(inline.props.defaultValue,'Review folder');
+  act(()=>inline.props.onKeyDown({...folderEvent,key:'Escape'}));
+  assert.equal(tree.root.findAllByProps({'aria-label':'Tên mới'}).length,0);
   await chooseExam();
   await click('Di chuyển');
   const dest=tree.root.findAllByType('button').filter(b=>text(b).includes('Review folder'));

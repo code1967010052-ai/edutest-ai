@@ -1,0 +1,4 @@
+.exam-menu>button,.exam-menu details button{display:flex;justify-content:space-between;width:100%;text-align:left;padding:9px;border-radius:8px;overflow-wrap:anywhere}
+.exam-menu button:hover,.exam-menu summary:hover{background:#edf4ff}
+.exam-menu kbd{color:#64748b;font-size:12px}
+.exam-menu button:disabled{opacity:.45}

@@ -1,3 +1,4 @@
+import {useExamExplorer} from './components/ExamExplorer';
 import {defaultFolder as DEFAULT_FOLDER_ID,visibleFolder,folderOf,draftCopy} from './modules/exam-studio/examFolders.js';
 import {CenterAccounts} from './components/StaffRoles.jsx';
 import StaffDirectory from './components/StaffDirectory.jsx';
@@ -2147,6 +2148,7 @@ export default function App() {
   // State Kho đề & Cây thư mục
   const [selectedFolderId, setSelectedFolderId] = useState(DEFAULT_FOLDER_ID);
   const [newFolderName, setNewFolderName] = useState('');
+  const [folderParent,setFolderParent]=useState(DEFAULT_FOLDER_ID);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [examSearchQuery, setExamSearchQuery] = useState('');
   const [inspectingExamId, setInspectingExamId] = useState('');
@@ -3327,6 +3329,7 @@ export default function App() {
     e.preventDefault();
     if (!newFolderName.trim() || !selectedWorkspaceId) return;
     const ref = await addDoc(FOLDERS_COL(), {
+      parentId:folderIds.has(folderParent)?folderParent:DEFAULT_FOLDER_ID,
       workspaceId: selectedWorkspaceId,
       ownerId: currentUser?.id || 'admin-root',
       name: newFolderName.trim(),
@@ -3356,19 +3359,6 @@ export default function App() {
     } catch (error) {
       alert('Không lưu được bản sao. ' + error.message);
     }
-  };
-
-  const handleDeleteFolder = async (folderId) => {
-    if(!folderIds.has(folderId)||bulkExamBusy)return;
-    const affectedExams = myPrivateExams.filter(ex => ex.folderId === folderId&&(!ex.ownerId||ex.ownerId===currentUser.id));
-    if(!window.confirm('Xóa thư mục này? Các đề bên trong sẽ trở về Đề cá nhân (Mặc định).'))return;
-    for (const ex of affectedExams) {
-      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exams', ex.id), {
-        folderId: DEFAULT_FOLDER_ID
-      });
-    }
-    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'folders', folderId));
-    if (selectedFolderId === folderId) setSelectedFolderId(DEFAULT_FOLDER_ID);
   };
 
   const recalcScores = (qList, total) => {
@@ -5690,6 +5680,10 @@ export default function App() {
     });
   }, [exams, selectedWorkspaceId, currentUser]);
 
+  const explorer=useExamExplorer({folders:myFolders,exams:myPrivateExams,user:currentUser,workspace:selectedWorkspaceId,
+    current:selectedFolderId,go:setSelectedFolderId,inspect:setInspectingExamId,db,F:FOLDERS_COL,E:EXAMS_COL,
+    enabled:activeTab==='exams'&&!inspectingExamId&&!examSelectMode&&!bulkExamBusy,
+    create:id=>{setSelectedFolderId(id);setFolderParent(id);setCreatingFolder(true)}});
   const sharedBankExams = useMemo(() => {
     return exams.filter(e => e.isShared === true && (!e.status || e.status === 'published'));
   }, [exams]);
@@ -8239,7 +8233,7 @@ useEffect(() => {
                   </button>}
                   <button
                     type="button"
-                    onClick={() => setCreatingFolder(true)}
+                    onClick={() => {setFolderParent(privateFolder?selectedFolderId:DEFAULT_FOLDER_ID);setCreatingFolder(true)}}
                     className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5"
                   >
                     <FolderPlus className="w-4 h-4 text-amber-600" /> Tạo thư mục mới
@@ -8318,7 +8312,7 @@ useEffect(() => {
 
                   <button
                     type="button"
-                    aria-current={selectedFolderId === DEFAULT_FOLDER_ID ? 'page' : undefined}
+                    {...explorer.drop(DEFAULT_FOLDER_ID)} aria-current={selectedFolderId === DEFAULT_FOLDER_ID ? 'page' : undefined}
                     onClick={() => setSelectedFolderId(DEFAULT_FOLDER_ID)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition ${selectedFolderId === DEFAULT_FOLDER_ID ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 hover:bg-slate-200/70'}`}
                   >
@@ -8331,38 +8325,8 @@ useEffect(() => {
                     </span>
                   </button>
 
-                  {myFolders.map(folder => {
-                    const active = selectedFolderId === folder.id;
-                    const count = myPrivateExams.filter(e => e.folderId === folder.id).length;
-                    return (
-                      <div
-                        key={folder.id}
-                        className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition ${active ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 hover:bg-slate-200/70'}`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedFolderId(folder.id)}
-                          className="flex-1 flex items-center gap-2 text-left truncate"
-                        >
-                          <Folder className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-amber-500'}`} />
-                          <span className="truncate">{folder.name}</span>
-                        </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className={`text-xs px-2 py-0.5 rounded-full ${active ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                            {count}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteFolder(folder.id)}
-                            title="Xóa thư mục"
-                            className={`p-1 rounded hover:bg-red-500 hover:text-white ${active ? 'text-blue-200' : 'text-slate-400'}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {explorer.tree()}
+                  {explorer.context()}
                 </div>
 
                 <div className="md:col-span-8 lg:col-span-9 p-4 space-y-4">
@@ -8421,13 +8385,7 @@ useEffect(() => {
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="text-sm font-bold text-slate-700">
-                          Thư mục: <span className="text-blue-600">
-                            {selectedFolderId === SHARED_BANK_FOLDER_ID
-                              ? 'Kho đề chung (Chia sẻ cộng đồng)'
-                              : selectedFolderId === DEFAULT_FOLDER_ID
-                              ? 'Kho đề riêng (Mặc định)'
-                              : (myFolders.find(f => f.id === selectedFolderId)?.name || 'Kho đề riêng')}
-                          </span>
+                          {privateFolder?explorer.bar:'Kho đề chung (Chia sẻ cộng đồng)'}
                         </div>
                         <div className="relative w-full sm:w-64">
                           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -8466,13 +8424,14 @@ useEffect(() => {
                             {[{id:DEFAULT_FOLDER_ID,name:'Đề cá nhân (Mặc định)'},...myFolders].filter(f=>f.id!==selectedFolderId).map(f=>
                               <button key={f.id} type="button" className="flex items-center gap-2 p-3 text-left rounded-lg border hover:bg-blue-50 font-semibold"
                                 onClick={()=>handleBulkExamAction('move',f.id)}>
-                                <Folder size={20} className="text-amber-500 shrink-0"/><span className="break-words min-w-0">{f.name}</span>
+                                <Folder size={20} className="text-amber-500 shrink-0"/><span className="break-words min-w-0">{f.id===DEFAULT_FOLDER_ID?f.name:explorer.label(f.id)}</span>
                               </button>)}
                           </div>
                           {!myFolders.length&&<p className="text-sm text-slate-600">Bấm “Tạo thư mục mới” để thêm nơi lưu đề.</p>}
                         </div>}
                       </fieldset>}
-                      {folderExams.length === 0 ? (
+                      {privateFolder&&explorer.tiles}
+                      {folderExams.length === 0 ? privateFolder&&explorer.tiles?null:(
                         <div className="text-center py-16 text-slate-400 space-y-2">
                           <Folder className="w-12 h-12 mx-auto opacity-40" />
                           <p className="text-sm">Chưa có đề kiểm tra nào trong thư mục này.</p>
@@ -8481,7 +8440,7 @@ useEffect(() => {
                         <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
                           {folderExams.map(ex => (
                             <div
-                              key={ex.id}
+                              key={ex.id} {...(privateFolder?explorer.events(explorer.exam(ex)): {})}
                               onClick={() => { if (examSelectMode&&privateFolder) { if (!bulkExamBusy&&(!ex.ownerId||ex.ownerId===currentUser.id)) setSelectedExamIds(prev => prev.includes(ex.id) ? prev.filter(id => id !== ex.id) : [...prev, ex.id]); } else setInspectingExamId(ex.id); }}
                               className={'p-4 hover:bg-blue-50/60 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition '+(selectedExamIds.includes(ex.id)?'bg-blue-50':'bg-white')}
                             >
@@ -8491,7 +8450,7 @@ useEffect(() => {
                                   <FileText className="w-5 h-5" />
                                 </div>
                                 <div>
-                                  <div className="font-bold text-slate-900 text-base hover:text-blue-600">{ex.title}</div>
+                                  <div className="font-bold text-slate-900 text-base hover:text-blue-600">{privateFolder?explorer.title(explorer.exam(ex)):ex.title}</div>
                                   {ex.status&&<span className="text-xs font-bold text-indigo-700">{ex.status==='published'?'Đã xuất bản':'Bản nháp'}</span>}
                                   <div className="text-xs text-slate-500 mt-1">
                                     Môn: {ex.subject} • {ex.questions?.length || 0} câu • {ex.duration} phút • Thang {ex.totalScore} điểm
@@ -8499,6 +8458,7 @@ useEffect(() => {
                                 </div>
                               </div>
                               {(!examSelectMode||!privateFolder) && <div className="flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
+                                {privateFolder&&explorer.more(explorer.exam(ex))}
                                 {ex.ownerId===currentUser.id&&selectedFolderId!==SHARED_BANK_FOLDER_ID&&(!ex.status||ex.status==='published')&&
                                   <div><SendExam exam={ex} account={currentUser} teachers={teachers}/></div>}
                                 <button
@@ -9508,7 +9468,7 @@ useEffect(() => {
                       </button>
                       <select aria-label="Thư mục lưu đề" className="max-w-full border rounded p-2" value={examFolderId} onChange={e=>setExamFolderId(e.target.value)}>
                         <option value={DEFAULT_FOLDER_ID}>Đề cá nhân</option>
-                        {myFolders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
+                        {myFolders.map(f=><option key={f.id} value={f.id}>{explorer.label(f.id)}</option>)}
                       </select>
                       <input aria-label="Tên đề" className="min-w-0 flex-1 font-bold" placeholder="Tên đề" value={examTitle} onChange={e => setExamTitle(e.target.value)} />
                     </div>
@@ -12044,7 +12004,7 @@ useEffect(() => {
                         setNewStaffDob('');
                         setNewStaffUsername('');
                         setNewStaffPassword('');reveal(false);
-                        setStaffMgmtMsg(`Đã tạo tài khoản ${newStaffRole === 'admin' ? 'Quản trị viên' : 'Giáo viên'} thành công!`);
+                        setStaffMgmtMsg(`Đã tạo tài khoản ${newStaffRole === 'admin' ? 'Quản lý' : 'Giáo viên'} thành công!`);
                       }}
 
                     >
@@ -12054,7 +12014,7 @@ useEffect(() => {
                           {['teacher','admin'].map(role=><button key={role} type="button" aria-pressed={newStaffRole===role}
                             onClick={()=>{setNewStaffRole(role);setStaffMgmtMsg('')}}>
                             {role==='teacher'?<GraduationCap/>:<UserCog/>}
-                            {role==='teacher'?'Giáo viên giảng dạy':'Quản trị viên trung tâm'}
+                            {role==='teacher'?'Giáo viên giảng dạy':'Quản lý'}
                             {newStaffRole===role&&<CheckCircle2 className="ml-auto"/>}
                           </button>)}
                         </div>

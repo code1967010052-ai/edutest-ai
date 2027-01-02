@@ -36,7 +36,7 @@ export function RoleDialog({teacher,account,workspaces,close,notify,onSaved}){
         throw new Error('Máy chủ chưa xác nhận đúng quyền. Hãy tải lại trang và kiểm tra.');
       onSaved(teacher,{staffRole:saved.staffRole,managedCenters:saved.managedCenters,authRevision:saved.authRevision});
       const names=units.filter(w=>saved.managedCenters.includes(w.id)).map(w=>w.name);
-      notify('Đã lưu quyền cho @'+teacher.username+' · '+(role==='admin'?'Quản trị '+names.length+' đơn vị ('+names.join(', ')+')':'Giáo viên')+'. Tài khoản cần đăng nhập lại.');
+      notify('Đã lưu quyền cho @'+teacher.username+' · '+(role==='admin'?'Quản lý '+names.length+' đơn vị ('+names.join(', ')+')':'Giáo viên')+'. Tài khoản cần đăng nhập lại.');
       close();
     }catch(e){warn(e.message)}finally{lock(false)}
   }
@@ -50,13 +50,13 @@ export function RoleDialog({teacher,account,workspaces,close,notify,onSaved}){
       <div className="role-person"><span className="staff-avatar">{initials}</span><div><strong>{teacher.fullName}</strong><p>@{teacher.username}</p></div></div>
       <label className="block font-bold">Vai trò phân quyền
       <select className="w-full font-medium" aria-label="Vai trò" value={role} onChange={e=>choose(e.target.value)}>
-        <option value="teacher">Giáo viên</option><option value="admin">Quản trị viên trung tâm</option>
+        <option value="teacher">Giáo viên</option><option value="admin">Quản lý</option>
       </select></label>
       {role==='admin'?<>
         <p className="role-info"><Info/>Giữ các chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao. Không được sửa lớp, đề hoặc kết quả của giáo viên khác.</p>
         <Units expanded units={units} ids={ids} set={set}/>
         {!ids.length&&<p>Chọn ít nhất một trung tâm để lưu.</p>}
-      </>:<p className="role-info"><Info/>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản trị trung tâm sẽ bị gỡ.</p>}
+      </>:<p className="role-info"><Info/>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản lý trung tâm sẽ bị gỡ.</p>}
       </div><p role="alert" className="text-red-700">{error}</p>
       <div className="role-actions"><button type="button" onClick={close}>Hủy</button>
         <button type="button" className="bg-blue-600 rounded-xl text-white p-3 disabled:opacity-50" disabled={role==='admin'&&!ids.length} onClick={save}>Lưu phân quyền</button>
@@ -109,7 +109,7 @@ export function CenterAccounts({account}){
   }
   const rows=list.teachers.filter(t=>(t.fullName+' '+t.username).toLowerCase().includes(search.trim().toLowerCase()));
   return <div className="space-y-5">
-    <p className="font-bold">{account.name} · Quản trị viên trung tâm</p>
+    <p className="font-bold">{account.name} · Quản lý</p>
     {msg&&<p role="status" className="rounded-xl bg-white border p-3">{msg}</p>}
     <div className="staff-grid">
       <section className="staff-box"><h2>Giáo viên ({rows.length})</h2>

@@ -55,7 +55,7 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,onSa
         <input type="search" aria-label="Tìm tên hoặc tài khoản" placeholder="Tìm tên hoặc tài khoản" value={query} onChange={e=>{search(e.target.value);go(0)}}/>
       </label>
       <select aria-label="Lọc vai trò" value={role} onChange={e=>{filter(e.target.value);go(0)}}>
-        <option value="">Tất cả vai trò</option><option value="teacher">Giáo viên</option><option value="admin">Quản trị viên</option>
+        <option value="">Tất cả vai trò</option><option value="teacher">Giáo viên</option><option value="admin">Quản lý</option>
       </select>
     </div>
     {warning&&<p role="status" className="my-3 text-sm">{warning}</p>}
@@ -68,7 +68,7 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,onSa
         <div className="staff-who">
           <span className="staff-avatar">{initials}</span>
           <div className="break-words min-w-0"><strong>{name}</strong><p className="text-slate-600">Tài khoản: {t.username}</p></div>
-          <span className={admin?'bg-purple-100 text-purple-800':'bg-green-100 text-green-800'}>{root?'Quản trị gốc':admin?'Quản trị trung tâm':'Giáo viên'}</span>
+          <span className={admin?'bg-purple-100 text-purple-800':'bg-green-100 text-green-800'}>{root?'Quản trị gốc':admin?'Quản lý':'Giáo viên'}</span>
           {root&&<span className="ml-auto bg-slate-200 text-slate-700 flex items-center gap-2" title="Tài khoản gốc được bảo vệ"><Lock size={16}/>Đã khóa</span>}
         </div>
         {!root&&<div className="staff-tools">
