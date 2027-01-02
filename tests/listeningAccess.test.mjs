@@ -54,8 +54,7 @@ test('server grants, account binding, expiry, disable, password change and logou
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const {req,account}=await enter('t1','teacher','b');
   assert.equal(account.unlimited,false);
-  await assert.rejects(verifiedTeacher(req),{status:403});
-  const user=await verifiedTeacher(req,true);
+  const user=await verifiedTeacher(req);
   assert.equal(user.center,true);
   assert.equal(user.manager,false);
   await assert.rejects(setGrant(user,'t1',true),{status:403});
@@ -70,10 +69,10 @@ test('server grants, account binding, expiry, disable, password change and logou
   await setGrant(admin,'t1',true);
   await assert.rejects(staffAudioLimits(user,['t1']),{status:403});
   assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,true);
-  assert.equal((await verifiedTeacher(req,true)).unlimited,true);
+  assert.equal((await verifiedTeacher(req)).unlimited,true);
   await setGrant(admin,'t1',false);
   assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,false);
-  assert.equal((await verifiedTeacher(req,true)).unlimited,false);
+  assert.equal((await verifiedTeacher(req)).unlimited,false);
   for(const change of [{'x-edutest-account':'s1'},{authorization:'Bearer '+'s'.repeat(120)},{cookie:req.headers.cookie+'tampered'}]){
     await assert.rejects(verifiedTeacher({headers:{...req.headers,...change}}),{status:401});
   }
@@ -120,7 +119,7 @@ test('center managers can manage only teachers entirely within assigned active c
   const manager={id:'t1',action:'staff-role',role:'admin',ids:['one']};
   await manageStaff(root,manager);
   const {req}=await enter('t1','teacher','m');
-  const user=await verifiedTeacher(req,true);
+  const user=await verifiedTeacher(req);
   const create={staffRole:'teacher',username:'sample',fullName:'Sample',password:pass,workspaceIds:['one']};
   await assert.rejects(createStaff(user,{...create,staffRole:'admin'}),{status:403});
   await assert.rejects(createStaff(user,{...create,workspaceIds:['other']}),{status:403});
@@ -153,6 +152,6 @@ test('center managers can manage only teachers entirely within assigned active c
   await manageStaff(user,{action:'staff-delete',id});
   assert.ok(!records.has(key)&&!records.has(backup)&&records.has(outside));
   await manageStaff(root,{...manager,role:'teacher'});
-  await assert.rejects(verifiedTeacher(req,true),{status:401});
+  await assert.rejects(verifiedTeacher(req),{status:401});
   await assert.rejects(manageStaff(user,{action:'staff-directory'}),{status:403});
 });

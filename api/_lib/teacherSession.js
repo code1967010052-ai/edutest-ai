@@ -98,7 +98,7 @@ export async function logout(req,res) {
   await db.doc('edutest_listening_sessions/' + browser).delete();
 }
 
-export async function verifiedTeacher(req,allowCenter=false) {
+export async function verifiedTeacher(req) {
   const value = String(req.headers.cookie || '').split(/;\s*/).find(item => item.startsWith(cookie + '='));
   if (!value) throw denied();
   let session;
@@ -110,7 +110,6 @@ export async function verifiedTeacher(req,allowCenter=false) {
   const [profile, current] = await Promise.all([account(db,id), db.doc('edutest_listening_sessions/' + browser).get()]);
   if (profile.version !== version || current.data()?.sid !== sid) throw denied();
   const center=!profile.admin&&profile.data.staffRole==='admin';
-  if(center&&!allowCenter)throw problem(403,'Tài khoản chỉ quản lý nhân sự trung tâm.');
   return {db,uid:id,sid,...await permissions(db,id,profile),center,revision:profile.data.authRevision,manager:profile.admin};
 }
 

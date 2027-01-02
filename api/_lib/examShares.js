@@ -1,3 +1,4 @@
+import {teachesAt} from './staffRoles.js';
 import {problem,seal,unseal} from './drive.js';
 const root='artifacts/edutest-ai-ca2d3/public/data/';
 const grants='edutest_exam_shares';
@@ -77,7 +78,7 @@ export async function examShares({db,uid},body){
     if(!w||w.archived)throw denied();
     if(w.createdBy!==uid&&!(uid==='admin-root'&&!w.createdBy)){
       const profile=await read(tx,'teachers/'+uid);
-      if(!profile?.workspaceIds?.includes(a.workspaceId)&&profile?.workspaceId!==a.workspaceId)throw denied();
+      if(!teachesAt(profile,uid,a.workspaceId))throw denied();
     }
     const name=await person(tx,uid);
     const snapshot=db.collection(root+'exams').doc();

@@ -18,7 +18,7 @@ export default async function handler(req,res) {
       return res.status(200).json(await visitRoster(await client(req),body));
     if(body.action==='loan-check')return res.status(200).json(await checkLoan(await client(req),body.assignment));
     const personnel=['staff-directory','staff-role','staff-delete','staff-reset'].includes(body.action);
-    const user = await verifiedTeacher(req,personnel||body.action==='create');
+    const user = await verifiedTeacher(req);
     if(personnel)return res.status(200).json(await manageStaff(user,body));
     if(typeof body.action==='string'&&body.action.startsWith('share-'))return res.status(200).json(await examShares(user,body));
     if(['roster-cards','roster-prepare','roster-status'].includes(body.action))

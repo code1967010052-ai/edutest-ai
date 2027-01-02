@@ -106,3 +106,15 @@ test('lab cards require both credentials, do not list students and respect reset
   await teacher({reset:'a'});
   await assert.rejects(visit('verify',input));
 });
+
+test('center personnel privilege does not grant access to another teacher classroom',async()=>{
+  const {scopeFields}=await import('../api/_lib/staffRoles.js');
+  const {db,c}=fixture();
+  const uid='manager';
+  await db.doc(root+'teachers/'+uid).set({staffRole:'admin',workspaceIds:[],...scopeFields(uid,['ws'])});
+  const cards=()=>manageRoster({db,uid},{action:'roster-cards',classId:'c'});
+  c.createdBy='other';
+  await assert.rejects(cards(),{status:403});
+  c.createdBy=uid;
+  assert.equal((await cards()).cards.length,2);
+});

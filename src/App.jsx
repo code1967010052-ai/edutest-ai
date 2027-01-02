@@ -1685,7 +1685,8 @@ function readSavedSessionUser() {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.role) return null;
-    if(parsed.role==='admin'&&parsed.id!=='admin-root') return {...parsed,role:'center'};
+    if(parsed.role==='center'||(parsed.role==='admin'&&parsed.id!=='admin-root'))
+      return {...parsed,role:'teacher',centerAdmin:true};
     return parsed;
   } catch {
     return null;
@@ -1702,6 +1703,7 @@ function writeSavedSessionUser(userObj) {
       id: userObj.id,
       authRevision:userObj.authRevision||'',
       role: userObj.role,
+      centerAdmin:!!userObj.centerAdmin,
       name: userObj.name || '',
       username: userObj.username || '',
       dob: userObj.dob || '',
@@ -1998,13 +2000,31 @@ export default function App() {
   // Dữ liệu Firestore
   const [teachers, setTeachers] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
-  const [classes, setClasses] = useState([]);
-  const [students, setStudents] = useState([]);
+  const centerAdmin=currentUser?.role==='teacher'&&!!currentUser.centerAdmin;
+  const [allClasses, setClasses] = useState([]);
+  const [allStudents, setStudents] = useState([]);
+  const classes=useMemo(()=>centerAdmin?allClasses.filter(c=>c.createdBy===currentUser.id):allClasses,
+    [allClasses,centerAdmin,currentUser?.id]);
+  const students=useMemo(()=>{
+    if(!centerAdmin)return allStudents;
+    const own=new Map(classes.map(c=>[c.id,c.workspaceId]));
+    return allStudents.filter(s=>own.has(s.classId)&&own.get(s.classId)===s.workspaceId);
+  },[centerAdmin,classes,allStudents]);
   const [folders, setFolders] = useState([]);
   const [exams, setExams] = useState([]);
   const [drafts, setDrafts] = useState([]);
-  const [assignments, setAssignments] = useState([]);
-  const [submissions, setSubmissions] = useState([]);
+  const [allAssignments, setAssignments] = useState([]);
+  const [allSubmissions, setSubmissions] = useState([]);
+  const assignments=useMemo(()=>{
+    if(!centerAdmin)return allAssignments;
+    const own=new Set(exams.filter(e=>e.ownerId===currentUser.id&&!e.loanId).map(e=>e.id));
+    return allAssignments.filter(a=>a.teacherId?a.teacherId===currentUser.id:own.has(a.examId));
+  },[centerAdmin,allAssignments,exams,currentUser?.id]);
+  const submissions=useMemo(()=>{
+    if(!centerAdmin)return allSubmissions;
+    const own=new Set(assignments.map(a=>a.id));
+    return allSubmissions.filter(s=>own.has(s.assignmentId));
+  },[centerAdmin,allSubmissions,assignments]);
 
   // Điều hướng & Giao diện
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -2089,8 +2109,7 @@ export default function App() {
   const guestId=guestLink && guestName ? stored(guestKey(linkedAssignment.id,guestName)) : '';
   const linkOnly=Boolean(pendingExamCode && (!currentUser || currentUser.guest));
   const lookupCode=linkOnly?pendingExamCode:'';
-  const centerOnly=currentUser?.role==='center';
-  const skipDirectory=centerOnly||Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
+  const skipDirectory=Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
 
   // Cấu hình Admin & Danh sách nhiều API Key dự phòng
   const [rootLogin,setRootLogin]=useState('Admin');
@@ -2390,10 +2409,6 @@ export default function App() {
         await ensureAuth();
         if (cancelled) return;
         if(skipDirectory){
-          if(centerOnly){
-            setTeachers([]);setWorkspaces([]);setClasses([]);setStudents([]);
-            setGeminiApiKey('');setPasswordInput('');
-          }
           setAuthReady(true);return;
         }
         const adminSnap = await getDoc(ADMIN_DOC_REF());
@@ -2441,16 +2456,16 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; unsubscribes.forEach(u => u && u()); };
-  }, [skipDirectory,centerOnly]);
+  }, [skipDirectory]);
 
   useEffect(()=>{
-    if(!authReady||!['teacher','center'].includes(currentUser?.role))return;
+    if(!authReady||currentUser?.role!=='teacher')return;
     return onSnapshot(doc(TEACHERS_COL(),currentUser.id),snap=>{
       if(typeof snap.exists!=='function')return;
       const t=snap.data();
       if(!snap.exists()||t.disabled||t.archived||t.banned||t.active===false||
         (t.authRevision||'')!==(currentUser.authRevision||'')||
-        (t.staffRole==='admin')!==(currentUser.role==='center')){
+        (t.staffRole==='admin')!==centerAdmin){
         writeSavedSessionUser(null);
         setCurrentUser(null);
         setActiveTab('dashboard');
@@ -2458,8 +2473,8 @@ export default function App() {
         setLoginError('Quyền hoặc tài khoản đã thay đổi. Vui lòng đăng nhập lại.');
       }
     });
-  },[authReady,currentUser?.id,currentUser?.role,currentUser?.authRevision]);
-  const signedIn = Boolean(!centerOnly&&currentUser?.id && !currentUser.guest);
+  },[authReady,currentUser?.id,currentUser?.role,currentUser?.authRevision,centerAdmin]);
+  const signedIn = Boolean(currentUser?.id && !currentUser.guest);
   const staff = ['admin','teacher'].includes(currentUser?.role);
   useEffect(()=>{
     if(staff&&new URLSearchParams(window.location.search).get('teacherShare')){
@@ -2479,7 +2494,7 @@ export default function App() {
   }, [authReady, staff, viewingClassId]);
 
   useEffect(() => {
-    if(centerOnly||!authReady || (!signedIn&&!lookupCode)){setAssignments([]);setLinkLoaded('');return;}
+    if(!authReady || (!signedIn&&!lookupCode)){setAssignments([]);setLinkLoaded('');return;}
     setLoadError('');
     const fail=()=>setLoadError('Chưa tải được đề. Hãy kiểm tra kết nối rồi tải lại trang.');
     const apply=snapshotRows(setAssignments);
@@ -2500,14 +2515,14 @@ export default function App() {
       }
     },fail);
     return ()=>{stop();stopDoc?.()};
-  },[authReady,signedIn,lookupCode,centerOnly]);
+  },[authReady,signedIn,lookupCode]);
 
   useEffect(()=>{
     if(!authReady||!signedIn){setExams([]);return;}
     return onSnapshot(EXAMS_COL(),snapshotRows(setExams));
   },[authReady,signedIn]);
 
-  const attemptId=centerOnly?'':currentUser?.id||participant?.id||guestId;
+  const attemptId=currentUser?.id||participant?.id||guestId;
   const rosterAssignment=participant?.assignmentId||currentUser?.roster&&currentUser.assignmentId;
   useEffect(()=>{
     setAttemptOwner('');setSubmissions([]);
@@ -2797,7 +2812,8 @@ export default function App() {
             await staffSession(foundTeacher.id,{action:'login',id:foundTeacher.id,username:foundTeacher.username,password:passwordInput.trim()});
           }else await connectStaff(foundTeacher.id,foundTeacher.username,passwordInput.trim());
           updateCurrentUserSession({
-            role: foundTeacher.staffRole === 'admin' ? 'center' : 'teacher',
+            role:'teacher',
+            centerAdmin:foundTeacher.staffRole==='admin',
             authRevision:foundTeacher.authRevision||'',
             id: foundTeacher.id,
             name: foundTeacher.fullName,
@@ -2963,13 +2979,13 @@ export default function App() {
   ));
 
   const workspaceUsage = (workspaceId) => ({
-    classes: classes.filter(x => x.workspaceId === workspaceId).length,
-    students: students.filter(x => x.workspaceId === workspaceId).length,
+    classes: allClasses.filter(x => x.workspaceId === workspaceId).length,
+    students: allStudents.filter(x => x.workspaceId === workspaceId).length,
     folders: folders.filter(x => x.workspaceId === workspaceId).length,
     exams: exams.filter(x => x.workspaceId === workspaceId).length,
     drafts: drafts.filter(x => x.workspaceId === workspaceId).length,
-    assignments: assignments.filter(x => x.workspaceId === workspaceId).length,
-    submissions: submissions.filter(x => x.workspaceId === workspaceId).length,
+    assignments: allAssignments.filter(x => x.workspaceId === workspaceId).length,
+    submissions: allSubmissions.filter(x => x.workspaceId === workspaceId).length,
     // Không tính tài khoản tạo ra đơn vị, vì ID liên kết sẽ được gỡ khi xóa trống.
     otherTeachers: teachers.filter(t => t.id !== currentUser?.id &&
       ((t.workspaceIds || []).includes(workspaceId) || t.workspaceId === workspaceId)).length
@@ -5048,7 +5064,7 @@ export default function App() {
     const prior=assignments.find(a=>a.id===destination);
     if(prior&&(prior.workspaceId!==selectedWorkspaceId||prior.examId!==id))throw Error('Đợt giao bài đã thay đổi. Hãy mở lại thiết lập.');
     const delivery=separate?personalAssignment(assignment,destination,c):assignment;
-    batch.set(doc(ASSIGNMENTS_COL(),destination),{...delivery,createdAt:prior?.createdAt||next.updatedAt,createdBy:currentUser.name},{merge:true});
+    batch.set(doc(ASSIGNMENTS_COL(),destination),{...delivery,createdAt:prior?.createdAt||next.updatedAt,teacherId:prior?.teacherId||previous.ownerId||currentUser.id,createdBy:currentUser.name},{merge:true});
     if (fromStudioDraftId) {
       const ref = studioDraftRef(fromStudioDraftId);
       const draft = (await getDoc(ref)).data();
@@ -5209,6 +5225,7 @@ export default function App() {
       showScoreMode: assignShowScoreMode,
       showAnswerMode: assignShowAnswerMode,
       shareCode,
+      teacherId: currentUser.id,
       createdBy: currentUser.name,
       createdAt: new Date().toISOString()
     };
@@ -5630,7 +5647,8 @@ export default function App() {
       return workspaces.filter(w => !w.archived && (!w.createdBy || w.createdBy === currentUser.id || w.createdBy === 'admin-root'));
     }
     const liveTeacher = teachers.find(t => t.id === currentUser.id);
-    const allowedIds = liveTeacher?.workspaceIds || currentUser.workspaceIds || [];
+    const allowedIds = [...(liveTeacher?.workspaceIds || currentUser.workspaceIds || []),
+      ...(centerAdmin?liveTeacher?.managedCenters||[]:[])];
     return workspaces.filter(w => !w.archived && (w.createdBy === currentUser.id || allowedIds.includes(w.id)));
   }, [workspaces, teachers, currentUser]);
 
@@ -5796,7 +5814,6 @@ useEffect(() => {
     setClassWorkspaceId(visibleWorkspaces[0].id);
   }
 }, [visibleWorkspaces, selectedWorkspaceId, currentUser]);
-  if(centerOnly)return <CenterAccounts key={currentUser.id} account={currentUser} logout={handleLogout}/>;
   if (inAppBrowserName && !bypassInAppWarning)
     return <BrowserGuide app={inAppBrowserName} onContinue={()=>setBypassInAppWarning(true)}/>;
 
@@ -7384,7 +7401,7 @@ useEffect(() => {
                           <>
                             <button
                               type="button"
-                              onClick={() => { setProfileMenuOpen(false); setAdminDisplayName(currentUser.name); setActiveTab('admin_panel'); }}
+                              onClick={() => { setProfileMenuOpen(false); setAdminDisplayName(currentUser.name); setStaffMgmtSubTab('profile'); setActiveTab('admin_panel'); }}
                               className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-100 text-sm font-semibold text-slate-800 transition"
                             >
                               <span className="flex items-center gap-2.5">
@@ -7394,6 +7411,10 @@ useEffect(() => {
                               <ChevronRight className="w-4 h-4 text-slate-400" />
                             </button>
 
+                            {centerAdmin&&<button type="button" className="flex items-center gap-3 px-3 py-3 font-semibold text-blue-700"
+                              onClick={()=>{setProfileMenuOpen(false);setAdminDisplayName(currentUser.name);setStaffMgmtSubTab('center');setActiveTab('admin_panel')}}>
+                              <UserCog size={20}/>Quản lý tài khoản giáo viên
+                            </button>}
                             {currentUser.role === 'admin' && (
                               <>
                                 <button
@@ -11973,13 +11994,17 @@ useEffect(() => {
 
           {/* TAB: QUẢN TRỊ, TẠO GIÁO VIÊN / QUẢN TRỊ VIÊN & DANH SÁCH API KEY */}
           {activeTab === 'admin_panel' && (
-            <div className={staffMgmtSubTab==='create_staff'&&currentUser.role==='admin'?'account-page':'account-page max-w-4xl'}>
+            <div className={(staffMgmtSubTab==='create_staff'&&currentUser.role==='admin')||(staffMgmtSubTab==='center'&&centerAdmin)?'account-page':'account-page max-w-4xl'}>
               <h1 className="teacher-title flex items-center gap-3"><Users className="text-blue-600" size={34}/>Quản lý tài khoản</h1>
+              {centerAdmin&&<div className="staff-tabs">
+                <button type="button" aria-pressed={staffMgmtSubTab!=='center'} onClick={()=>setStaffMgmtSubTab('profile')}><KeyRound/>Thông tin cá nhân & mật khẩu</button>
+                <button type="button" aria-pressed={staffMgmtSubTab==='center'} onClick={()=>setStaffMgmtSubTab('center')}><UserCog/>Quản lý tài khoản giáo viên</button>
+              </div>}
               {currentUser.role==='admin'&&<div className="staff-tabs">
                 <button type="button" aria-pressed={staffMgmtSubTab==='profile'} onClick={()=>setStaffMgmtSubTab('profile')}><KeyRound/>Tài khoản cá nhân & API Key dự phòng</button>
                 <button type="button" aria-pressed={staffMgmtSubTab==='create_staff'} onClick={()=>setStaffMgmtSubTab('create_staff')}><Users/>Phân quyền & tạo tài khoản</button>
               </div>}
-              {currentUser.role === 'admin' && staffMgmtSubTab === 'create_staff' ? (
+              {centerAdmin&&staffMgmtSubTab==='center'?<CenterAccounts key={currentUser.id} account={currentUser}/>:currentUser.role === 'admin' && staffMgmtSubTab === 'create_staff' ? (
                 <div className="staff-grid">
                   <StaffDirectory key={currentUser.id} account={currentUser} teachers={teachers} rootName={adminDisplayName} rootLogin={rootLogin}
                     workspaces={workspaces} remove={id=>staffSession(currentUser.id,{action:'staff-delete',id})}/>
@@ -12011,7 +12036,7 @@ useEffect(() => {
                           </button>)}
                         </div>
                       </div>
-                      {newStaffRole==='admin'&&<p className="text-sm text-blue-800">Chọn trung tâm bên dưới. Chỉ được tạo, xóa và khôi phục mật khẩu tài khoản giáo viên trong phạm vi được giao.</p>}
+                      {newStaffRole==='admin'&&<p className="text-sm text-blue-800">Có đầy đủ chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao.</p>}
                       {newStaffRole==='teacher'&&<ExamLimit value={staffExamLimit} onChange={setStaffExamLimit}/>}
                       {newStaffRole === 'teacher' && <label className="flex gap-2 text-sm">
                         <input type="checkbox" checked={staffUnlimited} onChange={e=>setStaffUnlimited(e.target.checked)} />

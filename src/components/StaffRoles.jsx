@@ -1,5 +1,5 @@
 import React,{useState,useEffect} from 'react';
-import {KeyRound,LogOut,Trash2,Users} from 'lucide-react';
+import {KeyRound,Trash2} from 'lucide-react';
 import {staffSession} from '../modules/listening/client';
 
 function Units({units,ids,set}){
@@ -35,7 +35,7 @@ export function RoleDialog({teacher,account,workspaces,close,notify}){
         <option value="teacher">Giáo viên</option><option value="admin">Quản trị viên trung tâm</option>
       </select>
       {role==='admin'?<>
-        <p>Chỉ tạo, xóa tài khoản giáo viên và khôi phục mật khẩu. Không được chỉnh sửa lớp, đề hoặc kết quả.</p>
+        <p>Giữ các chức năng giáo viên và được tạo, xóa, khôi phục mật khẩu tài khoản giáo viên tại trung tâm được giao. Không được sửa lớp, đề hoặc kết quả của giáo viên khác.</p>
         <Units units={units} ids={ids} set={set}/>
       </>:<p>Giữ nguyên dữ liệu và các đơn vị giảng dạy của giáo viên. Quyền quản trị trung tâm sẽ bị gỡ.</p>}
       <p role="alert" className="text-red-700">{error}</p>
@@ -73,7 +73,7 @@ export function ResetStaff({account,teacher,notify}){
   </>
 }
 
-export function CenterAccounts({account,logout}){
+export function CenterAccounts({account}){
   const [list,load]=useState({units:[],teachers:[]}),[ids,set]=useState([]);
   const [msg,notify]=useState(''),[search,find]=useState(''),[busy,lock]=useState(false);
   async function refresh(){
@@ -89,11 +89,7 @@ export function CenterAccounts({account,logout}){
     }catch(e){notify(e.message)}finally{lock(false)}
   }
   const rows=list.teachers.filter(t=>(t.fullName+' '+t.username).toLowerCase().includes(search.trim().toLowerCase()));
-  return <main className="account-page max-w-7xl mx-auto p-4 md:p-8 space-y-5">
-    <header className="flex items-center justify-between flex-wrap gap-4">
-      <h1 className="teacher-title flex gap-3 items-center"><Users color="#0954ed"/>Quản lý tài khoản</h1>
-      <button className="teacher-outline" onClick={logout}><LogOut size={18}/>Đăng xuất</button>
-    </header>
+  return <div className="space-y-5">
     <p className="font-bold">{account.name} · Quản trị viên trung tâm</p>
     {msg&&<p role="status" className="rounded-xl bg-white border p-3">{msg}</p>}
     <div className="staff-grid">
@@ -124,5 +120,5 @@ export function CenterAccounts({account,logout}){
         </fieldset></form>
       </section>
     </div>
-  </main>
+  </div>
 }

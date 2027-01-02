@@ -1,3 +1,4 @@
+import {teachesAt} from './staffRoles.js';
 import {checkLoan} from './examShares.js';
 import {randomInt,createHash} from 'node:crypto';
 import {problem,seal,unseal} from './drive.js';
@@ -26,7 +27,7 @@ export async function manageRoster({db,uid},body){
   const c=await classInfo(db,body.classId);
   if(uid!=='admin-root'){
     const profile=(await db.doc(root+'teachers/'+uid).get()).data();
-    if(!profile?.workspaceIds?.includes(c.workspaceId))throw deny();
+    if(!teachesAt(profile,uid,c.workspaceId)||(profile.staffRole==='admin'&&c.createdBy!==uid))throw deny();
   }
   const students=await members(db,c);
   if(!students.length)throw problem(400,'Lớp chưa có học sinh đang hoạt động.');

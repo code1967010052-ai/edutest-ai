@@ -7,7 +7,9 @@ const React=req('react'), {create,act}=req('react-test-renderer');
 const out=await build({entryPoints:['src/App.jsx'],platform:'node',bundle:true,format:'cjs',write:false,loader:{'.css':'empty'},external:['react','firebase/*','mammoth'],define:{'import.meta.env':'{}'},
 plugins:[{name:'memory',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
 const mod={};
-const user={id:'test',name:'Test',role:'teacher',workspaceIds:['ws']};
+const center=process.env.TEST_CENTER==='1';
+let createdClass;
+const user={id:'test',name:'Test',role:center?'center':'teacher',workspaceIds:center?[]:['ws']};
 const settings=new Map(),spoken=[];
 let cancellations=0;
 globalThis.localStorage={getItem:key=>key==='edutest_session_user_v1'?JSON.stringify(user):settings.get(key)??null,setItem:(k,v)=>settings.set(k,v),removeItem:k=>settings.delete(k)};
@@ -36,6 +38,8 @@ const firestore={
   writeBatch:()=>({set:(id,data)=>{if(data.questions)saved=structuredClone(data);else assignment=data},commit:async()=>notify({docs:[{id:'exam',data:()=>saved}]})}),
   collection:ref,doc:(...args)=>args.length===1&&args[0]==='assignments'?{id:'second-link'}:ref(...args),getDoc:async()=>({exists:()=>true,data:()=>({})}),
   onSnapshot:(name,cb)=>{
+    if(center&&name==='teachers')cb({docs:[{id:'test',data:()=>({staffRole:'admin',managedCenters:['ws']})}]});
+    if(center&&name==='classes')cb({docs:['test','other'].map(id=>({id,data:()=>({createdBy:id,name:'Class-'+id,workspaceId:'ws'})}))});
     if(name==='workspaces')cb({docs:[{id:'ws',data:()=>({name:'Test'})}]});
     if(name==='exams'){
       notify=cb;
@@ -47,6 +51,7 @@ const firestore={
     return ()=>{};
   },
   addDoc:async(name,data)=>{
+    if(name==='classes')createdClass=data;
     if(name==='submissions')submitted.push(JSON.parse(JSON.stringify(data)));
     if(name==='exams'){saved=JSON.parse(JSON.stringify(data));notify({docs:[{id:'exam',data:()=>saved}]});}
     return {id:'exam'};
@@ -80,6 +85,22 @@ try{
   act(()=>speaker('Bật giọng chào mừng').props.onClick());
   assert.equal(spoken.length,2);
   act(()=>speaker('Tắt giọng chào mừng').props.onClick());
+  if(center){
+    await click('Cài đặt & Cỡ chữ');
+    assert(text(tree.root).includes('Quản lý tài khoản giáo viên'));
+    assert(!text(tree.root).includes('Phân quyền & tạo tài khoản'));
+    await click('Quản lý tài khoản giáo viên');
+    assert(text(tree.root).includes('Tạo tài khoản giáo viên'));
+    assert(!text(tree.root).includes('Quản trị viên hệ thống'));
+    await click('Lớp học');
+    assert(text(tree.root).includes('Class-test'));
+    assert(!text(tree.root).includes('Class-other'));
+    act(()=>tree.root.findByProps({placeholder:'Ví dụ: Lớp 5B, Lớp 6A, SA6...'}).props.onChange({target:{value:'My class'}}));
+    await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
+    assert.equal(createdClass.createdBy,'test');
+    assert.equal(createdClass.workspaceId,'ws');
+    await click('Trang chủ');
+  }
   await click('Tạo đề mới');
   await click('Nhập đề từ tài liệu');
   const pasteArea=()=>tree.root.findAll(n=>n.type==='div'&&n.props.onPaste&&n.props.className?.includes('bg-white min-w-0'))[0];

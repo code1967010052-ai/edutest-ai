@@ -23,6 +23,12 @@ export async function validateCenters(tx,db,ids){
     return {id,name:w.name,type:w.type||''};
   }));
 }
+export function teachesAt(profile,uid,workspaceId){
+  if(profile?.workspaceIds?.includes(workspaceId)||profile?.workspaceId===workspaceId)return true;
+  if(profile?.staffRole!=='admin'||!profile.centerProof)return false;
+  const grant=unseal(profile.centerProof);
+  return grant.kind==='centers'&&grant.id===uid&&grant.ids.includes(workspaceId);
+}
 async function centers(user,tx){
   const t=(await tx.get(staff(user.db,user.uid))).data();
   if(t?.authRevision!==user.revision||t?.staffRole!=='admin'||!t.centerProof||t.disabled||t.banned||t.archived||t.active===false)
