@@ -1,3 +1,4 @@
+import {CenterAccounts} from './components/StaffRoles.jsx';
 import StaffDirectory from './components/StaffDirectory.jsx';
 import {ExamLimit,countExamImport} from './components/ExamLimit.jsx';
 import {SendExam,Shares,ShareNotice} from './components/ExamSharing.jsx';
@@ -1683,6 +1684,7 @@ function readSavedSessionUser() {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.role) return null;
+    if(parsed.role==='admin'&&parsed.id!=='admin-root') return {...parsed,role:'center'};
     return parsed;
   } catch {
     return null;
@@ -1697,6 +1699,7 @@ function writeSavedSessionUser(userObj) {
     }
     const safeSession = {
       id: userObj.id,
+      authRevision:userObj.authRevision||'',
       role: userObj.role,
       name: userObj.name || '',
       username: userObj.username || '',
@@ -1932,6 +1935,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setPasswordInput('');
     setSetup(null);
     setEditingExamId('');
     writeSavedSessionUser(null);
@@ -2084,7 +2088,8 @@ export default function App() {
   const guestId=guestLink && guestName ? stored(guestKey(linkedAssignment.id,guestName)) : '';
   const linkOnly=Boolean(pendingExamCode && (!currentUser || currentUser.guest));
   const lookupCode=linkOnly?pendingExamCode:'';
-  const skipDirectory=Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
+  const centerOnly=currentUser?.role==='center';
+  const skipDirectory=centerOnly||Boolean(linkOnly && !useAccount && (!linkedAssignment || guestLink || classLink || currentUser?.guest));
 
   // Cấu hình Admin & Danh sách nhiều API Key dự phòng
   const [rootLogin,setRootLogin]=useState('Admin');
@@ -2383,7 +2388,13 @@ export default function App() {
       try {
         await ensureAuth();
         if (cancelled) return;
-        if(skipDirectory){setAuthReady(true);return;}
+        if(skipDirectory){
+          if(centerOnly){
+            setTeachers([]);setWorkspaces([]);setClasses([]);setStudents([]);
+            setGeminiApiKey('');setPasswordInput('');
+          }
+          setAuthReady(true);return;
+        }
         const adminSnap = await getDoc(ADMIN_DOC_REF());
         if (!adminSnap.exists()) {
           const defaultHash = await sha256('CodeHarry10@');
@@ -2429,9 +2440,25 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; unsubscribes.forEach(u => u && u()); };
-  }, [skipDirectory]);
+  }, [skipDirectory,centerOnly]);
 
-  const signedIn = Boolean(currentUser?.id && !currentUser.guest);
+  useEffect(()=>{
+    if(!authReady||!['teacher','center'].includes(currentUser?.role))return;
+    return onSnapshot(doc(TEACHERS_COL(),currentUser.id),snap=>{
+      if(typeof snap.exists!=='function')return;
+      const t=snap.data();
+      if(!snap.exists()||t.disabled||t.archived||t.banned||t.active===false||
+        (t.authRevision||'')!==(currentUser.authRevision||'')||
+        (t.staffRole==='admin')!==(currentUser.role==='center')){
+        writeSavedSessionUser(null);
+        setCurrentUser(null);
+        setActiveTab('dashboard');
+        setPasswordInput('');
+        setLoginError('Quyền hoặc tài khoản đã thay đổi. Vui lòng đăng nhập lại.');
+      }
+    });
+  },[authReady,currentUser?.id,currentUser?.role,currentUser?.authRevision]);
+  const signedIn = Boolean(!centerOnly&&currentUser?.id && !currentUser.guest);
   const staff = ['admin','teacher'].includes(currentUser?.role);
   useEffect(()=>{
     if(staff&&new URLSearchParams(window.location.search).get('teacherShare')){
@@ -2451,7 +2478,7 @@ export default function App() {
   }, [authReady, staff, viewingClassId]);
 
   useEffect(() => {
-    if(!authReady || (!signedIn&&!lookupCode)){setAssignments([]);setLinkLoaded('');return;}
+    if(centerOnly||!authReady || (!signedIn&&!lookupCode)){setAssignments([]);setLinkLoaded('');return;}
     setLoadError('');
     const fail=()=>setLoadError('Chưa tải được đề. Hãy kiểm tra kết nối rồi tải lại trang.');
     const apply=snapshotRows(setAssignments);
@@ -2472,14 +2499,14 @@ export default function App() {
       }
     },fail);
     return ()=>{stop();stopDoc?.()};
-  },[authReady,signedIn,lookupCode]);
+  },[authReady,signedIn,lookupCode,centerOnly]);
 
   useEffect(()=>{
     if(!authReady||!signedIn){setExams([]);return;}
     return onSnapshot(EXAMS_COL(),snapshotRows(setExams));
   },[authReady,signedIn]);
 
-  const attemptId=currentUser?.id||participant?.id||guestId;
+  const attemptId=centerOnly?'':currentUser?.id||participant?.id||guestId;
   const rosterAssignment=participant?.assignmentId||currentUser?.roster&&currentUser.assignmentId;
   useEffect(()=>{
     setAttemptOwner('');setSubmissions([]);
@@ -2765,9 +2792,12 @@ export default function App() {
           t => t.username.toLowerCase() === usernameInput.trim().toLowerCase() && t.passwordHash === inputHash
         );
         if (foundTeacher) {
-          await connectStaff(foundTeacher.id,foundTeacher.username,passwordInput.trim());
+          if(foundTeacher.staffRole==='admin'){
+            await staffSession(foundTeacher.id,{action:'login',id:foundTeacher.id,username:foundTeacher.username,password:passwordInput.trim()});
+          }else await connectStaff(foundTeacher.id,foundTeacher.username,passwordInput.trim());
           updateCurrentUserSession({
-            role: foundTeacher.staffRole === 'admin' ? 'admin' : 'teacher',
+            role: foundTeacher.staffRole === 'admin' ? 'center' : 'teacher',
+            authRevision:foundTeacher.authRevision||'',
             id: foundTeacher.id,
             name: foundTeacher.fullName,
             username: foundTeacher.username,
@@ -5745,6 +5775,7 @@ useEffect(() => {
     setClassWorkspaceId(visibleWorkspaces[0].id);
   }
 }, [visibleWorkspaces, selectedWorkspaceId, currentUser]);
+  if(centerOnly)return <CenterAccounts key={currentUser.id} account={currentUser} logout={handleLogout}/>;
   if (inAppBrowserName && !bypassInAppWarning)
     return <BrowserGuide app={inAppBrowserName} onContinue={()=>setBypassInAppWarning(true)}/>;
 
@@ -7350,7 +7381,7 @@ useEffect(() => {
                                 >
                                   <span className="flex items-center gap-2.5">
                                     <span className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center"><UserCog className="w-4 h-4" /></span>
-                                    Tạo Giáo viên & Quản trị viên
+                                    Phân quyền & tạo tài khoản
                                   </span>
                                   <ChevronRight className="w-4 h-4 text-slate-400" />
                                 </button>
@@ -11920,12 +11951,12 @@ useEffect(() => {
               <h1 className="teacher-title flex items-center gap-3"><Users className="text-blue-600" size={34}/>Quản lý tài khoản</h1>
               {currentUser.role==='admin'&&<div className="staff-tabs">
                 <button type="button" aria-pressed={staffMgmtSubTab==='profile'} onClick={()=>setStaffMgmtSubTab('profile')}><KeyRound/>Tài khoản cá nhân & API Key dự phòng</button>
-                <button type="button" aria-pressed={staffMgmtSubTab==='create_staff'} onClick={()=>setStaffMgmtSubTab('create_staff')}><Users/>Giáo viên & Quản trị viên ({teachers.length})</button>
+                <button type="button" aria-pressed={staffMgmtSubTab==='create_staff'} onClick={()=>setStaffMgmtSubTab('create_staff')}><Users/>Phân quyền & tạo tài khoản</button>
               </div>}
               {currentUser.role === 'admin' && staffMgmtSubTab === 'create_staff' ? (
                 <div className="staff-grid">
                   <StaffDirectory key={currentUser.id} account={currentUser} teachers={teachers} rootName={adminDisplayName} rootLogin={rootLogin}
-                    remove={id=>deleteDoc(doc(db,'artifacts',appId,'public','data','teachers',id))}/>
+                    workspaces={workspaces} remove={id=>staffSession(currentUser.id,{action:'staff-delete',id})}/>
                   <div className="staff-box staff-create">
                     <h2>Tạo tài khoản mới</h2>
                     <StaffCreateForm key={currentUser.id} account={currentUser} notify={setStaffMgmtMsg}
@@ -11949,11 +11980,12 @@ useEffect(() => {
                           {['teacher','admin'].map(role=><button key={role} type="button" aria-pressed={newStaffRole===role}
                             onClick={()=>{setNewStaffRole(role);setStaffMgmtMsg('')}}>
                             {role==='teacher'?<GraduationCap/>:<UserCog/>}
-                            {role==='teacher'?'Giáo viên giảng dạy':'Quản trị viên hệ thống'}
+                            {role==='teacher'?'Giáo viên giảng dạy':'Quản trị viên trung tâm'}
                             {newStaffRole===role&&<CheckCircle2 className="ml-auto"/>}
                           </button>)}
                         </div>
                       </div>
+                      {newStaffRole==='admin'&&<p className="text-sm text-blue-800">Chọn trung tâm bên dưới. Chỉ được tạo, xóa và khôi phục mật khẩu tài khoản giáo viên trong phạm vi được giao.</p>}
                       {newStaffRole==='teacher'&&<ExamLimit value={staffExamLimit} onChange={setStaffExamLimit}/>}
                       {newStaffRole === 'teacher' && <label className="flex gap-2 text-sm">
                         <input type="checkbox" checked={staffUnlimited} onChange={e=>setStaffUnlimited(e.target.checked)} />
@@ -12012,7 +12044,7 @@ useEffect(() => {
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Phân công Trường / Trung tâm được phép truy cập:</label>
                         <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-xl p-2.5 space-y-1.5 bg-slate-50">
-                          {workspaces.map(w => {
+                          {workspaces.filter(w=>!w.archived).map(w => {
                             const checked = newStaffWsIds.includes(w.id);
                             return (
                               <label key={w.id} className="flex items-center gap-2 text-xs font-medium cursor-pointer">

@@ -1,3 +1,4 @@
+import {manageStaff} from '../_lib/staffRoles.js';
 import {examShares,checkLoan} from '../_lib/examShares.js';
 import {manageRoster,visitRoster} from '../_lib/classRoster.js';
 import {examPassword} from '../_lib/examPassword.js';
@@ -16,7 +17,9 @@ export default async function handler(req,res) {
     if(['roster-list','roster-verify','roster-start'].includes(body.action))
       return res.status(200).json(await visitRoster(await client(req),body));
     if(body.action==='loan-check')return res.status(200).json(await checkLoan(await client(req),body.assignment));
-    const user = await verifiedTeacher(req);
+    const personnel=['staff-directory','staff-role','staff-delete','staff-reset'].includes(body.action);
+    const user = await verifiedTeacher(req,personnel||body.action==='create');
+    if(personnel)return res.status(200).json(await manageStaff(user,body));
     if(typeof body.action==='string'&&body.action.startsWith('share-'))return res.status(200).json(await examShares(user,body));
     if(['roster-cards','roster-prepare','roster-status'].includes(body.action))
       return res.status(200).json(await manageRoster(user,body));
@@ -26,8 +29,7 @@ export default async function handler(req,res) {
     if (body.action === 'create') return res.status(200).json(await createStaff(user,body));
     if(body.action==='staff-audio')return res.status(200).json(await staffAudioLimits(user,body.ids));
     if (body.action === 'grant') {
-      const delegate = user.uid === 'admin-root' && body.delegate === true;
-      await setGrant(user,body.id,body.unlimited,delegate);
+      await setGrant(user,body.id,body.unlimited);
     }
     res.status(200).json({uid:user.uid,unlimited:user.unlimited,manager:user.manager});
   } catch(error) {handlerError(res,error);}

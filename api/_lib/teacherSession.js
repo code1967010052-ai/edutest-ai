@@ -1,3 +1,4 @@
+import {saveInitial,scopeFields,validateCenters,allowCreate} from './staffRoles.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { firebaseServices } from './firebaseTeacher.js';
 import { problem, seal, unseal } from './drive.js';
@@ -33,7 +34,7 @@ async function account(db, id) {
     throw problem(403, 'Tài khoản không có quyền tải bài nghe.');
   }
   const created = snap.createTime.toMillis();
-  const version = hash(JSON.stringify([id,created,data.username,data.passwordHash]));
+  const version = hash(JSON.stringify([id,created,data.username,data.passwordHash,...(data.authRevision?[data.authRevision]:[])]));
   return {admin, data, created, version};
 }
 
@@ -48,7 +49,7 @@ async function permissions(db, id, profile) {
 }
 
 export async function staffAudioLimits(user,ids){
-  if(!user.manager||!Array.isArray(ids)||ids.length>10||!ids.every(validId))
+  if(user.uid!=='admin-root'||!user.manager||!Array.isArray(ids)||ids.length>10||!ids.every(validId))
     throw problem(403,'Cần quyền quản lý tài khoản.');
   return {limits:Object.fromEntries(await Promise.all(ids.map(async id=>{
     const profile=await user.db.doc(root+'/teachers/'+id).get();
@@ -58,14 +59,12 @@ export async function staffAudioLimits(user,ids){
   })))};
 }
 
-export async function setGrant(user, id, unlimited, manager = false) {
-  if (!user.manager || !validId(id) || id === 'admin-root' || typeof unlimited !== 'boolean') {
+export async function setGrant(user, id, unlimited) {
+  if (user.uid!=='admin-root' || !user.manager || !validId(id) || id === 'admin-root' || typeof unlimited !== 'boolean') {
     throw problem(403, 'Chỉ quản trị viên được cấp quyền tải.');
   }
   const profile = await account(user.db,id);
-  if (manager && profile.data.staffRole !== 'admin') throw problem(403,'Tài khoản không phải quản trị viên.');
-  const prior = await permissions(user.db,id,profile);
-  const proof = seal({kind:'grant', id, created:profile.created, unlimited, manager:prior.manager || manager});
+  const proof = seal({kind:'grant', id, created:profile.created, unlimited, manager:false});
   await user.db.doc('edutest_listening_grants/' + id).set({proof, by:user.uid, at:Date.now()});
 }
 
@@ -90,7 +89,7 @@ export async function login(req, res, {id, username, password}) {
   const value = seal({kind:'staff', id, browser, sid, exp, version:profile.version});
   await db.doc('edutest_listening_sessions/' + browser).set({sid, expiresAt:new Date(exp)});
   writeCookie(res,value);
-  return {uid:id, ...rights};
+  return {uid:id,...rights,manager:profile.admin,center:!profile.admin&&profile.data.staffRole==='admin'};
 }
 
 export async function logout(req,res) {
@@ -99,7 +98,7 @@ export async function logout(req,res) {
   await db.doc('edutest_listening_sessions/' + browser).delete();
 }
 
-export async function verifiedTeacher(req) {
+export async function verifiedTeacher(req,allowCenter=false) {
   const value = String(req.headers.cookie || '').split(/;\s*/).find(item => item.startsWith(cookie + '='));
   if (!value) throw denied();
   let session;
@@ -110,7 +109,9 @@ export async function verifiedTeacher(req) {
       req.headers['x-edutest-account'] !== id) throw denied();
   const [profile, current] = await Promise.all([account(db,id), db.doc('edutest_listening_sessions/' + browser).get()]);
   if (profile.version !== version || current.data()?.sid !== sid) throw denied();
-  return {db,uid:id,sid,...await permissions(db,id,profile)};
+  const center=!profile.admin&&profile.data.staffRole==='admin';
+  if(center&&!allowCenter)throw problem(403,'Tài khoản chỉ quản lý nhân sự trung tâm.');
+  return {db,uid:id,sid,...await permissions(db,id,profile),center,revision:profile.data.authRevision,manager:profile.admin};
 }
 
 function examPolicy(id,limit){
@@ -119,7 +120,7 @@ function examPolicy(id,limit){
 }
 
 export async function setExamLimit(user,id,limit){
-  if(!user.manager||!validId(id)||id==='admin-root')throw problem(403,'Chỉ quản trị viên được chỉnh hạn mức giáo viên.');
+  if(user.uid!=='admin-root'||!user.manager||!validId(id)||id==='admin-root')throw problem(403,'Chỉ quản trị viên được chỉnh hạn mức giáo viên.');
   const profile=await account(user.db,id);
   if(profile.data.staffRole==='admin')throw problem(400,'Quản trị viên không bị giới hạn tải đề.');
   await user.db.doc(root+'/teachers/'+id).update(examPolicy(id,limit));
@@ -152,21 +153,38 @@ export async function examUsage({db,uid,manager},consume=false){
 
 // Only a verified manager can create accounts carrying a management grant.
 export async function createStaff(user, input) {
-  if (!user.manager) throw problem(403,'Cần quyền quản trị viên.');
+  const center=user.uid!=='admin-root';
+  if(center&&(!user.center||input.staffRole!=='teacher'))throw problem(403,'Chỉ quản trị gốc được phân quyền.');
+  if(center)input={...input,examDailyLimit:0,unlimited:true};
   const {username,fullName,dob,workspaceIds,staffRole,password,unlimited} = input;
-  if (typeof username !== 'string' || !username.trim() || username.length > 128 ||
-      typeof password !== 'string' || password.length < 6 || password.length > 1024 ||
+  if (typeof username !== 'string' || !username.trim() || username.length > 128 || /\s/.test(username) ||
+      typeof fullName!=='string'||!fullName.trim()||fullName.length>256||
+      typeof password !== 'string' || password.trim().length < 6 || password.length > 1024 ||
       !['teacher','admin'].includes(staffRole) || !Array.isArray(workspaceIds) ||
       typeof unlimited !== 'boolean') throw problem(400,'Thông tin tài khoản không hợp lệ.');
   const teachers = user.db.collection(root+'/teachers');
   const ref = teachers.doc();
   const policy=examPolicy(ref.id,staffRole==='admin'?0:input.examDailyLimit??0);
   await user.db.runTransaction(async tx => {
+    if(center){
+      await allowCreate(user,tx,workspaceIds);
+      const admin=(await tx.get(user.db.doc(root+'/system_config/admin_credentials'))).data();
+      const profiles=await tx.get(teachers.select('username'));
+      if([admin,...profiles.docs.map(d=>d.data())].some(p=>p?.username?.toLowerCase()===username.toLowerCase()))
+        throw problem(409,'Tên đăng nhập đã tồn tại.');
+    }
+    if(staffRole==='admin')await validateCenters(tx,user.db,workspaceIds);
     const existing = await tx.get(teachers.where('username','==',username).limit(1));
     if (!existing.empty) throw problem(409,'Tên đăng nhập đã tồn tại.');
-    tx.create(ref,{...policy,username, fullName, dob, workspaceIds, staffRole, passwordHash:hash(password), createdAt:new Date().toISOString()});
+    const passwordHash=hash(password.trim());
+    saveInitial(tx,user.db,ref.id,passwordHash);
+    tx.create(ref,{...policy,...(staffRole==='admin'?scopeFields(ref.id,workspaceIds):{}),username,fullName,dob:dob||'',workspaceIds,staffRole,passwordHash,createdAt:new Date().toISOString()});
   });
-  try { await setGrant(user,ref.id,unlimited || staffRole==='admin',staffRole==='admin'); }
+  try {
+    const profile=await account(user.db,ref.id);
+    const proof=seal({kind:'grant',id:ref.id,created:profile.created,unlimited:unlimited||staffRole==='admin',manager:false});
+    await user.db.doc('edutest_listening_grants/'+ref.id).set({proof,by:user.uid,at:Date.now()});
+  }
   catch { throw problem(503,'Đã tạo tài khoản nhưng chưa ghi được quyền âm thanh. Kiểm tra lại trong danh sách giáo viên.'); }
   return {id:ref.id};
 }

@@ -1,3 +1,4 @@
+import {RoleDialog,ResetStaff} from './StaffRoles';
 import React,{useState,useEffect} from 'react';
 import {Lock,Search,Trash2,UserCog} from 'lucide-react';
 import {staffSession} from '../modules/listening/client';
@@ -5,7 +6,8 @@ import {TeacherLimit} from './ExamLimit';
 import './staffDirectory.css';
 
 const normalize=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d').trim();
-export default function StaffDirectory({account,teachers,rootName,rootLogin,remove}){
+export default function StaffDirectory({account,teachers,rootName,rootLogin,remove,workspaces=[]}){
+  const [editing,edit]=useState(null);
   const [query,search]=useState(''),[role,filter]=useState(''),[page,go]=useState(0);
   const [limits,set]=useState({}),[warning,warn]=useState(''),[busy,lock]=useState('');
   const all=[{id:'admin-root',fullName:rootName,username:rootLogin,staffRole:'admin'},...teachers];
@@ -25,16 +27,16 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,remo
     },250);
     return ()=>{live=false;clearTimeout(timer)};
   },[ids,account.id]);
-  async function update(t,unlimited,delegate=false){
-    if(delegate&&!window.confirm('Cấp quyền quản lý và tải âm thanh không giới hạn cho '+t.username+'?'))return;
+  async function update(t,unlimited){
     lock(t.id);warn('');
     try{
-      await staffSession(account.id,{action:'grant',id:t.id,unlimited,delegate});
+      await staffSession(account.id,{action:'grant',id:t.id,unlimited});
       set(prev=>({...prev,[t.id]:unlimited}));
       warn('Đã cập nhật quyền của '+t.username+'.');
     }catch(e){warn(e.message)}finally{lock('')}
   }
   return <section className="staff-box">
+    {editing&&<RoleDialog account={account} teacher={editing} workspaces={workspaces} close={()=>edit(null)} notify={warn}/>}
     <h2>Danh sách nhân sự ({matches.length})</h2>
     <div className="staff-search">
       <label className="relative"><Search size={19} className="absolute left-3 top-3"/>
@@ -54,11 +56,15 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,remo
         <div className="staff-who">
           <span className="staff-avatar">{initials}</span>
           <div className="break-words min-w-0"><strong>{name}</strong><p className="text-slate-600">Tài khoản: {t.username}</p></div>
-          <span className={admin?'bg-purple-100 text-purple-800':'bg-green-100 text-green-800'}>{root?'Quản trị gốc':admin?'Quản trị viên':'Giáo viên'}</span>
+          <span className={admin?'bg-purple-100 text-purple-800':'bg-green-100 text-green-800'}>{root?'Quản trị gốc':admin?'Quản trị trung tâm':'Giáo viên'}</span>
           {root&&<span className="ml-auto bg-slate-200 text-slate-700 flex items-center gap-2" title="Tài khoản gốc được bảo vệ"><Lock size={16}/>Đã khóa</span>}
         </div>
         {!root&&<div className="staff-tools">
-          {account.id==='admin-root'&&admin&&<button type="button" disabled={!!busy} onClick={()=>update(t,true,true)}><UserCog size={18}/>Cấp quyền quản lý</button>}
+          {admin&&<span>{workspaces.filter(w=>t.managedCenters?.includes(w.id)).map(w=>w.name).join(', ')||'Chưa phân công'}</span>}
+          {account.id==='admin-root'&&<>
+            <button type="button" disabled={!!busy} onClick={()=>edit(t)}><UserCog size={18}/>Phân quyền</button>
+            <ResetStaff account={account} teacher={t} notify={warn}/>
+          </>}
           {!admin&&<TeacherLimit key={t.examDailyLimit} account={account} teacher={t}/>}
           <label className="staff-audio">Âm thanh
             <select aria-label={'Âm thanh '+t.username} disabled={!!busy} value={limits[t.id]??''} onChange={e=>update(t,e.target.value==='true')}>

@@ -21,10 +21,11 @@ const db={
   collection(path){
     return {
       doc:()=>({id:'newTeacher',...db.doc(path+'/newTeacher')}),
-      where:()=>({limit:()=>({get:async()=>({empty:true})})}),
+      select:()=>({get:async()=>({docs:[]})}),
+      where:()=>({get:async()=>({docs:[...records].filter(([k])=>k.startsWith(path+'/')).map(([k,v])=>({id:k.split('/').pop(),data:()=>v}))}),limit:()=>({get:async()=>({empty:true})})}),
     };
   },
-  runTransaction:async run=>run({get:ref=>ref.get(),set:(ref,data)=>ref.set(data),create:(ref,data)=>ref.set(data)}),
+  runTransaction:async run=>run({update:(ref,data)=>ref.update(data),delete:ref=>ref.delete(),get:ref=>ref.get(),set:(ref,data)=>ref.set(data),create:(ref,data)=>ref.set(data)}),
 };
 process.env.GOOGLE_CLIENT_SECRET='fixture-only';
 mock.module('../api/_lib/firebaseTeacher.js',{exports:{firebaseServices:()=>({
@@ -53,7 +54,9 @@ test('server grants, account binding, expiry, disable, password change and logou
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const {req,account}=await enter('t1','teacher','b');
   assert.equal(account.unlimited,false);
-  const user=await verifiedTeacher(req);
+  await assert.rejects(verifiedTeacher(req),{status:403});
+  const user=await verifiedTeacher(req,true);
+  assert.equal(user.center,true);
   assert.equal(user.manager,false);
   await assert.rejects(setGrant(user,'t1',true),{status:403});
   const root=await enter('admin-root','root','r');
@@ -67,10 +70,10 @@ test('server grants, account binding, expiry, disable, password change and logou
   await setGrant(admin,'t1',true);
   await assert.rejects(staffAudioLimits(user,['t1']),{status:403});
   assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,true);
-  assert.equal((await verifiedTeacher(req)).unlimited,true);
+  assert.equal((await verifiedTeacher(req,true)).unlimited,true);
   await setGrant(admin,'t1',false);
   assert.equal((await staffAudioLimits(admin,['t1'])).limits.t1,false);
-  assert.equal((await verifiedTeacher(req)).unlimited,false);
+  assert.equal((await verifiedTeacher(req,true)).unlimited,false);
   for(const change of [{'x-edutest-account':'s1'},{authorization:'Bearer '+'s'.repeat(120)},{cookie:req.headers.cookie+'tampered'}]){
     await assert.rejects(verifiedTeacher({headers:{...req.headers,...change}}),{status:401});
   }
@@ -107,4 +110,49 @@ test('exam limits are separate from audio and reset at midnight in Vietnam',asyn
   assert.equal((await examUsage(user,true)).remaining,null);
   const {id}=await createStaff(admin,{username:'created',password:pass,staffRole:'teacher',workspaceIds:[],fullName:'A',dob:'',unlimited:false});
   assert.equal((await examUsage({db,uid:id},true)).limit,0);
+});
+
+test('center managers can manage only teachers entirely within assigned active centers',async()=>{
+  const {manageStaff}=await import('../api/_lib/staffRoles.js');
+  const root={uid:'admin-root',db,manager:true};
+  const unit=base+'workspaces/one';
+  records.set(unit,{name:'One'});
+  const manager={id:'t1',action:'staff-role',role:'admin',ids:['one']};
+  await manageStaff(root,manager);
+  const {req}=await enter('t1','teacher','m');
+  const user=await verifiedTeacher(req,true);
+  const create={staffRole:'teacher',username:'sample',fullName:'Sample',password:pass,workspaceIds:['one']};
+  await assert.rejects(createStaff(user,{...create,staffRole:'admin'}),{status:403});
+  await assert.rejects(createStaff(user,{...create,workspaceIds:['other']}),{status:403});
+  const {id}=await createStaff(user,create);
+  const key=base+'teachers/'+id;
+  const t=records.get(key);
+  const outside=base+'teachers/outside';
+  records.set(outside,{...t,workspaceIds:['one','two']});
+  const list=await manageStaff(user,{action:'staff-directory'});
+  assert.deepEqual(list.teachers.map(t=>t.id),[id]);
+  assert.ok(!JSON.stringify(list).includes(passwordHash));
+  for(const action of ['staff-reset','staff-delete']){
+    for(const target of ['outside','admin-root','t1'])
+      await assert.rejects(manageStaff(user,{action,id:target}),{status:403});
+  }
+  await assert.rejects(manageStaff(user,{...manager,id}),{status:403});
+  await assert.rejects(setExamLimit(user,id,1),{status:403});
+  const backup='edutest_initial_credentials/'+id;
+  assert.ok(!JSON.stringify(records.get(backup)).includes(passwordHash));
+  records.set(key,{...t,passwordHash:'a'.repeat(64)});
+  await manageStaff(user,{action:'staff-reset',id,password:'ignored'});
+  assert.equal(records.get(key).passwordHash,passwordHash);
+  records.delete(backup);
+  await assert.rejects(manageStaff(user,{action:'staff-reset',id,password:'ignored'}),{status:409});
+  await manageStaff(root,{action:'staff-reset',id,password:'replacement'});
+  assert.notEqual(records.get(key).passwordHash,passwordHash);
+  records.set(unit,{archived:true});
+  await assert.rejects(manageStaff(user,{action:'staff-delete',id}),{status:403});
+  records.set(unit,{name:'One'});
+  await manageStaff(user,{action:'staff-delete',id});
+  assert.ok(!records.has(key)&&!records.has(backup)&&records.has(outside));
+  await manageStaff(root,{...manager,role:'teacher'});
+  await assert.rejects(verifiedTeacher(req,true),{status:401});
+  await assert.rejects(manageStaff(user,{action:'staff-directory'}),{status:403});
 });
