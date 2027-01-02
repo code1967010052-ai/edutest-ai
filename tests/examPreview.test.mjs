@@ -22,3 +22,15 @@ test('legacy assignment IDs fall back to document lookup',async()=>{
   assert.ok((await preview(html,'old',()=>db)).includes('English 2 | EduTest AI'));
   assert.equal(await preview(html,'missing',()=>db),html);
 });
+
+test('published source without a delivery shows the title and explains the inactive link, drafts stay private',async()=>{
+  const code='abc12345678901234567';
+  let status='published';
+  const db={collection:path=>({where(){return this},select(){return this},limit(){return this},get:()=>({docs:[]}),doc:()=>path}),
+    getAll:path=>[{data:()=>path.endsWith('/exams')?{title:'Athena',status}:undefined}]};
+  const result=await preview(html,code,()=>db);
+  assert.ok(result.includes('Athena | EduTest AI'));
+  assert.ok(result.includes('không còn đợt giao bài'));
+  status='draft';
+  assert.equal(await preview(html,code,()=>db),html);
+});
