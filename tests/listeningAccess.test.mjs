@@ -119,6 +119,13 @@ test('center managers can manage only teachers entirely within assigned active c
   const manager={id:'t1',action:'staff-role',role:'admin',ids:['one']};
   const savedRole=await manageStaff(root,manager);
   assert.deepEqual(savedRole,{ok:true,id:'t1',staffRole:'admin',managedCenters:['one'],authRevision:records.get(teacher).authRevision});
+  const read={action:'staff-role-read',id:'t1'};
+  await assert.rejects(manageStaff({db,uid:'other',center:false},read),{status:403});
+  for(const name of ['two','three'])records.set(base+'workspaces/'+name,{name});
+  const expanded=await manageStaff(root,{...manager,ids:['one','two','three'],previousRevision:savedRole.authRevision});
+  assert.deepEqual((await manageStaff(root,read)).managedCenters,['one','two','three']);
+  await assert.rejects(manageStaff(root,{...manager,previousRevision:savedRole.authRevision}),{status:409});
+  await manageStaff(root,{...manager,previousRevision:expanded.authRevision});
   const staleDb={...db,runTransaction:async run=>run({get:ref=>ref.get(),update:()=>{}})};
   await assert.rejects(manageStaff({...root,db:staleDb},manager),{status:409});
   const {req}=await enter('t1','teacher','m');

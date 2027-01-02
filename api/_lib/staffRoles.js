@@ -64,9 +64,15 @@ export async function manageStaff(user,body){
     const ref=staff(db,id);
     const t=(await tx.get(ref)).data();
     if(!t||(!root&&!inScope(t)))throw deny();
+    if(action==='staff-role-read'&&root){
+      return {id,staffRole:t.staffRole==='admin'?'admin':'teacher',
+        managedCenters:t.managedCenters??null,authRevision:t.authRevision||''};
+    }
     const authRevision=randomUUID();
     if(action==='staff-role'&&root){
       if(!['admin','teacher'].includes(role))throw deny();
+      if(body.previousRevision!==undefined&&body.previousRevision!==(t.authRevision||''))
+        throw problem(409,'Quyền đã thay đổi ở cửa sổ khác. Hãy đóng và mở lại Phân quyền.');
       if(role==='admin')await validateCenters(tx,db,ids);
       tx.update(ref,{staffRole:role,authRevision,...scopeFields(id,role==='admin'?ids:[])});
       return {authRevision};

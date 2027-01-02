@@ -27,6 +27,18 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,onSa
     },250);
     return ()=>{live=false;clearTimeout(timer)};
   },[ids,account.id]);
+  async function openRole(t){
+    lock(t.id);warn('Đang lấy quyền hiện tại…');
+    try{
+      const current=await staffSession(account.id,{action:'staff-role-read',id:t.id});
+      if(current?.id!==t.id||!['teacher','admin'].includes(current.staffRole)||
+        typeof current.authRevision!=='string'||!(current.managedCenters===null||Array.isArray(current.managedCenters)))
+        throw new Error('Chưa lấy được quyền hiện tại. Vui lòng tải lại trang.');
+      onSaved(t,current);
+      edit({...t,...current});
+      warn('');
+    }catch(e){warn(e.message)}finally{lock('')}
+  }
   async function update(t,unlimited){
     lock(t.id);warn('');
     try{
@@ -62,7 +74,7 @@ export default function StaffDirectory({account,teachers,rootName,rootLogin,onSa
         {!root&&<div className="staff-tools">
           {admin&&<span>{workspaces.filter(w=>t.managedCenters?.includes(w.id)).map(w=>w.name).join(', ')||'Chưa phân công'}</span>}
           {account.id==='admin-root'&&<>
-            <button type="button" disabled={!!busy} onClick={()=>edit(t)}><UserCog size={18}/>Phân quyền</button>
+            <button type="button" disabled={!!busy} onClick={()=>openRole(t)}><UserCog size={18}/>Phân quyền</button>
             <ResetStaff account={account} teacher={t} notify={warn}/>
           </>}
           {!admin&&<TeacherLimit key={t.examDailyLimit} account={account} teacher={t}/>}
