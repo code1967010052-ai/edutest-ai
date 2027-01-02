@@ -1,3 +1,4 @@
+import {examShares,checkLoan} from '../_lib/examShares.js';
 import {manageRoster,visitRoster} from '../_lib/classRoster.js';
 import {examPassword} from '../_lib/examPassword.js';
 import { client, login, logout, verifiedTeacher, setGrant, createStaff, setExamLimit, examUsage } from '../_lib/teacherSession.js';
@@ -14,7 +15,9 @@ export default async function handler(req,res) {
     if(body.action==='check-exam')return res.status(200).json(await examPassword(body,await client(req)));
     if(['roster-list','roster-verify','roster-start'].includes(body.action))
       return res.status(200).json(await visitRoster(await client(req),body));
+    if(body.action==='loan-check')return res.status(200).json(await checkLoan(await client(req),body.assignment));
     const user = await verifiedTeacher(req);
+    if(typeof body.action==='string'&&body.action.startsWith('share-'))return res.status(200).json(await examShares(user,body));
     if(['roster-cards','roster-prepare','roster-status'].includes(body.action))
       return res.status(200).json(await manageRoster(user,body));
     if(body.action==='exam-password')return res.status(200).json(await examPassword(body));

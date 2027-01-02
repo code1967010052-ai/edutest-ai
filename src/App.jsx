@@ -1,4 +1,5 @@
 import {ExamLimit,TeacherLimit,countExamImport} from './components/ExamLimit.jsx';
+import {SendExam,Shares,ShareNotice} from './components/ExamSharing.jsx';
 import StaffCreateForm from './components/StaffCreateForm.jsx';
 import StudentNotices from './components/StudentNotices.jsx';
 import {ExamWorkspace} from './components/ExamView.jsx';
@@ -2426,6 +2427,11 @@ export default function App() {
 
   const signedIn = Boolean(currentUser?.id && !currentUser.guest);
   const staff = ['admin','teacher'].includes(currentUser?.role);
+  useEffect(()=>{
+    if(staff&&new URLSearchParams(window.location.search).get('teacherShare')){
+      setInspectingExamId('');setSelectedFolderId('received');setActiveTab('exams');
+    }
+  },[staff,currentUser?.id]);
   const resetCollection = () => collection(db, 'artifacts', appId, 'public', 'data', 'password_reset_requests');
   const studentRequests = async id => {
     const snap = await getDocs(query(resetCollection(), where('studentId', '==', id)));
@@ -3277,7 +3283,7 @@ export default function App() {
   };
 
   const handleCloneSharedExamToPrivate = async (exam) => {
-    if (!exam.isShared || (exam.status && exam.status !== 'published') ||
+    if ((exam.ownerId!==currentUser?.id&&(!exam.isShared || (exam.status && exam.status !== 'published'))) ||
         !selectedWorkspaceId || !currentUser || currentUser.role === 'student') return;
     try {
       const ref = await addDoc(EXAMS_COL(), {
@@ -4769,7 +4775,7 @@ export default function App() {
     };
 
     const existing=exams.find(x=>x.id===editingExamId);
-    if(editingExamId&&(!existing||existing.workspaceId!==selectedWorkspaceId))
+    if(editingExamId&&(!existing||(existing.workspaceId!==selectedWorkspaceId&&!(existing.ownerId===currentUser.id&&!existing.workspaceId&&existing.status==='draft'))))
       throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
     const prior=editingExamId&&setup?.id===editingExamId?setup:existing;
     const base={...existing,...payload,status:existing?.status||'draft',createdAt:existing?.createdAt||payload.updatedAt};
@@ -4869,6 +4875,7 @@ export default function App() {
     try{
       const copy=!liveOnly&&exam.hasWorkingCopy?(await getDoc(workingRef(exam.id))).data():null;
       const data={...exam,...copy};
+      if(!data.workspaceId&&data.ownerId===currentUser.id&&data.status==='draft')data.workspaceId=selectedWorkspaceId;
       setSetup({...data,liveOnly,settings:copy?.settings||data.settings||settings(data)});
       setPublished(false);
       setEditingExamId(data.id);
@@ -4926,7 +4933,8 @@ export default function App() {
   }
 
   const saveSetup=async publish=>{
-    const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,...data}=setup;
+    const {id,password,targetLabel,source,liveOnly,fromStudioDraftId,loanId,deliveryId,...data}=setup;
+    if(loanId&&!publish)throw Error('Chỉ có thể giao bài từ đề được chia sẻ.');
     if(data.workspaceId!==selectedWorkspaceId||!exams.some(x=>x.id===id))
       throw Error('Không tìm thấy đề trong đơn vị đang chọn.');
     const c={...data.settings};
@@ -4955,6 +4963,13 @@ export default function App() {
     const assignment=assignmentFor({...next,id},wsClasses,wsStudents);
     if(assignment.rosterMode==='pin'){
       await staffSession(currentUser.id,{action:'roster-prepare',classId:assignment.classId});
+    }
+    if(loanId){
+      const result=await staffSession(currentUser.id,{action:'share-publish',id:loanId,assignment,version:data.updatedAt||''});
+      if(!result.id)throw Error('Chưa giao được bài.');
+      setSetup({...setup,password:'',deliveryId:result.id,targetLabel:assignment.className});
+      setPublished(true);
+      return;
     }
     const previous=exams.find(x=>x.id===id);
     const changed=changes(previous.questions,next.questions);
@@ -5004,6 +5019,7 @@ export default function App() {
   const handleBulkExamAction = async (action) => {
     const chosen = myPrivateExams.filter(e => selectedExamIds.includes(e.id));
     if (!chosen.length || bulkExamBusy) return;
+    if(chosen.some(e=>e.workspaceId&&e.workspaceId!==selectedWorkspaceId))return alert('Chỉ thao tác hàng loạt với đề tại đơn vị đang chọn.');
     if (action === 'move') {
       const validFolder = bulkExamFolderId === DEFAULT_FOLDER_ID || myFolders.some(f => f.id === bulkExamFolderId);
       if (!validFolder) { alert('Thư mục đích không hợp lệ.'); return; }
@@ -5226,6 +5242,14 @@ export default function App() {
 
   const startTakingExam = async (assignmentOrExam, previewMode = false, participant = currentUser, guestExam = null) => {
     if(opening.current)return;
+    if(!previewMode&&assignmentOrExam.loanId){
+      opening.current=true;
+      try{
+        const result=await staffSession('',{action:'loan-check',assignment:assignmentOrExam.id});
+        if(!result.ok)throw Error('Đề không còn mở.');
+      }catch(error){alert(error.message);return}
+      finally{opening.current=false}
+    }
     setQueued(null);setSendError('');setSaveStatus('');
     let restoredCounts={},restoredImages={},deadline;
     setEvents([]);
@@ -5578,7 +5602,9 @@ export default function App() {
 
   const myPrivateExams = useMemo(() => {
     return exams.filter(e => {
-      if (e.workspaceId !== selectedWorkspaceId) return false;
+      if(e.loanId)return false;
+      if(e.ownerId&&e.ownerId===currentUser?.id)return true;
+      if (e.workspaceId !== selectedWorkspaceId || !selectedWorkspaceId) return false;
       if (!currentUser || currentUser.role === 'admin') return true;
       return !e.ownerId || e.ownerId === currentUser.id;
     });
@@ -5596,7 +5622,7 @@ export default function App() {
     });
   }, [drafts, selectedWorkspaceId, currentUser]);
 
-  const wsAssignments = useMemo(() => assignments.filter(a => a.workspaceId === selectedWorkspaceId), [assignments, selectedWorkspaceId]);
+  const wsAssignments = useMemo(() => assignments.filter(a => a.workspaceId === selectedWorkspaceId && (!staff||!a.loanId||a.teacherId===currentUser?.id)), [assignments, selectedWorkspaceId,staff,currentUser]);
 
   const canRecordPaper = exam => currentUser && currentUser.role !== 'student' &&
     exam?.workspaceId === selectedWorkspaceId && visibleWorkspaces.some(w => w.id === selectedWorkspaceId) &&
@@ -5684,19 +5710,23 @@ export default function App() {
       code: typeof fields.code === 'string' ? fields.code.trim().slice(0, 48) : '',
     };
   }
-  const wsSubmissions = useMemo(() => submissions.filter(s => s.workspaceId === selectedWorkspaceId), [submissions, selectedWorkspaceId]);
+  const wsSubmissions = useMemo(() => {
+    const hidden=new Set(staff?exams.filter(e=>e.loanId).map(e=>e.id):[]);
+    for(const a of wsAssignments)if(a.loanId)hidden.delete(a.examId);
+    return submissions.filter(s=>s.workspaceId===selectedWorkspaceId&&!hidden.has(s.examId));
+  },[submissions,selectedWorkspaceId,staff,exams,wsAssignments]);
 
   const folderExams = useMemo(() => {
     if (selectedFolderId === DRAFTS_FOLDER_ID) return [];
     const sourceList = selectedFolderId === SHARED_BANK_FOLDER_ID ? sharedBankExams : myPrivateExams;
     return sourceList.filter(ex => {
-      const matchFolder = selectedFolderId === SHARED_BANK_FOLDER_ID
+      const matchFolder = selectedFolderId === SHARED_BANK_FOLDER_ID || (selectedFolderId===DEFAULT_FOLDER_ID&&ex.ownerId===currentUser?.id)
         ? true
         : (ex.folderId || DEFAULT_FOLDER_ID) === selectedFolderId;
       const matchQuery = !examSearchQuery.trim() || ex.title.toLowerCase().includes(examSearchQuery.trim().toLowerCase());
       return matchFolder && matchQuery;
     });
-  }, [myPrivateExams, sharedBankExams, selectedFolderId, examSearchQuery]);
+  }, [myPrivateExams, sharedBankExams, selectedFolderId, examSearchQuery,currentUser]);
 useEffect(() => {
   if (!currentUser || currentUser.role === 'student') return;
   if (visibleWorkspaces.length === 0) {
@@ -7038,7 +7068,7 @@ useEffect(() => {
       ];
 
   const inspectedExam = exams.find(e => e.id === inspectingExamId);
-  const canManageInspectedExam = inspectedExam && selectedFolderId !== SHARED_BANK_FOLDER_ID &&
+  const canManageInspectedExam = inspectedExam && (!inspectedExam.workspaceId||inspectedExam.workspaceId===selectedWorkspaceId) && selectedFolderId !== SHARED_BANK_FOLDER_ID &&
     (!inspectedExam.ownerId || inspectedExam.ownerId === currentUser?.id || currentUser?.role === 'admin');
   const activeAssignment = wsAssignments.find(a => a.id === selectedAssignmentId);
   const gradingExam = gradingSubmission ? exams.find(e => e.id === gradingSubmission.examId) : null;
@@ -7481,6 +7511,7 @@ useEffect(() => {
           {activeTab === 'dashboard' && currentUser.role !== 'student' && (
             <section className="space-y-6">
               <TeacherHeading>Tổng quan</TeacherHeading>
+              <ShareNotice key={currentUser.id} uid={currentUser.id} open={()=>{setInspectingExamId('');setSelectedFolderId('received');setActiveTab('exams')}}/>
               <div className="teacher-stats">
                 {[
                   { label: 'Tổng số lớp', value: wsClasses.length, icon: Layers, tone: 'blue', tab: 'classes' },
@@ -8111,7 +8142,7 @@ useEffect(() => {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <TeacherHeading subtitle={`Kho của tôi · ${myPrivateExams.length} đề riêng`}>Kho đề</TeacherHeading>
-                {selectedFolderId !== MATERIALS_FOLDER_ID && <div className="flex flex-wrap items-center gap-2">
+                {!['received','sent',MATERIALS_FOLDER_ID].includes(selectedFolderId) && <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={() => { setExamSelectMode(p => !p); setSelectedExamIds([]); }} className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 flex items-center gap-1.5">
                     <CheckSquare className="w-4 h-4" /> {examSelectMode ? 'Hủy chọn' : 'Chọn nhiều đề'}
                   </button>
@@ -8173,6 +8204,11 @@ useEffect(() => {
                     </span>
                   </button>
 
+                  {[['received','Được chia sẻ'],['sent','Đã chia sẻ']].map(([key,label])=>
+                    <button type="button" key={key} onClick={()=>{setExamSelectMode(false);setSelectedExamIds([]);setSelectedFolderId(key)}}
+                      className={'w-full rounded-xl px-3 py-2.5 flex gap-2 text-sm font-semibold '+(selectedFolderId===key?'bg-blue-600 text-white':'text-blue-800 hover:bg-blue-50')}>
+                      <Share2 className="w-4 h-4"/>{label}
+                    </button>)}
                   {/* Kho đề chung chia sẻ cộng đồng */}
                   <button
                     type="button"
@@ -8200,7 +8236,7 @@ useEffect(() => {
                       <span className="truncate">Đề cá nhân (Mặc định)</span>
                     </span>
                     <span className={`text-xs px-2 py-0.5 rounded-full ${selectedFolderId === DEFAULT_FOLDER_ID ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                      {myPrivateExams.filter(e => (e.folderId || DEFAULT_FOLDER_ID) === DEFAULT_FOLDER_ID).length}
+                      {myPrivateExams.filter(e => e.ownerId===currentUser.id||(e.folderId || DEFAULT_FOLDER_ID) === DEFAULT_FOLDER_ID).length}
                     </span>
                   </button>
 
@@ -8239,7 +8275,16 @@ useEffect(() => {
                 </div>
 
                 <div className="md:col-span-8 lg:col-span-9 p-4 space-y-4">
-                  {selectedFolderId === MATERIALS_FOLDER_ID && staff ? (
+                  {['received','sent'].includes(selectedFolderId)&&staff?(
+                    <Shares key={selectedFolderId+currentUser.id} account={currentUser} outgoing={selectedFolderId==='sent'} exams={exams}
+                      openCopy={id=>{setSelectedFolderId(DEFAULT_FOLDER_ID);setInspectingExamId(id)}}
+                      assign={(e,row)=>{
+                        if(!selectedWorkspaceId)return alert('Chọn đơn vị trước khi giao bài.');
+                        const config=settings({...e,settings:null});
+                        setSetup({...e,workspaceId:selectedWorkspaceId,folderId:'received',loanId:row.id,status:'draft',settings:config});
+                        setEditingExamId('');setPublished(false);setActiveTab('publishing');
+                      }}/>
+                  ):selectedFolderId === MATERIALS_FOLDER_ID && staff ? (
                     <Materials key={currentUser.id} account={currentUser.id} onUse={openMaterialExam} embedded />
                   ) : selectedFolderId === DRAFTS_FOLDER_ID ? (
                     <div className="space-y-3">
@@ -8347,6 +8392,8 @@ useEffect(() => {
                                 </div>
                               </div>
                               {!examSelectMode && <div className="flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
+                                {ex.ownerId===currentUser.id&&selectedFolderId!==SHARED_BANK_FOLDER_ID&&(!ex.status||ex.status==='published')&&
+                                  <div><SendExam exam={ex} account={currentUser} teachers={teachers}/></div>}
                                 <button
                                   type="button"
                                   onClick={() => startTakingExam(ex, true)}
@@ -8359,7 +8406,9 @@ useEffect(() => {
                                     className="px-3 py-1.5 rounded-xl bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
                                     Lưu bản sao về Kho riêng
                                   </button>
-                                ) : <>
+                                ) : ex.workspaceId&&ex.workspaceId!==selectedWorkspaceId?
+                                  <button type="button" className="text-blue-700 p-2 font-bold" onClick={()=>handleCloneSharedExamToPrivate(ex)}>Tạo bản sao tại đơn vị này</button>
+                                : <>
                                 <button
                                   type="button"
                                   onClick={() => openEditExistingExam(ex)}
@@ -8468,6 +8517,8 @@ useEffect(() => {
                           <Edit3 className="w-4 h-4 text-blue-600" /> Chỉnh sửa câu hỏi & đáp án
                         </button>
                         {inspectedExam.answerRevision&&<button className="text-sm font-bold text-blue-700 px-3 py-2" onClick={()=>openKeyHistory(inspectedExam)}>Lịch sử đáp án</button>}
+                        {inspectedExam.ownerId===currentUser.id&&(!inspectedExam.status||inspectedExam.status==='published')&&
+                          <SendExam exam={inspectedExam} account={currentUser} teachers={teachers}/>}
                         {(!inspectedExam.status || inspectedExam.status === 'published' || inspectedExam.isShared) && <button
                           type="button"
                           onClick={() => handleToggleShareExam(inspectedExam)}
@@ -8563,7 +8614,7 @@ useEffect(() => {
           {activeTab==='publishing'&&setup&&currentUser.role!=='student'&&setup.workspaceId===selectedWorkspaceId&&
             <Publishing exam={setup} classes={wsClasses} students={wsStudents} done={published}
               change={next=>{setPublished(false);setSetup(next)}} save={saveSetup}
-              back={()=>openEditExistingExam({...setup,...setup.settings},true)}
+              back={()=>{if(setup.loanId){setSetup(null);setActiveTab('exams')}else openEditExistingExam({...setup,...setup.settings},true)}}
               close={()=>{setInspectingExamId('');setEditingExamId('');setSetup(null);setSelectedFolderId(setup.folderId);setActiveTab('exams')}}/>}
           {activeTab === 'create_exam' && (
             <div className="w-full max-w-none space-y-5">

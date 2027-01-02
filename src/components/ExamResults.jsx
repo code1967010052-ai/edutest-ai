@@ -99,7 +99,7 @@ export default function ExamResults({exam,assignments,submissions,classes,onView
         </div>
       </div>
       <div className="teacher-exam-actions grid grid-cols-2 gap-2">
-        <button className="teacher-outline" title="Sao chép link làm bài" onClick={share}><Share2 size={16}/> Chia sẻ</button>
+        <button className="teacher-outline" title="Sao chép link làm bài" onClick={share}><Share2 size={16}/> Link học sinh</button>
         <button className="teacher-outline text-red-700" onClick={onDelete}><Trash2 size={16}/> Xóa đề này</button>
         {previewButton}{gradeButton}
         <button className={menu} onClick={()=>change(setPage,ranking?'results':'rank')}><Trophy size={16}/>{ranking?'Danh sách đã thi':'Bảng xếp hạng'}</button>

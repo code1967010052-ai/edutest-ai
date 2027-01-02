@@ -1,0 +1,36 @@
+import {createRequire} from 'node:module';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const req=createRequire(process.env.STUDIO_TEST_DEPS+'/index.js');
+const React=req('react'),{act,create}=req('react-test-renderer');
+const out=await build({entryPoints:['src/components/ExamSharing.jsx'],platform:'node',bundle:true,format:'cjs',write:false,
+ external:['react'],plugins:[{name:'mock',setup(b){b.onResolve({filter:/\/firebase$/},()=>({path:'memory',external:true}));}}]});
+const mod={};
+new Function('module','require',out.outputFiles[0].text)(mod,key=>key==='memory'?{ensureAuth:async()=>({getIdToken:async()=> 'mock'})}:req(key));
+const account={id:'t1',username:'one'},teacher={id:'t2',username:'two',fullName:'Two'},exam={id:'e',title:'Test'};
+globalThis.location={search:'?teacherShare=g',origin:'https://example.test'};
+globalThis.window={confirm:()=>true};
+globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+let tree,row,assigned;
+globalThis.fetch=async(_,opts)=>{
+  const b=JSON.parse(opts.body);
+  if(b.action==='share-send')row={...b,from:'t1',to:b.recipient,id:'g'};
+  return {ok:true,json:async()=>b.action==='share-list'?{rows:[row]}:row};
+};
+act(()=>{tree=create(React.createElement(mod.exports.SendExam,{exam,account,teachers:[teacher]}),{createNodeMock:()=>({showModal(){}})})});
+act(()=>tree.root.findByType('button').props.onClick());
+act(()=>tree.root.findAllByType('input')[0].props.onChange({target:{value:'two'}}));
+await act(async()=>tree.root.findByType('form').props.onSubmit({preventDefault(){}}));
+assert.equal(row.kind,'use');
+assert.equal(row.to,'t2');
+assert.ok(row.expires>Date.now()+27*86400000);
+act(()=>tree.unmount());
+const show=async()=>{await act(async()=>{tree=create(React.createElement(mod.exports.Shares,{account:teacher,exams:[exam],assign:e=>{assigned=e}}))})};
+await show();
+act(()=>tree.root.findByType('button').props.onClick());
+assert.equal(assigned,exam);
+act(()=>tree.unmount());
+row.revokedAt=Date.now();
+await show();
+assert.equal(tree.root.findAllByType('button').length,0);
+act(()=>tree.unmount());

@@ -1,3 +1,4 @@
+import {checkLoan} from './examShares.js';
 import {randomInt,createHash} from 'node:crypto';
 import {problem,seal,unseal} from './drive.js';
 import {examPassword} from './examPassword.js';
@@ -72,6 +73,7 @@ export async function visitRoster({db,browser},body){
   const id=body.assignment;
   if(!valid(id))throw deny();
   const a=(await db.doc(root+'assignments/'+id).get()).data();
+  if(a?.loanId)await checkLoan({db},id);
   if(a?.targetType!=='class'||!['pin','code','name'].includes(a.rosterMode))throw deny();
   const c=await classInfo(db,a.classId);
   if(c.workspaceId!==a.workspaceId||a.classIds?.length!==1||a.classIds[0]!==c.id)throw deny();

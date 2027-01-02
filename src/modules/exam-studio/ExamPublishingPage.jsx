@@ -38,7 +38,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
   },[chooseMode]);
   const set=(key,value)=>{notify('');change({...exam,settings:{...c,[key]:value}})};
   const {cards,parts,files}=summary(exam);
-  const url=window.location.origin+'/?exam='+encodeURIComponent(exam.id);
+  const url=window.location.origin+'/?exam='+encodeURIComponent(exam.deliveryId||exam.id);
   const byClass=c.audience==='class';
   const key=byClass?'classes':'students';
   const choices=(byClass?classes:students).filter(x=>!x.archived&&
@@ -70,7 +70,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
         }}>Giao bài luyện tập</button>
         <button type="button" className={button} onClick={()=>{set('mode','exam');setSelectAgain(false);}}>Tổ chức kiểm tra</button>
       </div>
-      <button type="button" className="mt-4 underline" onClick={back}>Quay lại chỉnh sửa đề</button>
+      <button type="button" className="mt-4 underline" onClick={back}>{exam.loanId?'Về kho đề':'Quay lại chỉnh sửa đề'}</button>
     </dialog>}
     {exam.liveOnly&&!done&&<p>Thiết lập áp dụng cho đề đã xuất bản.</p>}
     <p>{cards} câu · {parts} thành phần tính điểm · {exam.totalScore} điểm · {files} tệp âm thanh</p>
@@ -81,7 +81,7 @@ export default function Publishing({exam,classes,students,change,save,back,close
         <button className={button} onClick={async()=>{try{await navigator.clipboard.writeText(url);notify('Đã sao chép')}catch{notify('Hãy chọn và sao chép đường link ở trên.')}}}>Sao chép đường link</button>
         <a className={button} href={url} target="_blank" rel="noreferrer">{practice?'Mở bài luyện tập':'Mở bài thi'}</a>
         <button className={button} onClick={close}>Về kho đề</button>
-        <button className={button} onClick={()=>{notify('');change(exam)}}>Chỉnh sửa thiết lập</button>
+        {!exam.loanId&&<button className={button} onClick={()=>{notify('');change(exam)}}>Chỉnh sửa thiết lập</button>}
       </div>
     </Group>:<form onSubmit={e=>{e.preventDefault();persist(true)}}>
       <fieldset disabled={busy||chooseMode} className="min-w-0 space-y-4">
@@ -156,8 +156,8 @@ export default function Publishing({exam,classes,students,change,save,back,close
         </Group>
         <div className="flex flex-wrap gap-2">
           {draft&&<button type="button" className={button} onClick={()=>setSelectAgain(true)}>Đổi hình thức xuất bản</button>}
-          {!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
-          {!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
+          {!exam.loanId&&!exam.liveOnly&&<button type="button" className={button} onClick={back}>Quay lại chỉnh sửa đề</button>}
+          {!exam.loanId&&!exam.liveOnly&&<button type="button" className={button} onClick={()=>persist(false)}>Lưu bản nháp</button>}
           <button type="button" className={button} onClick={close}>Về kho đề</button>
           <button className="rounded-xl px-5 py-3 bg-blue-600 text-white font-bold" type="submit">{exam.liveOnly?'Lưu thiết lập':practice?'Xuất bản bài luyện tập':'Xuất bản bài thi'}</button>
         </div>
